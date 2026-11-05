@@ -9,7 +9,11 @@
  * the preset acts. The heroic skin must still be covered by the cloth
  * colliders, because the cape will hang on this body.
  */
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import type { Material, Mesh } from 'three';
+import { registerAllParts } from '../parts';
+import { assembleEntity, gameBodyOptions } from '../three/assembleEntity';
+import { OUTLINE_MATERIAL_NAME, softToonGradient } from '../three/toon';
 import { generateEntityBlueprint } from '../generateEntityBlueprint';
 import { bipedBodyRadii, bipedSkullRadiusM, buildBipedSkeleton, heroicFrame } from '../three/skeletonBuilder';
 import { buildSmoothBipedGeometry } from '../three/smoothBipedGeometry';
@@ -92,5 +96,68 @@ describe('heroic body preset', () => {
     }
     expect(colliders.length).toBe(20);
     expect(worst).toBeLessThanOrEqual(0);
+  });
+
+  // 2026-11-05 look pass: the target has no ink and soft shading, and a tall
+  // cuffed boot instead of a plank.
+  describe('heroic look', () => {
+    beforeAll(() => registerAllParts());
+    const blueprint = generateEntityBlueprint({ kind: 'humanoid', raceId: 'human', classId: 'paladin', seed: '2' });
+    const scan = (frame: Frame) => {
+      const handle = assembleEntity({ ...blueprint, frame }, gameBodyOptions(blueprint));
+      let inkShown = 0;
+      let flat = 0;
+      let soft = 0;
+      handle.group.traverse((o) => {
+        const mesh = o as Mesh;
+        if (!mesh.isMesh) return;
+        const mats = (Array.isArray(mesh.material) ? mesh.material : [mesh.material]) as Material[];
+        if (mesh.visible && (/Outline$/.test(mesh.name) || mats.some((m) => m.name === OUTLINE_MATERIAL_NAME))) inkShown++;
+        for (const m of mats) {
+          const t = m as Material & { isMeshToonMaterial?: boolean; flatShading?: boolean; gradientMap?: unknown };
+          if (!t.isMeshToonMaterial) continue;
+          if (t.flatShading) flat++;
+          if (t.gradientMap === softToonGradient()) soft++;
+        }
+      });
+      handle.dispose();
+      return { inkShown, flat, soft };
+    };
+
+    it('draws no ink and no flat facets on the heroic body', () => {
+      const r = scan(heroicFrame(blueprint.frame));
+      expect(r.inkShown).toBe(0);
+      expect(r.flat).toBe(0);
+      expect(r.soft).toBeGreaterThan(0);
+    });
+
+    it("keeps today's ink and facets on today's body", () => {
+      const r = scan(blueprint.frame);
+      expect(r.inkShown).toBeGreaterThan(0);
+      expect(r.flat).toBeGreaterThan(0);
+      expect(r.soft).toBe(0);
+    });
+
+    it('gives the heroic boot height (no plank)', () => {
+      const footTop = (frame: Frame) => {
+        const skel = buildBipedSkeleton(frame);
+        const skin = buildSmoothBipedGeometry(skel.restPose, skel.index, frame);
+        const names = [...skel.index.keys()];
+        const pos = skin.getAttribute('position');
+        const si = skin.getAttribute('skinIndex');
+        const sw = skin.getAttribute('skinWeight');
+        let top = 0;
+        for (let v = 0; v < pos.count; v++) {
+          let best = 0;
+          for (let k = 1; k < 4; k++) if (sw.getComponent(v, k) > sw.getComponent(v, best)) best = k;
+          if (/^foot/.test(names[si.getComponent(v, best)])) top = Math.max(top, pos.getY(v));
+        }
+        return top / (bipedSkullRadiusM(frame) * 1.47);
+      };
+      const heroic = footTop(heroicFrame(blueprint.frame));
+      const today = footTop(blueprint.frame);
+      console.log(`[boot] foot top heroic ${heroic.toFixed(3)} HU, today ${today.toFixed(3)} HU`);
+      expect(heroic).toBeGreaterThan(0.3);
+    });
   });
 });

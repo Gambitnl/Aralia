@@ -316,6 +316,9 @@ const SLEEVE_HEM_TINT: readonly [number, number, number] = [0.3, 0.28, 0.22];
 // as bare leg. Decisively dark and near-neutral now, the way both references
 // carry boots: the boot is the darkest thing on the figure below the belt.
 const BOOT_TINT: readonly [number, number, number] = [0.24, 0.21, 0.19];
+/** heroic body (2026-11-05): the folded boot cuff is a step lighter than the
+ * shaft, the way the target's turned-down leather catches the light. */
+const BOOTCUFF_TINT: readonly [number, number, number] = [0.34, 0.27, 0.22];
 /** round 21 (humanoid-anatomy): the TOE BOX steps a value darker than the
  * boot shaft so the toe reads as its own mass in the front and 3/4 panels,
  * where a forward projection produces almost no silhouette of its own. */
@@ -472,7 +475,7 @@ const SQ_STRENGTH = 0.85;
  *
  * Ground plane is y = 0 in the rest pose (bipedRestPose plants both feet at
  * y 0), which is what makes the per-station `flat` solve exact. */
-function footStations(seg: RestSegmentLike, bone: number): Station[] {
+function footStations(seg: RestSegmentLike, bone: number, heroic = false): Station[] {
   const a = new Vector3(...seg.a);
   const b = new Vector3(...seg.b);
   const tangent = b.clone().sub(a).normalize();
@@ -498,11 +501,19 @@ function footStations(seg: RestSegmentLike, bone: number): Station[] {
     [1, 0.74, 1],
     [1.07, 0.34, 1],
   ];
-  return ladder.map(([t, wk, cap]) => {
+  // heroic body (2026-11-05): the target boot is a TALL rounded boot, not a
+  // plank. The plank came from the foot bone line sitting low: each ring's
+  // half-height is its center height, so a low line gives a thin slab. The
+  // heroic ladder lifts each ring center to a height floor (a fraction of W,
+  // high at the heel and instep, lower at the toe) and lets the height scale
+  // run taller, so the sole still lands on y = 0 and the boot gains volume.
+  const heroicLift: ReadonlyArray<number> = [0.5, 0.62, 0.64, 0.56, 0.48, 0.44, 0.4, 0.34];
+  return ladder.map(([t, wk, cap], li) => {
     const pos = a.clone().lerp(b, t);
     const radius = W * wk;
+    if (heroic) pos.y = Math.max(pos.y, W * heroicLift[li]);
     // solve the binormal (height) scale so the sole lands on y = 0
-    const flat = Math.min(1.15, Math.max(0.24, pos.y / radius));
+    const flat = Math.min(heroic ? 1.6 : 1.15, Math.max(0.24, pos.y / radius));
     const tint: readonly [number, number, number] = [
       BOOT_TINT[0] + (TOECAP_TINT[0] - BOOT_TINT[0]) * cap,
       BOOT_TINT[1] + (TOECAP_TINT[1] - BOOT_TINT[1]) * cap,
@@ -555,6 +566,11 @@ function chainStations(
    * the human, 0 on the orc and dwarf. Slim frames need their own floors, not
    * a scaled-down share of the bulky terms; see the calf and boot stations. */
   slim = 1,
+  /** heroic body (2026-11-05): the soft-shaded target look draws form with
+   * geometry and light only. The painted value lines of the quantized toon
+   * look (ab, under-pec and clavicle bands, tunic weave, sternum tint) read
+   * as dirty stripes under the soft ramp, so the heroic body skips them. */
+  heroic = false,
 ): Station[] {
   const segs = def.segIds.map((id) => {
     const seg = restPose.segments.find((s) => s.id === id);
@@ -563,7 +579,7 @@ function chainStations(
   });
   // round 21 (humanoid-anatomy): the boot owns its whole station ladder
   if (segs.length === 1 && segs[0].id.startsWith('foot')) {
-    return footStations(segs[0], boneIndex.get(segs[0].bone)!);
+    return footStations(segs[0], boneIndex.get(segs[0].bone)!, heroic);
   }
   // round 20 (humanoid-anatomy): sleeves on slim frames only (soft tracks
   // 1/bulk — human 1, orc ≈0.55, dwarf ≈0.45)
@@ -621,7 +637,7 @@ function chainStations(
     const pos = a.clone().lerp(b, t);
     const tangent = b.clone().sub(a).normalize();
     // round 20 (humanoid-anatomy): sleeves carry the tunic weave too
-    const weave = seg.id === 'torso.chest' || (sleeved && seg.id.endsWith('.upper')) ? 1 : 0;
+    const weave = !heroic && (seg.id === 'torso.chest' || (sleeved && seg.id.endsWith('.upper'))) ? 1 : 0;
     // round 19 (humanoid-anatomy): thigh-root rings carry the inseam split —
     // strongest at the hip, fading out by mid-thigh.
     const isThigh = seg.id.endsWith('.thigh');
@@ -752,7 +768,7 @@ function chainStations(
       // 0.75 floor, because muscle stations read through value everywhere;
       // (3) two ab tier lines split the abdomen (front-only tints, not the
       // round-15 wrapped geometric bands).
-      const tintSoft = 0.75 + 0.25 * soft;
+      const tintSoft = heroic ? 0 : 0.75 + 0.25 * soft;
       // round 20 (humanoid-anatomy): the ladder rides whatever the chest is
       // WEARING. The band tints (AB/UNDERPEC/CLAVICLE) are skin-family browns
       // and they are applied front-only at frontness² — i.e. at full strength
@@ -986,15 +1002,33 @@ function chainStations(
       // bulk-driven legR the human does not have. Bulky frames unchanged.
       const calf = 1 + 0.2 * slim;
       push(seg, 0.19, bone, 0, 1, 0, flatOf(seg.id), rAt(0.19) * 1.14 * calf);
-      push(seg, 0.28, bone, 0, 1, 0, flatOf(seg.id), rAt(0.28) * 1.34 * calf);
-      push(seg, 0.4, bone, 0, 1, 0, flatOf(seg.id), rAt(0.4) * 1.3 * calf);
-      push(seg, 0.55, bone, 0, 1, 0, flatOf(seg.id), rAt(0.55) * 1.18 * calf);
-      push(seg, 0.7, bone, 0, 1, 0, flatOf(seg.id), rAt(0.7) * 1.06);
-      // round 21 (humanoid-anatomy): the BOOT CUFF — a dark ring where the
-      // trouser tucks into the boot shaft. Same belt/knuckle trick, and it
-      // gives the leg a third material break between hip wrap and sole.
-      push(seg, 0.84, bone, 0, 1, 0, flatOf(seg.id), rAt(0.84) * 1.02, 0, BOOTHEM_TINT);
-      push(seg, 0.92, bone, 0, 1, 0, flatOf(seg.id), rAt(0.92), 0, BOOTHEM_TINT);
+      if (!heroic) {
+        push(seg, 0.28, bone, 0, 1, 0, flatOf(seg.id), rAt(0.28) * 1.34 * calf);
+        push(seg, 0.4, bone, 0, 1, 0, flatOf(seg.id), rAt(0.4) * 1.3 * calf);
+      }
+      if (heroic) {
+        // heroic body (2026-11-05): the target boot SHAFT rises to mid-shin
+        // and ends in a proud folded CUFF. The cuff is a silhouette event (it
+        // bulges past the calf below the knee), not a painted ring, so it
+        // reads under the soft ramp. Below the cuff the shaft stays wide
+        // down to the ankle, where the tall heroic foot takes over.
+        // The cuff sits just under the calf peak, as in the target ranger.
+        push(seg, 0.25, bone, 0, 1, 0, flatOf(seg.id), rAt(0.25) * 1.3 * calf, 0, BOOTHEM_TINT);
+        push(seg, 0.29, bone, 0, 1, 0, flatOf(seg.id), rAt(0.29) * 1.56 * calf, 0, BOOTCUFF_TINT);
+        push(seg, 0.39, bone, 0, 1, 0, flatOf(seg.id), rAt(0.39) * 1.52 * calf, 0, BOOTCUFF_TINT);
+        push(seg, 0.43, bone, 0, 1, 0, flatOf(seg.id), rAt(0.43) * 1.34 * calf, 0, BOOT_TINT);
+        push(seg, 0.6, bone, 0, 1, 0, flatOf(seg.id), rAt(0.6) * 1.32, 0, BOOT_TINT);
+        push(seg, 0.8, bone, 0, 1, 0, flatOf(seg.id), rAt(0.8) * 1.28, 0, BOOT_TINT);
+        push(seg, 0.92, bone, 0, 1, 0, flatOf(seg.id), rAt(0.92) * 1.32, 0, BOOT_TINT);
+      } else {
+        push(seg, 0.55, bone, 0, 1, 0, flatOf(seg.id), rAt(0.55) * 1.18 * calf);
+        push(seg, 0.7, bone, 0, 1, 0, flatOf(seg.id), rAt(0.7) * 1.06);
+        // round 21 (humanoid-anatomy): the BOOT CUFF — a dark ring where the
+        // trouser tucks into the boot shaft. Same belt/knuckle trick, and it
+        // gives the leg a third material break between hip wrap and sole.
+        push(seg, 0.84, bone, 0, 1, 0, flatOf(seg.id), rAt(0.84) * 1.02, 0, BOOTHEM_TINT);
+        push(seg, 0.92, bone, 0, 1, 0, flatOf(seg.id), rAt(0.92), 0, BOOTHEM_TINT);
+      }
     } else {
       push(seg, (zoneIn + (1 - zoneOut)) / 2, bone, 0, 1, 0);
     }
@@ -1158,7 +1192,8 @@ export function buildSmoothBipedGeometry(
   const slim = frame ? Math.min(1, Math.max(0, (1.25 - frame.bulk) / 0.1)) : 1;
 
   for (const def of chains) {
-    const stations = chainStations(restPose, boneIndex, def, soft, slim);
+    const heroic = frame?.style === 'heroic';
+    const stations = chainStations(restPose, boneIndex, def, soft, slim, heroic);
     const ringStart: number[] = [];
     const radial = radialFor(def.segIds[0]);
 
@@ -1229,7 +1264,7 @@ export function buildSmoothBipedGeometry(
           const centerness = Math.max(0, 1 - Math.abs(c) * 1.8);
           const dent = st.sternum * frontness * frontness * centerness;
           k *= 1 - 0.32 * dent;
-          if (dent > 0) {
+          if (dent > 0 && frame?.style !== 'heroic') {
             tint = [tint[0] * (1 - 0.42 * dent), tint[1] * (1 - 0.48 * dent), tint[2] * (1 - 0.52 * dent)];
           }
         }

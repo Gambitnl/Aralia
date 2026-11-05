@@ -71,6 +71,7 @@ import { HAFT_WEAPON_IDS } from '../parts/gearWeapons';
 import type { WingJointPose } from '../parts/wingParts';
 import {
   blobShadowMaterial,
+  applyHeroicLook,
   outlineMaterial,
   smoothShellGeometry,
   toonMaterial,
@@ -1096,6 +1097,11 @@ export function assembleEntity(blueprint: EntityBlueprint, options: AssembleOpti
   // settle into a valid first frame so the handle renders even if the caller
   // forgets to update before the first paint
   update(0, 1 / 60);
+
+  // heroic body (2026-11-05): the target look has no ink and soft shading.
+  // Applied after the first frame so every mesh the first update builds is
+  // covered. Today's (non-heroic) look is untouched.
+  if (frame.style === 'heroic' && !wireframe) applyHeroicLook(group);
 
   return {
     group,

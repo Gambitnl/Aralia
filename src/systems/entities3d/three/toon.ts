@@ -8,6 +8,7 @@ import {
   Color,
   DataTexture,
   DoubleSide,
+  LinearFilter,
   MeshBasicMaterial,
   MeshToonMaterial,
   NearestFilter,
@@ -72,6 +73,20 @@ export function toonGradient(): DataTexture {
     gradient.needsUpdate = true;
   }
   return gradient;
+}
+
+let softGradient: DataTexture | null = null;
+
+/** The heroic look's ramp (2026-11-05): the same value range as the 6-step
+ * ramp, but linearly filtered, so light falls off as one soft gradient with no
+ * band edges. The settled target lineup shades this way. */
+export function softToonGradient(): DataTexture {
+  if (!softGradient) {
+    softGradient = new DataTexture(new Uint8Array([70, 120, 170, 210, 238, 255]), 6, 1, RedFormat);
+    softGradient.minFilter = softGradient.magFilter = LinearFilter;
+    softGradient.needsUpdate = true;
+  }
+  return softGradient;
 }
 
 /**
@@ -293,5 +308,31 @@ export function setOutlineVisible(root: import('three').Object3D, visible: boole
     const mat = mesh.material as import('three').Material | import('three').Material[];
     const byMaterial = Array.isArray(mat) ? mat.some((m) => m.name === OUTLINE_MATERIAL_NAME) : mat?.name === OUTLINE_MATERIAL_NAME;
     if (byMaterial || /Outline$/.test(mesh.name)) mesh.visible = visible;
+  });
+}
+
+/**
+ * The heroic look (character cloth+armor campaign, 2026-11-05). The settled
+ * target lineup has NO outlines and SOFT shading, so a heroic entity:
+ *  - hides every ink shell (hidden meshes cost no draw call), and
+ *  - turns off flatShading on every toon fill, so the loft reads as one
+ *    smooth form instead of a faceted shell with banded rings.
+ * Non-heroic entities are not touched; today's look stays as it was.
+ * swaps the 6-step ramp for softToonGradient (no band edges).
+ */
+export function applyHeroicLook(root: import('three').Object3D): void {
+  setOutlineVisible(root, false);
+  root.traverse((o) => {
+    const mesh = o as import('three').Mesh;
+    if (!mesh.isMesh) return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const m of mats) {
+      const lit = m as unknown as { isMeshToonMaterial?: boolean; flatShading?: boolean; gradientMap: DataTexture | null; needsUpdate: boolean };
+      if (lit?.isMeshToonMaterial) {
+        lit.flatShading = false;
+        lit.gradientMap = softToonGradient();
+        lit.needsUpdate = true;
+      }
+    }
   });
 }
