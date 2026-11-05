@@ -540,6 +540,13 @@ export function assembleEntity(blueprint: EntityBlueprint, options: AssembleOpti
     // hard edge.
     const skullMesh = humanoidHead.getObjectByName('skull') as Mesh;
     const shellGeometry = (skullMesh.userData as { shellGeometry?: Mesh['geometry'] }).shellGeometry ?? skullMesh.geometry;
+    // heroic body (2026-11-05): the soft target look has a smooth head. The
+    // skull renders from the smooth indexed loft (the same geometry the ink
+    // hull inflates) instead of the flat-faceted copy.
+    if (frame.style === 'heroic' && shellGeometry !== skullMesh.geometry) {
+      skullMesh.geometry.dispose();
+      skullMesh.geometry = shellGeometry;
+    }
     const headShell = new Mesh(shellGeometry, outlineMaterial(palette.skinHex, outlineThickness / skullR));
     headShell.name = 'headOutline';
     humanoidHead.add(headShell);
