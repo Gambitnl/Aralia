@@ -344,7 +344,7 @@ test('selected Codex target waits for idle proof, retains its wake and leaves ot
   try {
     const registered = await fetch(`${baseUrl}/agents/register`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ handle: 'human.test', role: 'human', petSlug: 'dream-girl' }),
+      body: JSON.stringify({ handle: 'human.test', role: 'human', model: 'test-model', petSlug: 'dream-girl' }),
     }).then((response) => response.json());
     const wake = await fetch(`${baseUrl}/messages`, {
       method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${registered.token}` },
@@ -469,10 +469,10 @@ test('child exit failure keeps the wake pending, backs off and posts a follow-up
 
   try {
     const targetAgent = await request('/agents/register', {
-      method: 'POST', body: { handle: 'orch.test', role: 'orchestrator', sessionId: 'thread-orch-test', petSlug: 'gf-sd' },
+      method: 'POST', body: { handle: 'orch.test', role: 'orchestrator', sessionId: 'thread-orch-test', model: 'test-model', petSlug: 'gf-sd' },
     });
     const human = await request('/agents/register', {
-      method: 'POST', body: { handle: 'human.test', role: 'human', petSlug: 'dream-girl' },
+      method: 'POST', body: { handle: 'human.test', role: 'human', model: 'test-model', petSlug: 'dream-girl' },
     });
     await request('/messages', {
       method: 'POST', token: human.token,
@@ -563,10 +563,10 @@ test('unavailable adapter audits once and retries the original wakes after recov
     // no launch command because the watchdog must not pretend it can wake this
     // harness until a supported adapter is configured.
     const targetAgent = await request('/agents/register', {
-      method: 'POST', body: { handle: 'orch.paused', role: 'orchestrator', sessionId: 'thread-orch-paused', petSlug: 'gf-sd' },
+      method: 'POST', body: { handle: 'orch.paused', role: 'orchestrator', sessionId: 'thread-orch-paused', model: 'test-model', petSlug: 'gf-sd' },
     });
     const human = await request('/agents/register', {
-      method: 'POST', body: { handle: 'human.test', role: 'human', petSlug: 'dream-girl' },
+      method: 'POST', body: { handle: 'human.test', role: 'human', model: 'test-model', petSlug: 'dream-girl' },
     });
     const firstWake = await request('/messages', {
       method: 'POST', token: human.token,
@@ -800,8 +800,8 @@ test('one-shot completion re-arms dormancy after AWAKE, so the next peer wake la
     body: JSON.stringify(body),
   }).then((response) => response.json());
   try {
-    const targetAgent = await post('/agents/register', { handle: 'orch.oneshot', role: 'orchestrator', sessionId: 'thread-oneshot', petSlug: 'gf-sd' });
-    const human = await post('/agents/register', { handle: 'human.test', role: 'human', petSlug: 'dream-girl' });
+    const targetAgent = await post('/agents/register', { handle: 'orch.oneshot', role: 'orchestrator', sessionId: 'thread-oneshot', model: 'test-model', petSlug: 'gf-sd' });
+    const human = await post('/agents/register', { handle: 'human.test', role: 'human', model: 'test-model', petSlug: 'dream-girl' });
     const registryPath = path.join(tmpDir, 'registry.json');
     const targetsPath = path.join(tmpDir, 'targets.json');
     const statePath = path.join(tmpDir, 'state.json');
@@ -951,8 +951,8 @@ async function queueHarness(queueScript) {
     headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify(body),
   }).then((response) => response.json());
-  const targetAgent = await post('/agents/register', { handle: 'orch.q', role: 'orchestrator', sessionId: 'thread-q', petSlug: 'gf-sd' });
-  const human = await post('/agents/register', { handle: 'human.test', role: 'human', petSlug: 'dream-girl' });
+  const targetAgent = await post('/agents/register', { handle: 'orch.q', role: 'orchestrator', sessionId: 'thread-q', model: 'test-model', petSlug: 'gf-sd' });
+  const human = await post('/agents/register', { handle: 'human.test', role: 'human', model: 'test-model', petSlug: 'dream-girl' });
   const paths = {
     registryPath: path.join(tmpDir, 'registry.json'), targetsPath: path.join(tmpDir, 'targets.json'),
     statePath: path.join(tmpDir, 'state.json'), auditPath: path.join(tmpDir, 'audit.jsonl'), logDir: path.join(tmpDir, 'logs'),

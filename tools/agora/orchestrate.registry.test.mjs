@@ -86,7 +86,11 @@ test('registry: cline is a wired worker lane and validatePlan accepts it', () =>
   assert.ok(def, 'cline present');
   assert.ok(def.roles.includes('worker'));
   assert.equal(def.status, 'ready');
-  assert.equal(def.dispatch.command, 'cline');
+  // 2026-11-06 (fleet sheet q2): node runs the cline entry script directly,
+  // because Node 22 cannot spawn the npm cline.cmd shim without a shell.
+  assert.equal(def.dispatch.command, 'node');
+  assert.match(def.dispatch.args[0], /node_modules[\\/]cline[\\/]bin[\\/]cline$/);
+  assert.equal(def.dispatch.args.includes('cline-free/muse-spark'), true);
   assert.equal(def.dispatch.maxConcurrent, 1);
   assert.equal(def.dispatch.maxFiles, 1);
   assert.equal(def.dispatch.externalTimeoutMs, 720000);

@@ -47,7 +47,7 @@ test('WF260: immutable native recovery preserves dirty bytes, shrinks only the s
     const release=await publishClient({repoRoot:f.root});assert.ok(release.manifest.files['lockSnapshots.mjs']);
     await new Promise(resolve=>app.listen(0,resolve));const url='http://127.0.0.1:'+app.server.address().port,env={AGORA_AGENT_ID:'native-recovery-fixture'};
     const call=args=>execute(f.entry,[...args,'--url',url],env,os.tmpdir());
-    assert.equal((await call(['register','native-recovery-fixture','--pet','dream-girl'])).code,0);
+    assert.equal((await call(['register','native-recovery-fixture', '--model', 'test-model','--pet','dream-girl'])).code,0);
     const grant=await call(['lock','owned.txt','sibling.txt','--id-only']);assert.equal(grant.code,0,grant.stdout+grant.stderr);assert.match(grant.stdout.trim(),/^[a-f0-9-]{36}$/);
     const lockState=()=>JSON.stringify(app.store.listLocks().map(({holderIdleMs,...lock})=>lock));
     fs.writeFileSync(path.join(f.root,'owned.txt'),bad);const before=lockState();
@@ -496,7 +496,7 @@ test('WF-G297: published client queues once and prints holder waiters plus durab
     const env = handle => ({ AGORA_AGENT_ID: handle });
     const call = (handle, argv) => execute(f.entry, [...argv, '--url', url], env(handle), f.root);
     for (const [handle, pet] of [['published-holder', 'gf-sd'], ['published-waiter', 'dream-girl']]) {
-      const result = await call(handle, ['register', handle, '--pet', pet]);
+      const result = await call(handle, ['register', handle, '--model', 'test-model', '--pet', pet]);
       assert.equal(result.code, 0, result.stdout + result.stderr);
     }
     assert.equal((await call('published-holder', ['lock', 'src/published-queue.ts'])).code, 0);
@@ -631,7 +631,7 @@ test('WF-G240/245: parallel registrations and one task mutation survive torn sou
     }, 5);
     const handles = ['release-probe-1', 'release-probe-2', 'release-probe-3'];
     const registered = await Promise.all(handles.map((handle) => execute(f.entry,
-      ['register', handle, '--pet', 'gf-sd', '--url', baseUrl], { AGORA_AGENT_ID: handle }, f.root)));
+      ['register', handle, '--model', 'test-model', '--pet', 'gf-sd', '--url', baseUrl], { AGORA_AGENT_ID: handle }, f.root)));
     for (const result of registered) assert.equal(result.code, 0, result.stdout + result.stderr);
     const env = { AGORA_AGENT_ID: handles[0] };
     const creation = await execute(f.entry, ['task', 'new', 'Published client creates this task once',
@@ -651,7 +651,7 @@ test('WF-G240/245: parallel registrations and one task mutation survive torn sou
     assert.equal(JSON.parse(imported.stdout).count, 1, 'orchestrator-style imports use the protected entry too');
     const lint = await execute(f.entry, ['task', 'lint', board.tasks[0].id, '--url', baseUrl], env, f.root);
     assert.equal(lint.code, 0, lint.stdout + lint.stderr);
-    const intake = await execute(f.entry, ['onboard', 'release-intake', '--pet', 'gf-sd',
+    const intake = await execute(f.entry, ['onboard', 'release-intake', '--model', 'test-model', '--pet', 'gf-sd',
       '--gaps', 'docs/projects', '--url', baseUrl], { AGORA_AGENT_ID: 'release-intake' }, f.root);
     assert.equal(intake.code, 0, intake.stdout + intake.stderr);
     assert.match(intake.stdout, /1 open gap\(s\)/, 'intake reads the checkout, not the snapshot directory');

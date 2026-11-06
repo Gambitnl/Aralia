@@ -46,7 +46,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawn } from 'node:child_process';
 
-import { validateRegistrationThreadIdentity } from './identity-policy.mjs';
+import { validateRegistrationThreadIdentity, validateRegistrationModel } from './identity-policy.mjs';
 import { readAllowedVocabularies } from './gapIndex.mjs';
 import { resolveGapsFile } from './gapAppend.mjs';
 import { CLIENT_REPO_ROOT as REPO_ROOT } from './client-root.mjs';
@@ -781,6 +781,15 @@ async function cmdRegister(out, parsed, env, baseUrl) {
     return { code: 1 };
   }
   sessionId = threadIdentity.sessionId;
+
+  // Mirror the daemon's model gate (fleet sheet q5) so the agent sees the fix
+  // before any network call. The daemon still refuses on its own.
+  const modelGate = validateRegistrationModel({ role, model });
+  if (!modelGate.ok) {
+    out.log(`register failed: ${modelGate.error}`);
+    out.log('  Name the model this session runs, for example --model claude-opus-5-5 or --model gemini-3.8-flash-high.');
+    return { code: 1 };
+  }
 
   // Registration is the only command that can replace stored identity. Stop
   // before POSTing when another live agent still owns the legacy default slot.

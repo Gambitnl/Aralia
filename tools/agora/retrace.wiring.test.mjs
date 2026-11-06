@@ -102,7 +102,7 @@ function request(method, pathname, { token, body } = {}) {
 // checkout do not share a token — the same scoping the real fleet uses).
 function cli(argv, agentId, extra = {}) {
   return run(argv, {
-    env: { AGORA_DIR: clientDir, AGORA_AGENT_ID: agentId, AGORA_PET: 'gf-sd' },
+    env: { AGORA_DIR: clientDir, AGORA_AGENT_ID: agentId, AGORA_PET: 'gf-sd', AGORA_MODEL: 'test-model' },
     baseUrl,
     ...extra,
   });
@@ -113,7 +113,7 @@ function cli(argv, agentId, extra = {}) {
 // ---------------------------------------------------------------------------
 test('POST /tasks/:id/checkpoint stores a latest-wins note; 404 for missing task; 401 unauthed', async () => {
   const reg = await request('POST', '/agents/register', {
-    body: { handle: 'cp-endpoint', petSlug: 'gf-sd' },
+    body: { handle: 'cp-endpoint', model: 'test-model', petSlug: 'gf-sd' },
   });
   assert.equal(reg.status, 201);
   const token = reg.json.token;
@@ -158,10 +158,10 @@ test('POST /tasks/:id/checkpoint stores a latest-wins note; 404 for missing task
 
 test('POST checkpoint rejects cross-agent, unclaimed, blocked, and done writes', async () => {
   const owner = await request('POST', '/agents/register', {
-    body: { handle: 'cp-owner', petSlug: 'gf-sd' },
+    body: { handle: 'cp-owner', model: 'test-model', petSlug: 'gf-sd' },
   });
   const intruder = await request('POST', '/agents/register', {
-    body: { handle: 'cp-intruder', petSlug: 'dream-girl' },
+    body: { handle: 'cp-intruder', model: 'test-model', petSlug: 'dream-girl' },
   });
   const created = await request('POST', '/tasks', {
     token: owner.json.token,

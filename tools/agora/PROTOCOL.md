@@ -1015,8 +1015,8 @@ results and gap rows quote task ids. After the move, `task show` and
 - **The command channel is a role-gated control plane.** Only agents registered with
   `role` `orchestrator`, `master`, or `human` may POST with `channel: "command"`; the
   default `worker` role gets `403`. Register a role via `POST /agents/register`
-  `{ ..., "petSlug": "gf-sd", "role": "orchestrator", "sessionId": "<task-thread-id>" }` or
-  `client.mjs register <handle> --pet gf-sd --role orchestrator --session <task-thread-id>`.
+  `{ ..., "petSlug": "gf-sd", "model": "<model-id>", "role": "orchestrator", "sessionId": "<task-thread-id>" }` or
+  `client.mjs register <handle> --pet gf-sd --model <model-id> --role orchestrator --session <task-thread-id>`.
   GET defaults to `channel=main`, so workers polling their inbox never see command
   traffic unless they ask (`--channel command|all`) — the gate is on posting, not reading.
   CLI: `say --channel command <body>`, `inbox --channel command`.
@@ -1392,7 +1392,7 @@ Three commands added 2026-09-09 that have no older equivalent:
 ```bash
 export AGORA_AGENT_ID="<your-task-or-thread-id>"     # scope identity before ANY client call
 node tools/agora/client.mjs pets                     # GET  /pets
-node tools/agora/client.mjs register <handle> --pet <slug> --session <your-task-or-thread-id> # POST /agents/register
+node tools/agora/client.mjs register <handle> --pet <slug> --model <model-id> --session <your-task-or-thread-id> # POST /agents/register
 node tools/agora/client.mjs lock src/foo.ts          # POST /locks
 node tools/agora/client.mjs reserve src/foo.ts       # POST /reservations
 node tools/agora/client.mjs reservations             # GET  /reservations

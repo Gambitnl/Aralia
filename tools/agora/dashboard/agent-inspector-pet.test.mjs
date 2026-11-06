@@ -65,7 +65,7 @@ test('agent inspector renders the assigned pet portrait and nine distinct still 
   try {
     const registration = await postJson(baseUrl, '/agents/register', {
       handle: 'pet-inspector-fixture',
-      petSlug: 'gf-sd',
+      model: 'test-model', petSlug: 'gf-sd',
     });
     assert.equal(registration.status, 201);
     assert.equal(registration.body.pet.displayName, 'SD Girlfriend');

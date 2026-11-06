@@ -98,7 +98,7 @@ let petCursor = -1;
 async function registerAgent(handle, { role = 'worker', seat } = {}) {
   const pets = (await request('GET', '/pets')).json.pets;
   const pet = pets[++petCursor].slug;
-  const body = { handle, petSlug: pet, sessionId: `thread-${handle}`, role, note: 'seat route test' };
+  const body = { handle, model: 'test-model', petSlug: pet, sessionId: `thread-${handle}`, role, note: 'seat route test' };
   if (seat !== undefined) body.seat = seat;
   const r = await request('POST', '/agents/register', { body });
   assert.equal(r.status, 201, r.raw);

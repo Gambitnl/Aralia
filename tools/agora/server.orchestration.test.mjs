@@ -59,7 +59,7 @@ function request(method, pathname, { token, body } = {}) {
 }
 
 async function registerAgent(handle) {
-  const r = await request('POST', '/agents/register', { body: { handle, petSlug: TEST_PET } });
+  const r = await request('POST', '/agents/register', { body: { handle, model: 'test-model', petSlug: TEST_PET } });
   assert.equal(r.status, 201);
   return r.json;
 }
@@ -617,7 +617,7 @@ function requestOn(localPort, method, pathname, { token, body } = {}) {
 async function signIn(call, handle, role) {
   // An orchestrator must name its own task/thread id at sign-in.
   const sessionId = role ? 'thread-' + handle : undefined;
-  const r = await call('POST', '/agents/register', { body: { handle, petSlug: TEST_PET, role, sessionId } });
+  const r = await call('POST', '/agents/register', { body: { handle, model: 'test-model', petSlug: TEST_PET, role, sessionId } });
   assert.equal(r.status, 201, r.raw);
   return r.json;
 }

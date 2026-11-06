@@ -133,7 +133,7 @@ test('WF264: actual failing entry receipt clears isolated native intake, and imm
   const app=createAgoraServer({dir:path.join(root,'store'),seatRosterPath:null});
   try {
     await publishClient({repoRoot:root});await new Promise(resolve=>app.listen(0,resolve));const url='http://127.0.0.1:'+app.server.address().port,env={AGORA_AGENT_ID:'runtime-fixture',AGORA_DIR:path.join(root,'identity')};
-    const call=args=>execute(path.join(source,'client.mjs'),[...args,'--url',url],env,os.tmpdir());assert.equal((await call(['register','runtime-fixture','--pet','dream-girl'])).code,0);
+    const call=args=>execute(path.join(source,'client.mjs'),[...args,'--url',url],env,os.tmpdir());assert.equal((await call(['register','runtime-fixture', '--model', 'test-model','--pet','dream-girl'])).code,0);
     const original=JSON.stringify(app.store.listTasks());
     const bad=await call(['task','new','Repair assembly','--standalone','--reason','disposable proof','--body','Production generation cannot resolve selected races. Add a fallback actor.']);assert.equal(bad.code,1,bad.stdout+bad.stderr);assert.match(bad.stdout,/WF-G264/);assert.equal(JSON.stringify(app.store.listTasks()),original);
     const accepted=await call(['task','new','Repair observed assembly boundary','--standalone','--reason','disposable proof','--body',line(item)]);assert.equal(accepted.code,0,accepted.stdout+accepted.stderr);

@@ -11,7 +11,7 @@ import { run } from './client.mjs';
 test('WF-G179: CLI, API, edit, and reload retain the expected output path', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-deliverable-'));
   const dataDir = path.join(root, 'data');
-  const env = { AGORA_DIR: path.join(root, 'identity'), AGORA_AGENT_ID: 'deliverable-test', AGORA_PET: 'gf-sd' };
+  const env = { AGORA_DIR: path.join(root, 'identity'), AGORA_AGENT_ID: 'deliverable-test', AGORA_PET: 'gf-sd', AGORA_MODEL: 'test-model' };
   const app = createAgoraServer({ dir: dataDir });
   let listening = false;
   try {

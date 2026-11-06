@@ -64,7 +64,7 @@ async function board(t) {
   const app = createAgoraServer({ dir: serverDir });
   await new Promise((resolve) => app.listen(0, resolve));
   const baseUrl = `http://127.0.0.1:${app.server.address().port}`;
-  const env = { AGORA_DIR: clientDir, AGORA_AGENT_ID: 'migration-test', AGORA_PET: 'gf-sd' };
+  const env = { AGORA_DIR: clientDir, AGORA_AGENT_ID: 'migration-test', AGORA_PET: 'gf-sd', AGORA_MODEL: 'test-model' };
 
   t.after(async () => {
     await app.close();

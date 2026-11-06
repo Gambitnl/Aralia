@@ -63,7 +63,7 @@ test('presence rows show the campaigns each live agent owns by seat and the lock
     // negative case, so "idle" and "busy" cannot render identically.
     const founder = await postJson(baseUrl, '/agents/register', {
       handle: 'holdings-founder',
-      petSlug: 'gf-sd',
+      model: 'test-model', petSlug: 'gf-sd',
       role: 'orchestrator',
       sessionId: 'holdings-founder-thread',
     });
@@ -75,7 +75,7 @@ test('presence rows show the campaigns each live agent owns by seat and the lock
     // claims seat-owned rather than only session-owned.
     const owner = await postJson(baseUrl, '/agents/register', {
       handle: 'holdings-owner',
-      petSlug: 'dream-girl',
+      model: 'test-model', petSlug: 'dream-girl',
       role: 'orchestrator',
       sessionId: 'holdings-owner-thread',
       seat: 'holdproof',
@@ -103,7 +103,7 @@ test('presence rows show the campaigns each live agent owns by seat and the lock
     // read "idle" beside a pet line that read "working" (Remy, 2026-09-13).
     const worker = await postJson(baseUrl, '/agents/register', {
       handle: 'holdings-worker',
-      petSlug: 'gf-sd',
+      model: 'test-model', petSlug: 'gf-sd',
       role: 'worker',
       sessionId: 'holdings-worker-thread',
     });

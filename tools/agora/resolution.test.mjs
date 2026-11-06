@@ -98,9 +98,12 @@ test('launchSpec + probeAgent are registry-driven; kilo is wired', () => {
   assert.deepEqual(kilo.args, ['run', '-m', 'kilo/kilo-auto/free', 'PROMPT']);
   const codex = launchSpec('codex', 'P', reg);
   assert.equal(codex.cmd, 'codex');
-  // cursor was wired after this test was written (agents.json pins the
-  // versioned cursor-agent.cmd path), so it now HAS a launch spec.
-  assert.equal(launchSpec('cursor', 'P', reg).cmd.endsWith('cursor-agent.cmd'), true);
+  // cursor was wired after this test was written, so it now HAS a launch spec.
+  // Since 2026-11-06 (fleet sheet q7) it runs the pinned version folder's own
+  // node.exe on index.js: Node 22 cannot spawn a .cmd file without a shell.
+  const cursor = launchSpec('cursor', 'P', reg);
+  assert.match(cursor.cmd, /2026\.06\.16-a07d3ac[\\/]node\.exe$/);
+  assert.match(cursor.args[0], /2026\.06\.16-a07d3ac[\\/]index\.js$/);
   // agy dispatches through the dashboard prompt-file runner, not through
   // `orchestrate dispatch`, so it is the lane with no launch spec.
   assert.throws(() => launchSpec('agy', 'P', reg), /needs a prompt file/);

@@ -186,7 +186,7 @@ test('WF-G344: fresh identity directory survives register and live whoami in sep
   const workerEnv = { ...process.env, AGORA_DIR: freshDir, AGORA_AGENT_ID: 'wfg344-fresh-worker' };
   const call = (...args) => execFileAsync(process.execPath, [clientPath, ...args, '--url', baseUrl], { env: workerEnv });
   try {
-    const registered = await call('register', 'wfg344-fresh-worker', '--pet', 'dream-girl', '--session', 'wfg344-test-thread');
+    const registered = await call('register', 'wfg344-fresh-worker', '--model', 'test-model', '--pet', 'dream-girl', '--session', 'wfg344-test-thread');
     assert.match(registered.stdout, /Registered as "wfg344-fresh-worker"/);
     assert.equal(fs.existsSync(path.join(freshDir, 'client-identity.json')), false, 'no shared identity file');
     assert.equal(fs.existsSync(path.join(freshDir, 'client-identity.wfg344-fresh-worker.json')), true);

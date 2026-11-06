@@ -77,7 +77,7 @@ function request(method, pathname, { token, body } = {}) {
 let petCursor = -1;
 async function registerAgent(handle, role = 'worker') {
   const pets = (await request('GET', '/pets')).json.pets;
-  const body = { handle, petSlug: pets[++petCursor].slug, sessionId: `thread-${handle}`, role, note: 'triage route test' };
+  const body = { handle, model: 'test-model', petSlug: pets[++petCursor].slug, sessionId: `thread-${handle}`, role, note: 'triage route test' };
   const r = await request('POST', '/agents/register', { body });
   assert.equal(r.status, 201, r.raw);
   return { id: r.json.agentId, token: r.json.token };

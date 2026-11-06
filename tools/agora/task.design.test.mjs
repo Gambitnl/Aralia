@@ -11,7 +11,7 @@ import { run } from './client.mjs';
 test('WF-G304: multiline design is durable and legacy design checkpoints render as a block', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-task-design-'));
   const dataDir = path.join(root, 'data');
-  const env = { AGORA_DIR: path.join(root, 'identity'), AGORA_AGENT_ID: 'design-test', AGORA_PET: 'gf-sd' };
+  const env = { AGORA_DIR: path.join(root, 'identity'), AGORA_AGENT_ID: 'design-test', AGORA_PET: 'gf-sd', AGORA_MODEL: 'test-model' };
   const app = createAgoraServer({ dir: dataDir });
   let listening = false;
   try {

@@ -104,7 +104,7 @@ let petCursor = -1;
 async function registerAgent(handle) {
   petCursor += 1;
   const r = await request('POST', '/agents/register', {
-    body: { handle, petSlug: TEST_PETS[petCursor % TEST_PETS.length].slug, sessionId: `session-${handle}`, note: 'liveness test' },
+    body: { handle, model: 'test-model', petSlug: TEST_PETS[petCursor % TEST_PETS.length].slug, sessionId: `session-${handle}`, note: 'liveness test' },
   });
   assert.equal(r.status, 201, r.raw);
   return { id: r.json.agentId, token: r.json.token };

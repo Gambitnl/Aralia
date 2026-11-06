@@ -31,7 +31,7 @@ test('WF-G217: board commands survive an invalid taskLint module', async () => {
     await new Promise((resolve) => app.listen(0, resolve));
     const baseUrl = `http://127.0.0.1:${app.server.address().port}`;
     const { run } = await import(pathToFileURL(path.join(copyDir, 'client-runtime.mjs')).href);
-    const env = { AGORA_DIR: identityDir, AGORA_AGENT_ID: 'lazy-lint-probe', AGORA_PET: 'gf-sd' };
+    const env = { AGORA_DIR: identityDir, AGORA_AGENT_ID: 'lazy-lint-probe', AGORA_PET: 'gf-sd', AGORA_MODEL: 'test-model' };
     const call = (argv) => run(argv, { env, baseUrl });
 
     assert.equal((await call(['help'])).code, 0);

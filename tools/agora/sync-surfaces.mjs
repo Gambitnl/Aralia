@@ -151,7 +151,8 @@ export async function runSync({
     // reclaiming its own handle, which is exactly that case; each registration
     // still mints its own agent record and its own token.
     const res = await daemonPost('/agents/register', {
-      body: { handle: SYNC_HANDLE, petSlug, unique: false, type: 'service', note: 'planning-surface sync (board tidy)' },
+      // model: a program with no AI declares its own name (fleet sheet q5 gate).
+      body: { handle: SYNC_HANDLE, petSlug, unique: false, type: 'service', model: 'node-sync-surfaces', note: 'planning-surface sync (board tidy)' },
     });
     if (!res.ok) throw declined(`HTTP ${res.status} from /agents/register`);
     const body = await res.json();

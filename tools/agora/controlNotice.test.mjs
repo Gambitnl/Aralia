@@ -242,7 +242,7 @@ test('WF323: private real CLI reconciles before unblock, preserves concurrent ed
     const baseUrl = await listen(), env = { ...process.env, AGORA_AGENT_ID: 'ruling-orch', AGORA_DIR: path.join(root, 'identity') };
     const ctx = { env, baseUrl };
     const call = async args => { const result = await run(args, ctx); assert.equal(result.code, 0, result.lines?.join('\n')); return result; };
-    await call(['register', 'ruling-orch', '--pet', 'cyberman', '--role', 'orchestrator', '--session', 'fixture-ruling-session']);
+    await call(['register', 'ruling-orch', '--model', 'test-model', '--pet', 'cyberman', '--role', 'orchestrator', '--session', 'fixture-ruling-session']);
     const campaign = await call(['campaign', 'claim', 'ruling-proof', '--scope', 'Synthetic metadata only', '--role', 'lead', '--path', '.agent/scratch/ruling-proof']);
     const p = plan(); p.baseUrl = baseUrl; p.campaignId = campaign.campaign.id;
     const source = await call(['task', 'new', 'Synthetic ruling source', '--campaign', p.campaignId, '--body', ruling.ruling]);
@@ -417,7 +417,7 @@ test('WF334: real CLI sweeps campaign outside packets; dry run, concurrent edit 
     const baseUrl = await listen();
     const env = { ...process.env, AGORA_DIR: idDir, AGORA_AGENT_ID: 'capability-orch' };
     const context = { env, baseUrl };
-    assert.equal((await run(['register', 'capability-orch', '--pet', 'cyberman', '--role', 'orchestrator',
+    assert.equal((await run(['register', 'capability-orch', '--model', 'test-model', '--pet', 'cyberman', '--role', 'orchestrator',
       '--session', 'fixture-capability-notice-session'], context)).code, 0);
     const campaign = await run(['campaign', 'claim', 'capability-proof', '--role', 'lead', '--scope', 'isolated metadata proof',
       '--wave', 'capability-fixture', '--path', '.agent/scratch/capability-fixture'], context);
@@ -586,7 +586,7 @@ test('WF305: real CLI appends durable notices to private tasks, preserves claima
   try {
     const baseUrl = await listen();
     const env = { ...process.env, AGORA_DIR: idDir, AGORA_AGENT_ID: 'notice-orch' };
-    const registration = await run(['register', 'notice-orch', '--pet', 'cyberman', '--role', 'orchestrator',
+    const registration = await run(['register', 'notice-orch', '--model', 'test-model', '--pet', 'cyberman', '--role', 'orchestrator',
       '--session', 'fixture-control-notice-session'], { env, baseUrl });
     assert.equal(registration.code, 0, registration.lines?.join('\n'));
     const campaign = await run(['campaign', 'claim', 'notice-proof', '--role', 'lead', '--scope', 'isolated source-free notice fixture',

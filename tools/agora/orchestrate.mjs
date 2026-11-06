@@ -679,6 +679,10 @@ export async function seedPlan(plan, { env, planMapData } = {}) {
       'register', identity.handle,
       '--pet', plan.pet,
       '--note', `wave:${plan.wave || 'unnamed'} coordinator`,
+      // Fleet sheet q5: the daemon refuses a registration with no model. The
+      // seed coordinator carries the calling orchestrator's model when the
+      // environment names one; otherwise it declares itself as the program.
+      '--model', env.AGORA_MODEL || 'node-orchestrate-seed',
     ], { env, baseUrl });
     if (reg.code !== 0) throw new Error(`seed: orchestrator registration failed: ${(reg.lines || []).join(' / ')}`);
   }

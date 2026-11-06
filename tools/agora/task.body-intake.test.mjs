@@ -10,7 +10,7 @@ import { run } from './client.mjs';
 test('WF-G236: incomplete argv is refused and a file-backed body survives intake intact', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-body-intake-'));
   const app = createAgoraServer({ dir: path.join(root, 'data') });
-  const env = { AGORA_DIR: path.join(root, 'identity'), AGORA_AGENT_ID: 'body-intake-test', AGORA_PET: 'gf-sd' };
+  const env = { AGORA_DIR: path.join(root, 'identity'), AGORA_AGENT_ID: 'body-intake-test', AGORA_PET: 'gf-sd', AGORA_MODEL: 'test-model' };
   let listening = false;
   try {
     await new Promise((resolve) => app.listen(0, resolve));

@@ -24,8 +24,8 @@ test('say --need --ref posts a parseable A2H message to the live human, and refu
   const agent = { baseUrl, env: { AGORA_DIR: path.join(dir, 'identity'), AGORA_AGENT_ID: 'a2h-agent' } };
   const human = { baseUrl, env: { AGORA_DIR: path.join(dir, 'identity'), AGORA_AGENT_ID: 'a2h-human' } };
   try {
-    assert.equal((await runCandidate(['register', 'a2h-agent', '--pet', 'dream-girl'], agent)).code, 0);
-    assert.equal((await runCandidate(['register', 'Remy', '--pet', 'gf-sd', '--role', 'human'], human)).code, 0);
+    assert.equal((await runCandidate(['register', 'a2h-agent', '--model', 'test-model', '--pet', 'dream-girl'], agent)).code, 0);
+    assert.equal((await runCandidate(['register', 'Remy', '--model', 'test-model', '--pet', 'gf-sd', '--role', 'human'], human)).code, 0);
     const created = await runCandidate(['task', 'new', 'A2H fixture', '--standalone', '--reason', 'disposable fixture', '--body', 'fixture'], agent);
     assert.equal(created.code, 0, created.lines.join('\n'));
     const taskId = /Task created: (\S+)/.exec(created.lines.join('\n'))?.[1];

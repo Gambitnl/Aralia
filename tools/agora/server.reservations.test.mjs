@@ -83,7 +83,7 @@ async function registerAgent(handle) {
   const pets = (await request('GET', '/pets')).json.pets;
   const pet = handle === 'holder' ? TEST_PET_A : pets[++petCursor].slug;
   const r = await request('POST', '/agents/register', {
-    body: { handle, petSlug: pet, sessionId: `session-${handle}`, note: 'reservation order test' },
+    body: { handle, model: 'test-model', petSlug: pet, sessionId: `session-${handle}`, note: 'reservation order test' },
   });
   assert.equal(r.status, 201, r.raw);
   return { id: r.json.agentId, token: r.json.token };

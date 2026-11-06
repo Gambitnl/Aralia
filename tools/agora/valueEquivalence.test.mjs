@@ -110,7 +110,7 @@ test('WF276: native immutable CLI refuses the original premise read-only and ret
  try{
   await publishClient({repoRoot:root});await new Promise(resolve=>app.listen(0,resolve));const url='http://127.0.0.1:'+app.server.address().port,env={AGORA_AGENT_ID:'comparison-fixture',AGORA_DIR:path.join(root,'identity')};
   const call=args=>execute(path.join(source,'client.mjs'),[...args,'--url',url],env,os.tmpdir());
-  assert.equal((await call(['register','comparison-fixture','--pet','dream-girl'])).code,0);
+  assert.equal((await call(['register','comparison-fixture', '--model', 'test-model','--pet','dream-girl'])).code,0);
   const created=await call(['task','new','Compare resource values','--standalone','--reason','disposable authoring proof','--body','Delete the re-attachment; it is redundant rather than wrong.']);assert.equal(created.code,0,created.stdout+created.stderr);
   const task=app.store.listTasks()[0],before=JSON.stringify(app.store.listTasks()),locks=JSON.stringify(app.store.listLocks());
   const result=await call(['task','lint',task.id]);assert.equal(result.code,1,result.stdout+result.stderr);assert.match(result.stdout,/WF-G276/);

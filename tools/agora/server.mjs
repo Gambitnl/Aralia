@@ -28,6 +28,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createStore, TASK_DEP_TYPES, DEFAULT_TASK_DEP_TYPE } from './store.mjs';
+import { validateRegistrationModel } from './identity-policy.mjs';
 import { attachActivityMirror } from './activityMirror.mjs';
 import { installFatalErrorHandlers } from './fatalErrorLog.mjs';
 import { renderDocPage } from './mdRender.mjs';
@@ -289,6 +290,13 @@ export function createAgoraServer({ dir = DEFAULT_DIR, dashboardDir = DASHBOARD_
     }
     if (!body.petSlug || typeof body.petSlug !== 'string') {
       return sendJson(res, 400, { error: 'petSlug (string) is required before claiming presence' });
+    }
+    // Fleet sheet q5 (Remy: "reject at the daemon"): a worker, orchestrator or
+    // master that does not say which model it runs is refused here, before any
+    // Presence row exists. Only role "human" is exempt. See identity-policy.mjs.
+    const modelGate = validateRegistrationModel({ role: body.role, model: body.model });
+    if (!modelGate.ok) {
+      return sendJson(res, 400, { error: modelGate.error, code: 'AGORA_MODEL_REQUIRED' });
     }
     // Handle-claim uniqueness: refuse a name a still-live agent already holds, so
     // two agents can't silently share an identity (opt out with unique:false for

@@ -25,7 +25,7 @@ before(async () => {
   await new Promise((resolve) => app.listen(0, resolve));
   const port = app.server.address().port;
   baseUrl = `http://127.0.0.1:${port}`;
-  env = { AGORA_DIR: clientDir, AGORA_AGENT_ID: 'orchestration-test', AGORA_PET: 'gf-sd' };
+  env = { AGORA_DIR: clientDir, AGORA_AGENT_ID: 'orchestration-test', AGORA_PET: 'gf-sd', AGORA_MODEL: 'test-model' };
 });
 
 after(async () => {
@@ -45,7 +45,7 @@ test('WF-G293: task show discloses an empty legacy body instead of silently omit
   try {
     await new Promise((resolve) => fixture.listen(0, resolve));
     const url = `http://127.0.0.1:${fixture.server.address().port}`;
-    const scoped = { AGORA_DIR: path.join(fixtureDir, 'client'), AGORA_AGENT_ID: 'legacy-show', AGORA_PET: 'gf-sd' };
+    const scoped = { AGORA_DIR: path.join(fixtureDir, 'client'), AGORA_AGENT_ID: 'legacy-show', AGORA_PET: 'gf-sd', AGORA_MODEL: 'test-model' };
     const call = (argv) => run(argv, { env: scoped, baseUrl: url });
     assert.equal((await call(['register', 'legacy-author', '--session', 'wfg293-show-test'])).code, 0);
     const made = await call(['task', 'new', 'legacy title-only task']);
@@ -228,7 +228,7 @@ async function withStrictCli(body, { campaignIntake = 'required' } = {}) {
   const strict = createAgoraServer({ dir: srvDir, campaignIntake });
   await new Promise((resolve) => strict.listen(0, resolve));
   const url = `http://127.0.0.1:${strict.server.address().port}`;
-  const strictEnv = { AGORA_DIR: idDir, AGORA_AGENT_ID: 'strict-cli-test', AGORA_PET: 'gf-sd' };
+  const strictEnv = { AGORA_DIR: idDir, AGORA_AGENT_ID: 'strict-cli-test', AGORA_PET: 'gf-sd', AGORA_MODEL: 'test-model' };
   const call = (argv, extra = {}) => run(argv, { env: strictEnv, baseUrl: url, ...extra });
   try {
     await body(call, { idDir });

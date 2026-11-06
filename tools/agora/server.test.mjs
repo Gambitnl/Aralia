@@ -90,7 +90,7 @@ function requestOn(targetPort, method, pathname, { token, body } = {}) {
 }
 
 async function registerAgent(handle) {
-  const r = await request('POST', '/agents/register', { body: { handle, petSlug: TEST_PET } });
+  const r = await request('POST', '/agents/register', { body: { handle, model: 'test-model', petSlug: TEST_PET } });
   assert.equal(r.status, 201);
   return r.json; // { agentId, token, handle }
 }
@@ -125,7 +125,7 @@ test('presence registration requires a valid pet identity before mutating the ro
   assert.match(missing.json.error, /petSlug.*required/i);
 
   const unknown = await request('POST', '/agents/register', {
-    body: { handle: 'unknown-pet-worker', petSlug: 'not-in-the-catalog' },
+    body: { handle: 'unknown-pet-worker', model: 'test-model', petSlug: 'not-in-the-catalog' },
   });
   assert.equal(unknown.status, 400);
   assert.match(unknown.json.error, /unknown petSlug/i);
@@ -134,7 +134,7 @@ test('presence registration requires a valid pet identity before mutating the ro
   assert.equal(afterRejected.json.agents.length, before.json.agents.length);
 
   const accepted = await request('POST', '/agents/register', {
-    body: { handle: 'pet-owner', petSlug: TEST_PET },
+    body: { handle: 'pet-owner', model: 'test-model', petSlug: TEST_PET },
   });
   assert.equal(accepted.status, 201);
   assert.equal(accepted.json.requestedPetSlug, TEST_PET);
@@ -153,10 +153,10 @@ test('presence registration requires a valid pet identity before mutating the ro
 test('Codex and orchestrator registrations require a task/thread id before mutating presence', async () => {
   const before = await request('GET', '/agents');
   const rejectedBodies = [
-    { handle: 'codex-missing-thread', petSlug: TEST_PET },
-    { handle: 'worker-codex-type', type: 'codex', petSlug: TEST_PET },
+    { handle: 'codex-missing-thread', model: 'test-model', petSlug: TEST_PET },
+    { handle: 'worker-codex-type', type: 'codex', model: 'test-model', petSlug: TEST_PET },
     { handle: 'worker-gpt-model', model: 'gpt-5.6-sol', petSlug: TEST_PET },
-    { handle: 'fleet-lead', role: 'orchestrator', petSlug: TEST_PET },
+    { handle: 'fleet-lead', role: 'orchestrator', model: 'test-model', petSlug: TEST_PET },
   ];
   for (const body of rejectedBodies) {
     const rejected = await request('POST', '/agents/register', { body });
@@ -183,6 +183,33 @@ test('Codex and orchestrator registrations require a task/thread id before mutat
   assert.equal(agent.threadIdRequirement, 'codex');
 });
 
+// Fleet sheet q5 (Remy, 2026-09-22: "reject at the daemon"). The register route
+// refuses any non-human registration that does not name its model, before a
+// Presence row exists. A person at the dashboard (role human) is exempt.
+test('register refuses a worker or orchestrator with no model; human stays exempt', async () => {
+  const before = await request('GET', '/agents');
+  const rejectedBodies = [
+    { handle: 'model-gate-worker', petSlug: TEST_PET },
+    { handle: 'model-gate-blank', model: '   ', petSlug: TEST_PET },
+    { handle: 'model-gate-orch', role: 'orchestrator', sessionId: 'thread-model-gate', petSlug: TEST_PET },
+    { handle: 'model-gate-master', role: 'master', sessionId: 'thread-model-gate', petSlug: TEST_PET },
+  ];
+  for (const body of rejectedBodies) {
+    const rejected = await request('POST', '/agents/register', { body });
+    assert.equal(rejected.status, 400, body.handle);
+    assert.equal(rejected.json.code, 'AGORA_MODEL_REQUIRED', body.handle);
+    assert.match(rejected.json.error, /model is required/);
+  }
+  const afterRejected = await request('GET', '/agents');
+  assert.equal(afterRejected.json.agents.length, before.json.agents.length, 'no Presence row for a refused registration');
+
+  const human = await request('POST', '/agents/register', { body: { handle: 'model-gate-human', role: 'human', petSlug: TEST_PET } });
+  assert.equal(human.status, 201, human.raw);
+  const named = await request('POST', '/agents/register', { body: { handle: 'model-gate-named', model: 'gemini-3.8-flash-high', petSlug: TEST_PET } });
+  assert.equal(named.status, 201, named.raw);
+  assert.equal(named.json.model, 'gemini-3.8-flash-high');
+});
+
 test('heartbeat endpoint returns 410 and invalidates an expired heartbeat-only lease', async () => {
   const leaseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-heartbeat-lease-'));
   let currentMs = 10_000;
@@ -195,7 +222,7 @@ test('heartbeat endpoint returns 410 and invalidates an expired heartbeat-only l
     await new Promise((resolve) => leaseApp.listen(0, resolve));
     const leasePort = leaseApp.server.address().port;
     const registered = await requestOn(leasePort, 'POST', '/agents/register', {
-      body: { handle: 'worker.expired-heartbeat', petSlug: TEST_PET },
+      body: { handle: 'worker.expired-heartbeat', model: 'test-model', petSlug: TEST_PET },
     });
     assert.equal(registered.status, 201);
     currentMs += 1000;
@@ -319,7 +346,7 @@ test('tasks: create -> claim -> in_progress -> done; double-claim -> 409', async
     id: a.agentId,
     handle: 'task-a',
     note: '',
-    model: '',
+    model: 'test-model',
     sessionId: '',
   });
 
@@ -575,7 +602,7 @@ test('archiveDoneTasks files old done tasks and survives replay', async () => {
 
   let app2;
   try {
-    const reg = await req1('POST', '/agents/register', { body: { handle: 'archive-worker', petSlug: TEST_PET } });
+    const reg = await req1('POST', '/agents/register', { body: { handle: 'archive-worker', model: 'test-model', petSlug: TEST_PET } });
     assert.equal(reg.status, 201);
     const a = reg.json;
 
@@ -666,7 +693,7 @@ test('task mutations coalesce into one scheduled sync run', async () => {
   await new Promise((resolve) => app2.listen(0, resolve));
   const p2 = app2.server.address().port;
   try {
-    const reg = await requestOn(p2, 'POST', '/agents/register', { body: { handle: 'sync-trig', petSlug: TEST_PET } });
+    const reg = await requestOn(p2, 'POST', '/agents/register', { body: { handle: 'sync-trig', model: 'test-model', petSlug: TEST_PET } });
     assert.equal(reg.status, 201);
     const token = reg.json.token;
     for (let i = 0; i < 3; i += 1) {

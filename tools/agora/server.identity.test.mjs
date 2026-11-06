@@ -56,7 +56,7 @@ function request(method, pathname, { token, body } = {}) {
 
 test('register accepts and echoes the identity fields', async () => {
   const r = await request('POST', '/agents/register', {
-    body: { handle: 'orch.planmap', type: 'claude-subagent', spawnedBy: 'master.desktop', campaign: 'planmap-ui', cwd: 'F:/Repos/Aralia', petSlug: TEST_PET },
+    body: { handle: 'orch.planmap', type: 'claude-subagent', spawnedBy: 'master.desktop', campaign: 'planmap-ui', cwd: 'F:/Repos/Aralia', model: 'test-model', petSlug: TEST_PET },
   });
   assert.equal(r.status, 201);
   assert.equal(r.json.type, 'claude-subagent');
@@ -68,7 +68,7 @@ test('register accepts and echoes the identity fields', async () => {
 });
 
 test('GET /agents surfaces the identity fields', async () => {
-  await request('POST', '/agents/register', { body: { handle: 'worker.srv', type: 'codex', sessionId: 'thread-worker-srv', campaign: 'c1', petSlug: TEST_PET } });
+  await request('POST', '/agents/register', { body: { handle: 'worker.srv', type: 'codex', sessionId: 'thread-worker-srv', campaign: 'c1', model: 'test-model', petSlug: TEST_PET } });
   const r = await request('GET', '/agents');
   const a = r.json.agents.find((x) => x.handle === 'worker.srv');
   assert.equal(a.type, 'codex');
@@ -78,7 +78,7 @@ test('GET /agents surfaces the identity fields', async () => {
 });
 
 test('POST /agents/retire drops the agent and frees its locks', async () => {
-  const reg = await request('POST', '/agents/register', { body: { handle: 'worker.retire-srv', petSlug: TEST_PET } });
+  const reg = await request('POST', '/agents/register', { body: { handle: 'worker.retire-srv', model: 'test-model', petSlug: TEST_PET } });
   const token = reg.json.token;
   const lock = await request('POST', '/locks', { token, body: { paths: ['src/a.ts'], reason: 'edit' } });
   assert.equal(lock.status, 201);

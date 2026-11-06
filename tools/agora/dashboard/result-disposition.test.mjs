@@ -70,7 +70,7 @@ test('dashboard distinguishes triage, unclassified legacy results, and substanti
     // treatment must never collapse into the same completion signal.
     const registration = await postJson(baseUrl, '/agents/register', {
       handle: 'result-dashboard-fixture',
-      petSlug: 'gf-sd',
+      model: 'test-model', petSlug: 'gf-sd',
     });
     assert.equal(registration.status, 201);
     const token = registration.body.token;

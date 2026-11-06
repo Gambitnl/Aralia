@@ -166,7 +166,7 @@ test('WF266: private native CLI leaves visual review pending/ready after build c
   try{
     const baseUrl=await listen(),env={...process.env,AGORA_AGENT_ID:'visual-owner',AGORA_DIR:path.join(root,'identity')};
     const call=async args=>{const r=await run(args,{env,baseUrl});assert.equal(r.code,0,r.lines?.join('\n'));return r;};
-    await call(['register','visual-owner','--role','orchestrator','--pet','cyberman','--session','synthetic-visual-session']);
+    await call(['register','visual-owner', '--model', 'test-model','--role','orchestrator','--pet','cyberman','--session','synthetic-visual-session']);
     const registered=await call(['whoami','--live']);
     const campaign=await call(['campaign','claim','visual-proof','--role','lead','--scope','Synthetic task metadata only','--path','.agent/scratch/wfg266']);
     const b=fixture();b.plan.baseUrl=baseUrl;b.plan.campaignId=campaign.campaign.id;b.input.reviewer={agentId:registered.agent.id,handle:'visual-owner'};

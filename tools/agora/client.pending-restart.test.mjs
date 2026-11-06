@@ -30,7 +30,7 @@ test('WF-G259: a daemon repair stays open and listable until post-restart resolu
   try {
     await new Promise((resolve) => app.listen(0, resolve));
     let baseUrl = 'http://127.0.0.1:' + app.server.address().port;
-    const env = { AGORA_DIR: path.join(root, 'identity'), AGORA_AGENT_ID: 'wfg259-fixture', AGORA_PET: 'gf-sd' };
+    const env = { AGORA_DIR: path.join(root, 'identity'), AGORA_AGENT_ID: 'wfg259-fixture', AGORA_PET: 'gf-sd', AGORA_MODEL: 'test-model' };
     const call = (argv) => run(argv, { env, baseUrl });
     const registration = await call(['register', 'wfg259-fixture', '--pet', 'gf-sd', '--session', 'wfg259-fixture-task']);
     assert.equal(registration.code, 0, registration.lines.join('\n'));

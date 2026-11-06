@@ -161,7 +161,8 @@ let petCursor = -1;
 async function register(handle, role = 'worker') {
   const pets = (await api('GET', '/pets')).json.pets;
   const r = await api('POST', '/agents/register', {
-    body: { handle, petSlug: pets[++petCursor].slug, sessionId: `stage1-${handle}`, role, note: 'Stage 1 fixture' },
+    // The daemon refuses a worker or orchestrator with no model (fleet sheet q5).
+    body: { handle, petSlug: pets[++petCursor].slug, sessionId: `stage1-${handle}`, role, model: 'stage1-fixture', note: 'Stage 1 fixture' },
   });
   if (r.status !== 201) throw new Error(`register ${handle}: ${r.status} ${r.raw}`);
   return { id: r.json.agentId, token: r.json.token, handle };

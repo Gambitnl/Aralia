@@ -137,7 +137,7 @@ test('WF246: private native CLI sweep preserves a concurrent claimant append and
   try{
     const baseUrl=await listen(),env={...process.env,AGORA_AGENT_ID:'scope-proof',AGORA_DIR:path.join(b.root,'identity')},context={env,baseUrl};
     const call=async args=>{const result=await run(args,context);assert.equal(result.code,0,result.lines?.join('\n'));return result;};
-    await call(['register','scope-proof','--pet','cyberman','--role','orchestrator','--session','synthetic-scope-proof']);
+    await call(['register','scope-proof', '--model', 'test-model','--pet','cyberman','--role','orchestrator','--session','synthetic-scope-proof']);
     const campaign=await call(['campaign','claim','scope-proof','--role','lead','--scope','Synthetic audit metadata only','--path','.agent/scratch/scope-proof']);
     const ids={};
     for(const [key,body]of Object.entries({source:'Synthetic audit only',target:b.notice.oldScope,unlisted:b.notice.oldScope,closed:b.notice.oldScope,unrelated:'Unrelated brief'})){

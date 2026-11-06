@@ -1,6 +1,6 @@
 {
   "comment": "Machine-readable Agent Matrix registry. THE source orchestrators consume programmatically (orchestrate.mjs validates plans against it; `orchestrate agents` prints it). Prose detail lives in the operator dashboard's onboarding contract (Aralia-operator-dashboard/docs/agent-matrix/sections/05-agent-offering-registration-contract.md) — when that changes, update this file. Statuses: ready | quota_limited | trial | benched | deprecated | unknown. A packet agent must have role 'worker', status ready/quota_limited, and dispatch wiring (dispatch.command, dispatch.type api with an endpoint, or dispatch.type agent-tool) to pass validatePlan. Every entry in `agents` carries a `vendor` string — the company that supplies the model or agent, or \"unknown\". It is descriptive metadata; validatePlan does not read it. Every entry also carries `matrixId` — the dashboard offering id in ../Aralia-operator-dashboard/.agent/orchestration/agent-offerings.json, or null for a local-only lane with no dashboard offering. `node tools/agora/orchestrate.mjs agents --matrix` diffs this file against the dashboard ledger through matrixId and prints every disagreement. A lane that must NOT follow the ledger carries `matrixOverride` with the reason; the diff accepts it and prints it. Do not hand-edit a lane without running the diff after.",
-  "updated": "2026-10-24",
+  "updated": "2026-11-06",
   "wakeAdapters": {
     "codex-cli-resume": {
       "label": "Codex CLI session resume",
@@ -320,8 +320,9 @@
       "status": "ready",
       "dispatch": {
         "type": "cli",
-        "command": "C:\\Users\\Gambit\\AppData\\Local\\cursor-agent\\versions\\2026.06.16-20-30-07-a07d3ac\\cursor-agent.cmd",
+        "command": "C:\\Users\\Gambit\\AppData\\Local\\cursor-agent\\versions\\2026.06.16-a07d3ac\\node.exe",
         "args": [
+          "C:\\Users\\Gambit\\AppData\\Local\\cursor-agent\\versions\\2026.06.16-a07d3ac\\index.js",
           "-p",
           "--model",
           "auto"
@@ -336,10 +337,20 @@
         },
         {
           "kind": "policy",
-          "note": "use the versioned cursor-agent.cmd path — the top-level wrapper is broken"
+          "note": "pin the versioned folder 2026.06.16-a07d3ac — a Cursor update can write a new folder with a long stamp that the launcher regex rejects"
         }
       ],
-      "notes": "Re-authenticated and trial-verified 2026-06-28 (cursor-ok). Pin the versioned path: a Cursor update writes a new versions/<stamp> folder, so re-check this command when the version changes."
+      "notes": "Repaired 2026-09-28 (fleet sheet q7): the launcher regex ^\\d{4}\\.\\d{1,2}\\.\\d{1,2}-[a-f0-9]+$ rejected the folder 2026.06.16-20-30-07-a07d3ac, so it was renamed to 2026.06.16-a07d3ac; --version exits 0. 2026-11-06: the dispatch path still named the old folder and was fixed. Not signed in — the quota probe reports that until Remy runs `agent login`. Node 22 on Windows cannot spawn a .cmd file without a shell (ENOENT for a bare name, EINVAL for a full path), so dispatch runs node.exe on the CLI entry script directly. When the version changes, re-check this path.",
+      "quotaProbe": {
+        "command": "C:\\Users\\Gambit\\AppData\\Local\\cursor-agent\\versions\\2026.06.16-a07d3ac\\node.exe",
+        "args": [
+          "C:\\Users\\Gambit\\AppData\\Local\\cursor-agent\\versions\\2026.06.16-a07d3ac\\index.js",
+          "status"
+        ],
+        "dryPattern": "Not logged in",
+        "dryReason": "Cursor Agent is not signed in — Remy must run `agent login` (an agent never handles the key)",
+        "timeoutMs": 60000
+      }
     },
     "kilo": {
       "label": "Kilo CLI (@kilocode/cli)",
@@ -385,8 +396,9 @@
       "status": "ready",
       "dispatch": {
         "type": "cli",
-        "command": "cline",
+        "command": "node",
         "args": [
+          "C:\\Users\\Gambit\\AppData\\Roaming\\npm\\node_modules\\cline\\bin\\cline",
           "--json",
           "--auto-approve",
           "true",
@@ -402,11 +414,21 @@
         "emptyLogTimeoutMs": 300000
       },
       "quotaProbe": {
-        "command": "cline",
+        "command": "C:\\Program Files\\nodejs\\node.exe",
         "args": [
-          "--version"
+          "C:\\Users\\Gambit\\AppData\\Roaming\\npm\\node_modules\\cline\\bin\\cline",
+          "--json",
+          "--auto-approve",
+          "false",
+          "-m",
+          "cline-free/muse-spark",
+          "-t",
+          "60",
+          "Reply with exactly: PROBE_OK"
         ],
-        "timeoutMs": 30000
+        "dryPattern": "requires re-authentication|\"type\":\"error\"",
+        "dryReason": "Cline account needs a new sign-in — Remy must run `cline auth` (an agent never handles the login)",
+        "timeoutMs": 90000
       },
       "constraints": [
         {
@@ -416,9 +438,13 @@
         {
           "kind": "capability",
           "note": "small bounded tasks only — strictly one file per packet (dispatch.maxFiles=1), wrapped in a hard 720s external timeout with a 300s empty-log abort (WF-G226)"
+        },
+        {
+          "kind": "auth",
+          "note": "2026-11-06: a real dispatch through this exact launch spec answered \"cline-pass requires re-authentication\". The lane cannot run until Remy signs in again with `cline auth`"
         }
       ],
-      "notes": "Installed CLI 3.0.60, checked 2026-09-20. Headless form: `cline --json --auto-approve true -t <seconds> \"<prompt>\"`. Restricted to 1-file packets with external/empty-log timeouts per WF-G226. No dashboard offering covers it yet, so matrixId is null — register it on the dashboard to close that gap."
+      "notes": "Installed CLI 3.0.60, checked 2026-09-20. Headless form: `cline --json --auto-approve true -t <seconds> \"<prompt>\"`. Restricted to 1-file packets with external/empty-log timeouts per WF-G226. No dashboard offering covers it yet, so matrixId is null — register it on the dashboard to close that gap. 2026-11-06 (fleet sheet q2, ruling r7): the default provider is \"cline\"; its default model (stepfun/step-3.7-flash) is paid, so the lane keeps the free cline-free/muse-spark model on that same provider. Node 22 on Windows cannot spawn a .cmd file without a shell (ENOENT for a bare name, EINVAL for a full path), so dispatch runs node.exe on the CLI entry script directly."
     },
     "opencode-cli": {
       "label": "OpenCode CLI (isolated Matrix profile)",
@@ -549,16 +575,18 @@
       "status": "quota_limited",
       "dispatch": {
         "type": "cli",
-        "command": "copilot",
+        "command": "node",
         "args": [
+          "C:\\Users\\Gambit\\AppData\\Roaming\\npm\\node_modules\\@github\\copilot\\npm-loader.js",
           "-p"
         ],
         "localEngine": true,
         "maxConcurrent": 2
       },
       "quotaProbe": {
-        "command": "copilot",
+        "command": "node",
         "args": [
+          "C:\\Users\\Gambit\\AppData\\Roaming\\npm\\node_modules\\@github\\copilot\\npm-loader.js",
           "--version"
         ],
         "timeoutMs": 30000
@@ -566,14 +594,14 @@
       "constraints": [
         {
           "kind": "quota",
-          "note": "every run spends GitHub Copilot AI credits (~2.69 credits for a 7-second prompt)"
+          "note": "every run spends GitHub Copilot AI credits — 0.42 credits for a one-line prompt on 2026-11-06 (Copilot Fusion picked MAI-Code-1.1-Flash); 2.05 to 2.69 credits measured in September"
         },
         {
           "kind": "policy",
           "note": "SMALL bounded tasks only — single-file fixes and short prompts. Larger or sustained dispatch needs a fresh operator nod"
         }
       ],
-      "notes": "copilot 1.0.61 on PATH. Add --allow-all for autonomous file and shell work, and --add-dir to scope it."
+      "notes": "copilot 1.0.106 at C:\\Users\\Gambit\\AppData\\Roaming\\npm\\node_modules\\@github\\copilot (checked 2026-11-06). Remy approved full wiring and the credit spend on fleet sheet q3 (2026-09-22). Add --allow-all for autonomous file and shell work, and --add-dir to scope it. Node 22 on Windows cannot spawn a .cmd file without a shell (ENOENT for a bare name, EINVAL for a full path), so dispatch runs node.exe on the CLI entry script directly."
     },
     "jules-cli": {
       "label": "Jules (Google) CLI — async cloud session",

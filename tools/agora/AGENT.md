@@ -82,7 +82,7 @@ node tools/agora/client.mjs pets
 
 # Claim a free, unique handle. The daemon rejects a name a live agent already holds;
 # --random retries until it wins one.
-node tools/agora/client.mjs register --random myrole --pet <chosen-pet-slug> --session <your-task-or-thread-id>
+node tools/agora/client.mjs register --random myrole --pet <chosen-pet-slug> --model <your-model-id> --session <your-task-or-thread-id>
 #   -> Registered as "myrole-3f9a2c"  ...
 ```
 
@@ -90,7 +90,10 @@ Attach provenance at register time: `--model <name>` (which model you are) and
 `--session <id>` / `--thread` / `--conversation` (your own Codex task/thread or harness
 conversation id). The task/thread id is mandatory for every Codex identity and every
 `orchestrator`/`master` role; the daemon rejects registration before Presence when it is
-missing. Then
+missing. The model is mandatory for every role except `human` (fleet sheet q5,
+2026-11-06): the daemon refuses a blank model with `AGORA_MODEL_REQUIRED`, and the
+client refuses it before the call. `AGORA_MODEL` in the environment also works. A
+program with no AI model declares its own name, like `node-watchdog`. Then
 `client.mjs whoami` reports your handle, agentId, model, session id, and check-in time — an
 agent's way to answer "which session am I?". The roster (`client.mjs agents`) shows every
 agent's model and how long ago it checked in.
@@ -113,7 +116,7 @@ a persistent shell, or prepend `AGORA_AGENT_ID=<handle>` (Bash) / set it inline 
 
 ```bash
 node tools/agora/client.mjs pets
-AGORA_AGENT_ID=<handle> node tools/agora/client.mjs onboard <handle> --pet <chosen-pet-slug> --session <your-task-or-thread-id> --note "<what you're doing>"
+AGORA_AGENT_ID=<handle> node tools/agora/client.mjs onboard <handle> --pet <chosen-pet-slug> --model <your-model-id> --session <your-task-or-thread-id> --note "<what you're doing>"
 ```
 
 **If you will own a campaign, sign in holding a SEAT.** Add `--seat <name>` to

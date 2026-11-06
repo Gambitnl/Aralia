@@ -14,6 +14,8 @@ import {
   normalizeThreadId,
   registrationThreadRequirement,
   validateRegistrationThreadIdentity,
+  validateRegistrationModel,
+  registrationModelRequired,
 } from './identity-policy.mjs';
 
 test('task/thread policy recognizes governance and Codex identity markers', () => {
@@ -46,4 +48,23 @@ test('required registrations reject blank ids and normalize accepted ids', () =>
     sessionId: 'thread-123',
   });
   assert.equal(normalizeThreadId(null), '');
+});
+
+// Fleet sheet q5 (Remy, 2026-09-22: "reject at the daemon"). Every non-human
+// registration must name its model; a blank or whitespace model is refused.
+test('model gate refuses a blank model for every non-human role', () => {
+  for (const role of [undefined, 'worker', 'orchestrator', 'master', 'Human', 'bogus']) {
+    const result = validateRegistrationModel({ role, model: '   ' });
+    assert.equal(result.ok, false, `role ${role} must need a model`);
+    assert.match(result.error, /model is required/);
+  }
+  assert.equal(validateRegistrationModel({ role: 'orchestrator' }).error.includes('orchestrator registration'), true);
+  assert.equal(validateRegistrationModel({ role: 'bogus' }).error.includes('worker registration'), true);
+});
+
+test('model gate accepts a named model and exempts only the literal human role', () => {
+  assert.deepEqual(validateRegistrationModel({ role: 'worker', model: ' gemini-3.8-flash-high ' }), { ok: true, model: 'gemini-3.8-flash-high' });
+  assert.deepEqual(validateRegistrationModel({ role: 'human' }), { ok: true, model: '' });
+  assert.equal(registrationModelRequired({ role: 'human' }), false);
+  assert.equal(registrationModelRequired({ role: 'Human' }), true);
 });

@@ -32,7 +32,7 @@ async function withOwnedLocks(fn) {
       repoRoot: root,
       env: { AGORA_DIR: path.join(root, 'identity'), AGORA_AGENT_ID: 'help-fixture' },
     };
-    assert.equal((await runCandidate(['register', 'help-fixture', '--pet', 'dream-girl'], options)).code, 0);
+    assert.equal((await runCandidate(['register', 'help-fixture', '--model', 'test-model', '--pet', 'dream-girl'], options)).code, 0);
     assert.equal((await runCandidate(['lock', 'src/a.ts', '--reason', 'GG-387 fixture'], options)).code, 0);
     assert.equal((await runCandidate(['lock', 'src/b.ts', '--reason', 'GG-387 fixture'], options)).code, 0);
     assert.equal(app.store.listLocks().length, 2);

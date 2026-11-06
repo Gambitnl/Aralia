@@ -34,7 +34,7 @@ test('WF-G260: a granted file lock records current bytes and restores only its r
     fs.writeFileSync(path.join(root,'owned.txt'),current);fs.writeFileSync(path.join(root,'sibling.txt'),sibling);
     await new Promise(resolve=>app.listen(0,resolve));
     const options={baseUrl:'http://127.0.0.1:'+app.server.address().port,repoRoot:root,env:{AGORA_DIR:path.join(root,'.agent/identity'),AGORA_AGENT_ID:'restore-fixture'}};
-    assert.equal((await runCandidate(['register','restore-fixture','--pet','dream-girl'],options)).code,0);
+    assert.equal((await runCandidate(['register','restore-fixture', '--model', 'test-model','--pet','dream-girl'],options)).code,0);
     const granted=await runCandidate(['lock','owned.txt','--reason','Disposable recovery proof'],options);assert.equal(granted.code,0);
     assert.ok(granted.snapshot,'successful lock must capture its current file baseline');
     fs.writeFileSync(path.join(root,'owned.txt'),bad);
@@ -52,7 +52,7 @@ for(const misplaced of ['restore','lock-id'])test('WF-G260: misplaced --'+mispla
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'agora-recovery-flags-')),app=createAgoraServer({dir:path.join(dir,'state'),seatRosterPath:null});
   try{
     await new Promise(resolve=>app.listen(0,resolve));const options={baseUrl:'http://127.0.0.1:'+app.server.address().port,env:{AGORA_DIR:path.join(dir,'identity'),AGORA_AGENT_ID:'misplaced-fixture'}};
-    assert.equal((await runCandidate(['register','misplaced-fixture','--pet','dream-girl'],options)).code,0);
+    assert.equal((await runCandidate(['register','misplaced-fixture', '--model', 'test-model','--pet','dream-girl'],options)).code,0);
     const owner=app.store.listAgents().find(agent=>agent.handle==='misplaced-fixture');assert.ok(owner);
     const locks=['owned.txt','sibling.txt'].map(file=>app.store.acquireLock({agentId:owner.id,paths:[file]}).lock);
     const lockState=()=>JSON.stringify(app.store.listLocks().map(({holderIdleMs,...lock})=>lock));const before=lockState();
@@ -66,7 +66,7 @@ for(const alias of ['absolute','case','recursive-glob','question-glob'])test('WF
   try{
     execFileSync('git',['init','-q',root]);fs.writeFileSync(path.join(root,'.gitignore'),'.agent/\n');fs.writeFileSync(path.join(root,'owned.txt'),'grant-time peer bytes');
     await new Promise(resolve=>app.listen(0,resolve));const options={baseUrl:'http://127.0.0.1:'+app.server.address().port,repoRoot:root,env:{AGORA_DIR:path.join(root,'.agent/identity'),AGORA_AGENT_ID:'peer-guard-fixture'}};
-    const registered=await runCandidate(['register','peer-guard-fixture','--pet','dream-girl'],options);assert.equal(registered.code,0);const granted=await runCandidate(['lock','owned.txt'],options);assert.equal(granted.code,0);
+    const registered=await runCandidate(['register','peer-guard-fixture', '--model', 'test-model','--pet','dream-girl'],options);assert.equal(registered.code,0);const granted=await runCandidate(['lock','owned.txt'],options);assert.equal(granted.code,0);
     const peer={id:'foreign',agentId:'peer',paths:[],globs:[]};
     if(alias==='absolute')peer.paths=[path.join(root,'owned.txt')];
     if(alias==='case')peer.paths=[process.platform==='win32'?'OWNED.TXT':'owned.txt'];
@@ -190,7 +190,7 @@ test('WF-G297: queued CLI conflicts, holder heartbeat/unlock and waiter inbox fo
     const call = (handle, argv) => runCandidate(argv, { baseUrl: url,
       env: { AGORA_DIR: path.join(dir, 'identity'), AGORA_AGENT_ID: handle } });
     for (const [handle, pet] of [['queue-holder', 'gf-sd'], ['queue-first', 'dream-girl'], ['queue-second', 'cyberman']]) {
-      assert.equal((await call(handle, ['register', handle, '--pet', pet])).code, 0);
+      assert.equal((await call(handle, ['register', handle, '--model', 'test-model', '--pet', pet])).code, 0);
     }
     const file = 'src/__queue_cli_probe__.ts';
     const held = await call('queue-holder', ['lock', file, 'src/__queue_cli_kept__.ts']);
@@ -429,7 +429,7 @@ before(async () => {
   const port = app.server.address().port;
   baseUrl = `http://127.0.0.1:${port}`;
   // The same scoped identity is reused by the main CLI fixture.
-  env = { AGORA_DIR: clientDir, AGORA_AGENT_ID: 'client-test', AGORA_PET: 'gf-sd' };
+  env = { AGORA_DIR: clientDir, AGORA_AGENT_ID: 'client-test', AGORA_PET: 'gf-sd', AGORA_MODEL: 'test-model' };
 });
 
 after(async () => {
@@ -507,7 +507,7 @@ test('WF-G268: an unavailable advisory lock list cannot undo or repeat a success
 
 test('happy path: register -> lock -> locks -> task -> say -> inbox', async () => {
   // --- register ---
-  const reg = await cli(['register', 'tester', '--note', 'unit test agent']);
+  const reg = await cli(['register', 'tester', '--model', 'test-model', '--note', 'unit test agent']);
   assert.equal(reg.code, 0);
   assert.ok(reg.identity && reg.identity.token, 'register returns identity with token');
   assert.match(reg.lines.join('\n'), /Registered as "tester"/);
@@ -682,7 +682,7 @@ test('happy path: register -> lock -> locks -> task -> say -> inbox', async () =
 // ---------------------------------------------------------------------------
 test('onboarding without AGORA_AGENT_ID preserves its existing identity scope for the next lock', async () => {
   const continuityDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-client-scope-continuity-'));
-  const continuityEnv = { AGORA_DIR: continuityDir, AGORA_PET: 'battle-damaged-idle' };
+  const continuityEnv = { AGORA_DIR: continuityDir, AGORA_PET: 'battle-damaged-idle', AGORA_MODEL: 'test-model' };
   let onboard;
   try {
     // A unique AGORA_DIR is already a safe identity scope. Onboarding should
@@ -738,7 +738,7 @@ test('whoami --live distinguishes live, reaped, and invalid saved identity witho
   try {
     await new Promise((resolve) => isolatedApp.listen(0, resolve));
     const isolatedBaseUrl = `http://127.0.0.1:${isolatedApp.server.address().port}`;
-    const isolatedEnv = { AGORA_DIR: isolatedClientDir, AGORA_AGENT_ID: 'whoami-live', AGORA_PET: 'nous-girl' };
+    const isolatedEnv = { AGORA_DIR: isolatedClientDir, AGORA_AGENT_ID: 'whoami-live', AGORA_PET: 'nous-girl', AGORA_MODEL: 'test-model' };
 
     // Registration establishes a saved token at the controlled starting time.
     const registered = await run(['register', 'whoami-live-worker'], {
@@ -859,7 +859,7 @@ test('pet discovery works before registration and the CLI refuses petless presen
 
 test('CLI refuses Codex and orchestrator presence without the current task/thread id', async () => {
   const gateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-client-thread-gate-'));
-  const gateEnv = { AGORA_DIR: gateDir, AGORA_AGENT_ID: 'codex-cli-thread-gate', AGORA_PET: 'gf-sd' };
+  const gateEnv = { AGORA_DIR: gateDir, AGORA_AGENT_ID: 'codex-cli-thread-gate', AGORA_PET: 'gf-sd', AGORA_MODEL: 'test-model' };
   try {
     const rejected = await run(['register', 'codex-cli-thread-gate', '--model', 'gpt-5.6-sol'], {
       env: gateEnv,
@@ -926,7 +926,7 @@ test('heartbeat is finite by default and stops at the bounded duration', async (
 
 test('workflow-gap client surface preserves provenance, evidence, checkpoints, and bounded ownership', async () => {
   const scopedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-client-gap-surface-'));
-  const scopedEnv = { AGORA_DIR: scopedDir, AGORA_AGENT_ID: 'gap-surface', AGORA_PET: 'gf-sd' };
+  const scopedEnv = { AGORA_DIR: scopedDir, AGORA_AGENT_ID: 'gap-surface', AGORA_PET: 'gf-sd', AGORA_MODEL: 'test-model' };
   try {
     const reg = await run([
       'register', 'gap-surface', '--model', 'gpt-5.3-codex-spark', '--reasoning', 'high', '--session', 'thread-gap-surface',
@@ -1033,8 +1033,8 @@ test('AGORA_AGENT_ID scopes identity: unlock --mine cannot release another agent
   // AGORA_AGENT_ID values. Regression for 2026-07-04: with a shared identity
   // file, `unlock --mine` from agent B released agent A's locks mid-edit.
   const sharedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-client-shared-'));
-  const envA = { AGORA_DIR: sharedDir, AGORA_AGENT_ID: 'prop-agent', AGORA_PET: 'gf-sd' };
-  const envB = { AGORA_DIR: sharedDir, AGORA_AGENT_ID: 'veg-agent', AGORA_PET: 'dream-girl' };
+  const envA = { AGORA_DIR: sharedDir, AGORA_AGENT_ID: 'prop-agent', AGORA_PET: 'gf-sd', AGORA_MODEL: 'test-model' };
+  const envB = { AGORA_DIR: sharedDir, AGORA_AGENT_ID: 'veg-agent', AGORA_PET: 'dream-girl', AGORA_MODEL: 'test-model' };
   try {
     const regA = await run(['register', 'prop-agent'], { env: envA, baseUrl });
     const regB = await run(['register', 'veg-agent'], { env: envB, baseUrl });
@@ -1071,7 +1071,7 @@ test('AGORA_AGENT_ID scopes identity: unlock --mine cannot release another agent
 
 test('WF-G156: unlock <a> <b> releases every named path of a multi-path lock', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-client-unlock-multi-'));
-  const env = { AGORA_DIR: dir, AGORA_AGENT_ID: 'multi-unlock-agent', AGORA_PET: 'cyberman' };
+  const env = { AGORA_DIR: dir, AGORA_AGENT_ID: 'multi-unlock-agent', AGORA_PET: 'cyberman', AGORA_MODEL: 'test-model' };
   try {
     const reg = await run(['register', 'multi-unlock-agent'], { env, baseUrl });
     assert.equal(reg.code, 0);
@@ -1098,7 +1098,7 @@ test('WF-G156: unlock <a> <b> releases every named path of a multi-path lock', a
 // ---------------------------------------------------------------------------
 test('default onboarding refuses to overwrite a live identity and keeps later commands bound to the first agent', async () => {
   const defaultDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-client-default-safety-'));
-  const defaultEnv = { AGORA_PET: 'king-david' };
+  const defaultEnv = { AGORA_PET: 'king-david', AGORA_MODEL: 'test-model' };
   try {
     // A claims the unscoped default slot and owns a lock through that identity.
     const onboardA = await run(['onboard', 'legacy-default-a', '--legacy-unscoped'], {
@@ -1174,9 +1174,9 @@ test('default onboarding refuses to overwrite a live identity and keeps later co
 test('WF-G344/WF-G345: unscoped registration is refused beside scoped identities, and a late key names the missing file', async () => {
   const sharedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-client-missed-scope-'));
   const lateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-client-late-scope-'));
-  const scopedEnv = { AGORA_DIR: sharedDir, AGORA_AGENT_ID: 'wf-g344-owner', AGORA_PET: 'warrior' };
-  const unscopedEnv = { AGORA_DIR: sharedDir, AGORA_PET: 'mage' };
-  const legacyEnv = { AGORA_DIR: lateDir, AGORA_PET: 'dollman' };
+  const scopedEnv = { AGORA_DIR: sharedDir, AGORA_AGENT_ID: 'wf-g344-owner', AGORA_PET: 'warrior', AGORA_MODEL: 'test-model' };
+  const unscopedEnv = { AGORA_DIR: sharedDir, AGORA_PET: 'mage', AGORA_MODEL: 'test-model' };
+  const legacyEnv = { AGORA_DIR: lateDir, AGORA_PET: 'dollman', AGORA_MODEL: 'test-model' };
   let scopedRegistration;
   let legacyRegistration;
   try {
@@ -1195,7 +1195,7 @@ test('WF-G344/WF-G345: unscoped registration is refused beside scoped identities
 
     // Even a fresh checkout must refuse before POST. The earlier scoped-file
     // guard did not cover this case, so it silently created a stranded token.
-    const freshEnv = { AGORA_PET: 'dollman' };
+    const freshEnv = { AGORA_PET: 'dollman', AGORA_MODEL: 'test-model' };
     const freshRoster = await fetch(`${baseUrl}/agents`).then((response) => response.json());
     const freshRefused = await run(['register', 'wf-g344-fresh'], {
       env: freshEnv, baseUrl, identityDirOverride: lateDir,
@@ -1209,7 +1209,7 @@ test('WF-G344/WF-G345: unscoped registration is refused beside scoped identities
 
     // Deliberate single-agent compatibility remains explicit. Adding a key
     // only afterward still cannot borrow its token or another agent's locks.
-    legacyRegistration = await run(['register', 'wf-g344-legacy', '--legacy-unscoped'], { env: legacyEnv, baseUrl });
+    legacyRegistration = await run(['register', 'wf-g344-legacy', '--model', 'test-model', '--legacy-unscoped'], { env: legacyEnv, baseUrl });
     assert.equal(legacyRegistration.code, 0);
     const lateEnv = { ...legacyEnv, AGORA_AGENT_ID: 'wf-g344-late' };
     const missing = await run(['lock', 'src/wf-g344-not-owned.ts'], { env: lateEnv, baseUrl });
@@ -1228,8 +1228,8 @@ test('WF-G344/WF-G345: unscoped registration is refused beside scoped identities
 
 test('explicit A and B scopes keep B locked and live when A unlocks and retires', async () => {
   const sharedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-client-explicit-safety-'));
-  const envA = { AGORA_DIR: sharedDir, AGORA_AGENT_ID: 'explicit-a', AGORA_PET: 'mansui' };
-  const envB = { AGORA_DIR: sharedDir, AGORA_AGENT_ID: 'explicit-b', AGORA_PET: 'dollman' };
+  const envA = { AGORA_DIR: sharedDir, AGORA_AGENT_ID: 'explicit-a', AGORA_PET: 'mansui', AGORA_MODEL: 'test-model' };
+  const envB = { AGORA_DIR: sharedDir, AGORA_AGENT_ID: 'explicit-b', AGORA_PET: 'dollman', AGORA_MODEL: 'test-model' };
   try {
     // Both explicit scopes get independent identity files and own one lock.
     const regA = await run(['register', 'explicit-safety-a'], { env: envA, baseUrl });
@@ -1271,23 +1271,23 @@ test('handle-claim uniqueness: registering a live agent\'s handle -> 409; --rand
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-client-claim-'));
   try {
     // First agent claims "solo-worker".
-    const first = await run(['register', 'solo-worker'], { env: { AGORA_DIR: dir, AGORA_AGENT_ID: 'first', AGORA_PET: 'gf-sd' }, baseUrl });
+    const first = await run(['register', 'solo-worker'], { env: { AGORA_DIR: dir, AGORA_AGENT_ID: 'first', AGORA_PET: 'gf-sd', AGORA_MODEL: 'test-model' }, baseUrl });
     assert.equal(first.code, 0);
 
     // A second agent trying the SAME live handle is refused (no silent shared identity).
-    const clash = await run(['register', 'solo-worker'], { env: { AGORA_DIR: dir, AGORA_AGENT_ID: 'second', AGORA_PET: 'dream-girl' }, baseUrl });
+    const clash = await run(['register', 'solo-worker'], { env: { AGORA_DIR: dir, AGORA_AGENT_ID: 'second', AGORA_PET: 'dream-girl', AGORA_MODEL: 'test-model' }, baseUrl });
     assert.equal(clash.code, 1);
     assert.match(clash.lines.join('\n'), /already claimed/);
 
     // --random claims a distinct, unique handle instead.
-    const rnd = await run(['register', '--random', 'solo-worker'], { env: { AGORA_DIR: dir, AGORA_AGENT_ID: 'second', AGORA_PET: 'dream-girl' }, baseUrl });
+    const rnd = await run(['register', '--random', '--model', 'test-model', 'solo-worker'], { env: { AGORA_DIR: dir, AGORA_AGENT_ID: 'second', AGORA_PET: 'dream-girl', AGORA_MODEL: 'test-model' }, baseUrl });
     assert.equal(rnd.code, 0);
     assert.notEqual(rnd.identity.handle, 'solo-worker');
     assert.match(rnd.identity.handle, /^solo-worker-[0-9a-f]{6}$/);
     assert.notEqual(rnd.identity.agentId, first.identity.agentId);
 
     // --allow-duplicate opts out of the claim check (legacy escape hatch).
-    const dup = await run(['register', 'solo-worker', '--allow-duplicate'], { env: { AGORA_DIR: dir, AGORA_AGENT_ID: 'third', AGORA_PET: 'nous-girl' }, baseUrl });
+    const dup = await run(['register', 'solo-worker', '--model', 'test-model', '--allow-duplicate'], { env: { AGORA_DIR: dir, AGORA_AGENT_ID: 'third', AGORA_PET: 'nous-girl', AGORA_MODEL: 'test-model' }, baseUrl });
     assert.equal(dup.code, 0);
     assert.equal(dup.identity.handle, 'solo-worker');
   } finally {
@@ -1297,7 +1297,7 @@ test('handle-claim uniqueness: registering a live agent\'s handle -> 409; --rand
 
 test('agent provenance: register stamps model + session id; whoami and agents surface them', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-client-prov-'));
-  const e = { AGORA_DIR: dir, AGORA_AGENT_ID: 'prov', AGORA_PET: 'gf-sd' };
+  const e = { AGORA_DIR: dir, AGORA_AGENT_ID: 'prov', AGORA_PET: 'gf-sd', AGORA_MODEL: 'test-model' };
   try {
     const reg = await run(
       ['register', 'prov-agent', '--model', 'claude-opus-4-8', '--session', 'conv-abc123'],
@@ -1332,7 +1332,7 @@ test('agent provenance: register stamps model + session id; whoami and agents su
 // Board task agora-6f81 / WF-G64: short task-id prefixes on state-changing verbs.
 // ---------------------------------------------------------------------------
 test('task state/done accept a unique short-id prefix, ignore case, and refuse an ambiguous one', async () => {
-  const reg = await cli(['register', 'prefix-tester', '--note', 'prefix test']);
+  const reg = await cli(['register', 'prefix-tester', '--model', 'test-model', '--note', 'prefix test']);
   assert.equal(reg.code, 0);
   const token = reg.identity.token;
   const a = await cli(['task', 'new', 'prefix alpha', '--campaign', 'none', '--token', token]);
@@ -1598,7 +1598,7 @@ test('WF-G129: dirtyInWorktree names files that already differ from HEAD and sta
 });
 
 test('task edit: in-place correction, append-body, and note annotations (WF-G149, WF-G153)', async () => {
-  const reg = await cli(['register', 'orch.task-editor', '--role', 'orchestrator', '--session', 'sess-edit-1']);
+  const reg = await cli(['register', 'orch.task-editor', '--model', 'test-model', '--role', 'orchestrator', '--session', 'sess-edit-1']);
   assert.equal(reg.code, 0, reg.lines.join('\n'));
   const created = await cli(['task', 'new', 'Initial title', '--body', 'line 1']);
   assert.equal(created.code, 0);
@@ -1619,7 +1619,7 @@ test('task edit: in-place correction, append-body, and note annotations (WF-G149
 });
 
 test('campaign list --mine and campaign show: lead + deputies with open/done counts (WF-G154)', async () => {
-  const reg = await cli(['register', 'orch.camp-tester', '--role', 'orchestrator', '--session', 'sess-camp-1']);
+  const reg = await cli(['register', 'orch.camp-tester', '--model', 'test-model', '--role', 'orchestrator', '--session', 'sess-camp-1']);
   assert.equal(reg.code, 0);
 
   // Claim a lead campaign
@@ -1675,7 +1675,7 @@ test('WF-G338: numbered pet briefs register with an available catalog identity',
     const assigned = [];
     for (const [index, requested] of ['chef-4', 'chef-5', 'chef-6', 'chef-7'].entries()) {
       const handle = `numbered-chef-${index + 1}`;
-      const result = await run(['register', handle, '--pet', requested], {
+      const result = await run(['register', handle, '--model', 'test-model', '--pet', requested], {
         baseUrl: privateUrl,
         env: { AGORA_DIR: privateClientDir, AGORA_AGENT_ID: handle },
       });
@@ -1686,7 +1686,7 @@ test('WF-G338: numbered pet briefs register with an available catalog identity',
     assert.deepEqual(assigned.slice(0, 3), ['chef', 'chef-2', 'chef-3']);
     assert.equal(new Set(assigned).size, 4, 'concurrent workers cannot receive the same pet');
 
-    const invalid = await run(['register', 'unknown-family-worker', '--pet', 'not-a-family-4'], {
+    const invalid = await run(['register', 'unknown-family-worker', '--model', 'test-model', '--pet', 'not-a-family-4'], {
       baseUrl: privateUrl,
       env: { AGORA_DIR: privateClientDir, AGORA_AGENT_ID: 'unknown-family-worker' },
     });
@@ -1705,7 +1705,7 @@ test('WF-G338: numbered pet briefs register with an available catalog identity',
 // the dependency task ID prefix in `tasks` and `tasks --group-by-category`
 // listings instead of coercing the object to `[object ` (WF-G354).
 test('WF-G354: tasks listing formats typed dependency objects by id prefix instead of [object', async () => {
-  const reg = await cli(['register', 'worker.dep-format', '--session', 'sess-dep-fmt-1']);
+  const reg = await cli(['register', 'worker.dep-format', '--model', 'test-model', '--session', 'sess-dep-fmt-1']);
   assert.equal(reg.code, 0, reg.lines.join('\n'));
 
   const upstream = await cli(['task', 'new', 'Upstream prerequisite task']);
@@ -1740,7 +1740,7 @@ test('WF-G354: tasks listing formats typed dependency objects by id prefix inste
 // WF-G290: a partly-applied ruling must record covered scope, uncovered scope,
 // and the follow-up question without either losing landed work or closing done.
 test('WF-G290: task state partial / --partial records covered scope, uncovered scope, and follow-up question', async () => {
-  const reg = await cli(['register', 'worker.partial-ruling', '--session', 'sess-partial-1']);
+  const reg = await cli(['register', 'worker.partial-ruling', '--model', 'test-model', '--session', 'sess-partial-1']);
   assert.equal(reg.code, 0, reg.lines.join('\n'));
 
   const created = await cli([
