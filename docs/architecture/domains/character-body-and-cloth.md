@@ -1,6 +1,6 @@
 # Character body proportions and GPU cloth
 
-Verified: 2026-11-05 for every section below, against `src/systems/entities3d/`.
+Verified: 2026-11-06 for every section below, against `src/systems/entities3d/`.
 
 ## Purpose
 
@@ -11,19 +11,16 @@ GG-621 to GG-627 in `docs/projects/GLOBAL_GAPS.md`.
 ## Body sizes
 
 - A `Frame` (`types.ts`) holds the authored knobs: height, bulk, head scale, limb, arm,
-  shoulder and stance lengths, the optional hunch, and the optional `style`.
+  shoulder and stance lengths, and the optional hunch.
 - `bipedBodyRadii(frame)` (`three/skeletonBuilder.ts`) is the ONE source of every limb,
   hand and foot radius. `bipedRestPose` (the bind pose of the skinned loft) and
   `BipedDriver.buildBody` (`three/gaits/bipedDriver.ts`) both read it. Before
   2026-11-05 each file kept a mirrored copy of the formulas.
-- `heroicFrame(frame)` sets `style: 'heroic'` and scales the knobs to the target look
-  (about 5 heads tall, 2.8-head shoulders, short legs). The style also turns on these
-  rules in `bipedBodyRadii`: a club forearm (wrist 0.82 of the elbow), a larger deltoid, a
-  larger hand floor and a larger boot. The loft (`three/smoothBipedGeometry.ts`) uses the
-  soft pec ladder on heroic frames, and `assembleEntity.ts` widens the jaw by 1.25.
-- Today only the Entity Forge applies `heroicFrame` (body A/B, `?body=1`). Game surfaces
-  use the plain frame (GG-627).
-- `__tests__/heroicBody.test.ts` measures the bind pose in head-units against the target.
+- There is no body style preset. The heroic loft preset (`Frame.style 'heroic'`,
+  `heroicFrame`, the forge body A/B `?body=1`) was built on 2026-11-05 and REMOVED on
+  2026-11-06: Remy ruled the whole heroic loft route discarded after two reshape rounds
+  still read "nothing like" the target lineup. The new character direction is the
+  plan-map topic `character-generator-v2`.
 
 ## GPU cloth
 

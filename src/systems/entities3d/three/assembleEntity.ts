@@ -71,7 +71,6 @@ import { HAFT_WEAPON_IDS } from '../parts/gearWeapons';
 import type { WingJointPose } from '../parts/wingParts';
 import {
   blobShadowMaterial,
-  applyHeroicLook,
   outlineMaterial,
   smoothShellGeometry,
   toonMaterial,
@@ -339,9 +338,7 @@ export function assembleEntity(blueprint: EntityBlueprint, options: AssembleOpti
     noseWidth: Number(faceSculptParams?.noseWidth ?? 1),
     mouthWidth: Number(faceSculptParams?.mouthWidth ?? 1),
     // round 23 (humanoid-anatomy): jaw mass (see headForms.HumanoidFaceParams)
-    // heroic body (2026-11-05): the target lineup has a square jaw and a wide
-    // flat chin; the heroic frame widens whatever jaw the race carries
-    jawWidth: Number(faceSculptParams?.jawWidth ?? 1) * (frame.style === 'heroic' ? 1.25 : 1),
+    jawWidth: Number(faceSculptParams?.jawWidth ?? 1),
     // round 13 (humanoid-anatomy): >1 raises the upper lid (smaller cap,
     // less forward roll) — the round-12 orc's "droopy half-lidded ... sleepy"
     // read. Assembler furniture only; buildHumanoidHead ignores it.
@@ -540,13 +537,6 @@ export function assembleEntity(blueprint: EntityBlueprint, options: AssembleOpti
     // hard edge.
     const skullMesh = humanoidHead.getObjectByName('skull') as Mesh;
     const shellGeometry = (skullMesh.userData as { shellGeometry?: Mesh['geometry'] }).shellGeometry ?? skullMesh.geometry;
-    // heroic body (2026-11-05): the soft target look has a smooth head. The
-    // skull renders from the smooth indexed loft (the same geometry the ink
-    // hull inflates) instead of the flat-faceted copy.
-    if (frame.style === 'heroic' && shellGeometry !== skullMesh.geometry) {
-      skullMesh.geometry.dispose();
-      skullMesh.geometry = shellGeometry;
-    }
     const headShell = new Mesh(shellGeometry, outlineMaterial(palette.skinHex, outlineThickness / skullR));
     headShell.name = 'headOutline';
     humanoidHead.add(headShell);
@@ -1104,11 +1094,6 @@ export function assembleEntity(blueprint: EntityBlueprint, options: AssembleOpti
   // settle into a valid first frame so the handle renders even if the caller
   // forgets to update before the first paint
   update(0, 1 / 60);
-
-  // heroic body (2026-11-05): the target look has no ink and soft shading.
-  // Applied after the first frame so every mesh the first update builds is
-  // covered. Today's (non-heroic) look is untouched.
-  if (frame.style === 'heroic' && !wireframe) applyHeroicLook(group);
 
   return {
     group,

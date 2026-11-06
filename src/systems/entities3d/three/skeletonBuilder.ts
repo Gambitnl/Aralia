@@ -451,27 +451,6 @@ export function bipedHandDigits(sgn: 1 | -1, handR: number, palmLen: number, fin
  * numbers — parity with the driver is the whole point, and the tests compare
  * against a live driver stepped with dt = 0.
  */
-/**
- * The heroic frame preset (character cloth+armor campaign, 2026-11-05).
- * Measured from the target lineup (anatomy.json in the campaign workspace):
- * 5.15 head-units tall, 2.8 HU shoulder span, 1.94 HU hip-to-floor, hands
- * 0.8 HU, feet 1.0 HU. The knobs below are solved against bipedRestPose
- * (heroicBody.test.ts measures the result); the style flag turns on the
- * hand, wrist, deltoid and boot rules in bipedBodyRadii.
- */
-export function heroicFrame(frame: Frame): Frame {
-  return {
-    ...frame,
-    style: 'heroic',
-    // the sculpted head spans 1.47 skull radii = height/7 at headScale 1
-    headScale: frame.headScale * 1.36,
-    limbLengthFt: frame.limbLengthFt * 0.78,
-    shoulderWidthFt: frame.shoulderWidthFt * 1.08,
-    armLengthFt: frame.armLengthFt * 0.95,
-    bulk: Math.max(frame.bulk, 1.08),
-  };
-}
-
 /** Every limb, hand and foot radius of the biped body, meters. */
 export interface BipedBodyRadii {
   r: number;
@@ -500,79 +479,37 @@ export interface BipedBodyRadii {
  * ONE source for the body radii (2026-11-05). bipedRestPose (the bind pose
  * the skinned loft is built on) and BipedDriver.buildBody (the segment
  * renderer and the posed digits) each carried a copy of these formulas with
- * "Mirror:" notes; the heroic style would have needed the change in both.
- * The round notes that explain each number stay beside the former copies.
- * Heroic rules: the wrist keeps 0.82 of the elbow (a club forearm, wrist
- * nearly as wide as the elbow), the deltoid cap grows 12 percent, the hand
- * floor rises from 0.4 to 0.5 skull radii (0.76 head-units long; 0.56 read as a flat slab), and the
- * boot grows 1.5x in length and 1.25x in width (1.0 x 0.5 head-units).
+ * "Mirror:" notes, so a change had to land in both. The round notes that
+ * explain each number stay beside the former copies. (The heroic body preset
+ * that first read this function was discarded by Remy on 2026-11-06.)
  */
 export function bipedBodyRadii(frame: Frame): BipedBodyRadii {
   const hM = heightM(frame);
   const r = hM * 0.105 * frame.bulk;
   const skullR = bipedSkullRadiusM(frame);
   const slimT = bipedSlimT(frame);
-  const heroic = frame.style === 'heroic';
   const armLenM = frame.armLengthFt * FT_TO_M;
   const legLenM = frame.limbLengthFt * FT_TO_M;
   const armR = Math.max(r * 0.3, armLenM * 0.085);
   const armBulkT = Math.min(0.6, Math.max(0, frame.bulk - 1));
   const shoulderR = armR * (1.48 + 0.5 * armBulkT + 0.42 * slimT);
-  // heroic body, round 2 (2026-11-05, Remy: "look nothing like my chosen
-  // bodies"): the target forearm is a club about 0.6 head-units wide; ours
-  // was 0.53 and read thin. The heroic elbow grows 20 percent (the wrist
-  // follows at 0.82 of it).
-  const elbowR = armR * (0.68 - 0.12 * armBulkT - 0.06 * slimT) * (heroic ? 1.2 : 1);
-  const wristR = heroic ? elbowR * 0.82 : armR * (0.49 - 0.06 * armBulkT - 0.04 * slimT);
-  // heroic round 2: the target shoulder is a rounded cap blended into the
-  // torso, not a ball; 1.12x read as two balloons. 0.95x now.
-  const deltoidR = armR * (1.7 + 0.5 * armBulkT + 0.5 * slimT) * (heroic ? 0.95 : 1);
-  const handR = Math.max(armR * 1.0, skullR * (heroic ? 0.5 : 0.4));
+  const elbowR = armR * (0.68 - 0.12 * armBulkT - 0.06 * slimT);
+  const wristR = armR * (0.49 - 0.06 * armBulkT - 0.04 * slimT);
+  const deltoidR = armR * (1.7 + 0.5 * armBulkT + 0.5 * slimT);
+  const handR = Math.max(armR * 1.0, skullR * 0.4);
   const palmLen = handR * 1.28;
   const fingerLen = handR * 0.95;
-  const legR0 = Math.max(r * 0.36, legLenM * 0.105);
-  // heroic round 2: the target lower leg is THICK (about 0.65 head-units
-  // with the boot) and the knee barely pinches; ours ran 0.41. The heroic
-  // leg radius grows 35 percent, the thigh only 5 percent (it already
-  // matched), and the knee keeps more of the thigh. The boot factors drop
-  // by the same 1.35, so the foot keeps the measured target size.
-  const legR = legR0 * (heroic ? 1.35 : 1);
-  const thighR = Math.max(legR0 * 1.32, r * 0.58) * (heroic ? 1.05 : 1);
-  const kneeR = heroic ? Math.max(legR * 0.5, thighR * 0.42) : Math.max(legR * 0.46, thighR * 0.35);
+  const legR = Math.max(r * 0.36, legLenM * 0.105);
+  const thighR = Math.max(legR * 1.32, r * 0.58);
+  const kneeR = Math.max(legR * 0.46, thighR * 0.35);
   const ankleR = legR * 0.44;
-  const bootLen = heroic ? 1.15 : 1;
-  const bootW = heroic ? 0.95 : 1;
-  const footHalfW = Math.max(ankleR * (1.78 + 0.5 * slimT), legR * (0.8 + 0.14 * slimT)) * bootW;
-  const heelBack = legR * 0.9 * bootLen;
-  const toeFwd = legR * 2.1 * bootLen;
-  const heelH = legR * 0.62 * Math.sqrt(bootLen);
-  const toeH = legR * 0.34 * Math.sqrt(bootLen);
-  const toeOutX = legR * (0.85 + 0.1 * slimT) * bootW;
+  const footHalfW = Math.max(ankleR * (1.78 + 0.5 * slimT), legR * (0.8 + 0.14 * slimT));
+  const heelBack = legR * 0.9;
+  const toeFwd = legR * 2.1;
+  const heelH = legR * 0.62;
+  const toeH = legR * 0.34;
+  const toeOutX = legR * (0.85 + 0.1 * slimT);
   return { r, skullR, armR, shoulderR, elbowR, wristR, deltoidR, handR, palmLen, fingerLen, legR, thighR, kneeR, ankleR, footHalfW, heelBack, toeFwd, heelH, toeH, toeOutX };
-}
-
-/**
- * Heroic round 2 (2026-11-05). ONE source, shared by bipedRestPose and
- * BipedDriver, for the three torso numbers the heroic body changes. Today's
- * frames get today's formulas, bit for bit.
- *  - waistK: belt radius as a fraction of r. The target torso is a barrel
- *    (belt about 1.15 head-units wide); today's 0.56..0.68 pinch made the
- *    heroic waist 0.78 HU, a bodybuilder V.
- *  - chestK: ribcage radius as a fraction of r (target armpit width 1.65 HU).
- *  - neckLift: chin height over the chest top, in skull radii. The heroic
- *    skull is 1.36x, which pinned the big-head floor at the 0.62 cap and gave
- *    a long column neck; the target chin sits on the collar.
- */
-export function bipedTorsoShape(frame: Frame): { waistK: number; chestK: number; neckLift: number } {
-  const slimT = bipedSlimT(frame);
-  const hunch = frame.hunch ?? 0;
-  if (frame.style === 'heroic') return { waistK: 0.92, chestK: 1.26, neckLift: 0.12 + 0.35 * hunch };
-  const bigHead = Math.max(0, frame.headScale - 1) * Math.max(0, 1 - 1.5 * hunch);
-  return {
-    waistK: Math.max(0.56, 0.68 - 0.18 * Math.max(0, frame.bulk - 1)),
-    chestK: 1.12 + 0.08 * slimT,
-    neckLift: Math.min(0.62, Math.max(0.26 + 1.0 * bigHead, 0.36 - 0.28 * Math.max(0, frame.bulk - 1)) + 0.35 * hunch),
-  };
 }
 
 export function bipedRestPose(frame: Frame): BipedRestPose {
@@ -650,9 +587,8 @@ export function bipedRestPose(frame: Frame): BipedRestPose {
   // bury floor now rise with the skull excess, gated by (1 − 1.5·hunch) so the
   // orc's seated-jaw grunt read (hunch 0.6, headScale 1.24) keeps its approved
   // look. Mirror: BipedDriver.advance + buildBody.
-  // (the formula moved into bipedTorsoShape, shared with the driver)
   const bigHead = Math.max(0, frame.headScale - 1) * Math.max(0, 1 - 1.5 * hunchForNeck);
-  const { neckLift, waistK, chestK } = bipedTorsoShape(frame);
+  const neckLift = Math.min(0.62, Math.max(0.26 + 1.0 * bigHead, 0.36 - 0.28 * Math.max(0, frame.bulk - 1)) + 0.35 * hunchForNeck);
   // round 18 (humanoid-anatomy): FORWARD HUNCH — per-species idle posture
   // (speciesProfiles.hunch → Frame.hunch; the orc's trapezius-dominant lean —
   // round 17: ours "stands bolt upright"). Chest top, shoulders, wrists, and
@@ -772,7 +708,7 @@ export function bipedRestPose(frame: Frame): BipedRestPose {
   // ~0.60 at dwarf/orc bulk, floor 0.56). At bulk 1.35+ the fixed 0.68 ratio
   // rides a huge r, and the belt blend zones smeared what was left — the
   // dwarf's round-15 "unpinched cylinder" belt. Mirror: BipedDriver.buildBody.
-  // waistK comes from bipedTorsoShape (above)
+  const waistK = Math.max(0.56, 0.68 - 0.18 * Math.max(0, frame.bulk - 1));
   segments.push({ id: 'torso.pelvis', bone: 'pelvis', a: [0, pelvisY - r * 0.2, 0], b: [0, beltY, 0.007], r0: r * 0.9, r1: r * waistK });
   // round 18 (humanoid-anatomy): the chest TOP carries the hunch forward —
   // the whole spine above the belt leans as one line. Mirror: BipedDriver.
@@ -780,7 +716,7 @@ export function bipedRestPose(frame: Frame): BipedRestPose {
   // 1.20 r). The round-21 verdict asked for "deltoid/upper-chest volume" on
   // the human specifically; the waist pinch is untouched, so what grows is the
   // ribcage-over-waist V and nothing else. Mirror: BipedDriver.buildBody.
-  segments.push({ id: 'torso.chest', bone: 'chest', a: [0, beltY, 0.007], b: [0, chestTopY, 0.02 + hunchZ], r0: r * waistK, r1: r * chestK });
+  segments.push({ id: 'torso.chest', bone: 'chest', a: [0, beltY, 0.007], b: [0, chestTopY, 0.02 + hunchZ], r0: r * waistK, r1: r * (1.12 + 0.08 * slimT) });
   // round 3 (humanoid-anatomy): the neck roots EXACTLY at the chest top (no
   // loft step) and buries its tip deep inside the skull (headY - hr * 0.35).
   // round 4 (humanoid-anatomy): tip radius climbs with bulk (r * 0.55, floor

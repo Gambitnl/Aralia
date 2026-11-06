@@ -16,7 +16,7 @@ import {
 } from 'three';
 import type { Frame, PartDef } from '../types';
 import { FT_TO_M, heightM } from '../types';
-import { bipedBodyRadii, bipedShoulderOutM, bipedSkullRadiusM } from '../three/skeletonBuilder';
+import { bipedShoulderOutM, bipedSkullRadiusM, bipedSlimT } from '../three/skeletonBuilder';
 
 const STEEL = '#aab4bf';
 /** round 21 (humanoid-anatomy): forged (unpolished) steel for helmet rims and
@@ -146,13 +146,6 @@ const helmet: PartDef = {
     crownBand.position.y = r * 0.86;
     crownBand.scale.set(0.96, 1.04, 1);
     group.add(brim, crownBand);
-    // heroic body (2026-11-05): the cheek guards hung beside the wider heroic
-    // jaw as two posts, so the heroic head wears the bowl and brim only, a
-    // touch smaller. The armor slice replaces this helmet.
-    if (ctx.frame.style === 'heroic') {
-      group.scale.setScalar(0.94);
-      return { object: group };
-    }
     for (const sgn of [-1, 1]) {
       const cheek = new Mesh(new BoxGeometry(r * 0.14, r * 0.62, r * 0.72), ctx.material(metalHex(ctx), 'metallic'));
       cheek.position.set(sgn * r * 0.9, r * 0.14, -r * 0.02);
@@ -168,10 +161,7 @@ const hoodUp: PartDef = {
   anchor: 'head',
   kind: 'mesh',
   buildMesh(ctx) {
-    // heroic body (2026-11-05): the heroic skull is 1.36x bigger and its jaw
-    // wider, so a 1.2-skull shell read as a giant green ball. The heroic hood
-    // sits closer (1.08). The cloth hood of the garment slice replaces it.
-    const r = hr(ctx.frame) * (ctx.frame.style === 'heroic' ? 1.08 : 1.2);
+    const r = hr(ctx.frame) * 1.2;
     const group = new Group();
     const shell = new Mesh(
       new SphereGeometry(r, 12, 9, Math.PI * 0.6, Math.PI * 1.8, 0, Math.PI * 0.72),
@@ -253,15 +243,12 @@ const pauldrons: PartDef = {
     const w = (ctx.frame.shoulderWidthFt * FT_TO_M) / 2;
     const hM = heightM(ctx.frame);
     const baseR = hM * 0.105 * ctx.frame.bulk;
+    const armR = Math.max(baseR * 0.3, ctx.frame.armLengthFt * FT_TO_M * 0.085);
     // round 22 (humanoid-anatomy): both the deltoid ball and its outward push
     // now carry a slim-frame floor (skeletonBuilder bipedSlimT /
     // bipedShoulderOutM) — a pauldron sized and placed on the old numbers
     // would float off a slim shoulder and sink into a bulky one.
-    // 2026-11-05: read the deltoid from bipedBodyRadii (the one source of the
-    // body radii) instead of a mirrored copy. The formula is the same for
-    // today's frames, so their pauldrons do not move; the heroic frame grows
-    // its deltoid 12 percent there, and the copy did not know that.
-    const deltR = bipedBodyRadii(ctx.frame).deltoidR;
+    const deltR = armR * (1.7 + 0.5 * Math.min(0.6, Math.max(0, ctx.frame.bulk - 1)) + 0.5 * bipedSlimT(ctx.frame));
     const shoulderOut = bipedShoulderOutM(ctx.frame);
     // chest anchor sits at (0, chestY, 0.15 baseR); deltoid center relative:
     const cx = w + shoulderOut;
@@ -277,10 +264,7 @@ const pauldrons: PartDef = {
     // out from under it. 1.24 still clears the ball's 1.34× X stretch (so the
     // round-21 "bare steel stripe" cannot come back) while letting the deltoid
     // read as anatomy under the armor.
-    // heroic body (2026-11-05): no skull floor. The heroic skull is 1.36x
-    // bigger, so the 0.78-skull floor made the plate a saucer twice the
-    // shoulder. The plate now caps the deltoid it sits on.
-    const r = ctx.frame.style === 'heroic' ? deltR * 1.1 : Math.max(hr(ctx.frame) * 0.78, deltR * 1.24);
+    const r = Math.max(hr(ctx.frame) * 0.78, deltR * 1.24);
     const group = new Group();
     // round 19 (humanoid-anatomy, Remy back view): the rim band broke into
     // "detached shards" — it sat laterally offset from the dome and low

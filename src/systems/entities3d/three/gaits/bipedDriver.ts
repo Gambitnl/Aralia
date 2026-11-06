@@ -29,7 +29,7 @@ import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import type { Frame, SegmentSink } from '../../types';
 import { FT_TO_M } from '../../types';
 import { solveKnee } from '../ik';
-import { ARM_LINK_K, bipedBodyRadii, bipedHandDigits, bipedShoulderOutM, bipedSkullRadiusM, bipedSlimT, bipedTorsoShape } from '../skeletonBuilder';
+import { ARM_LINK_K, bipedBodyRadii, bipedHandDigits, bipedShoulderOutM, bipedSkullRadiusM, bipedSlimT } from '../skeletonBuilder';
 import { TreadmillLeg } from '../legs';
 import { BaseDriver } from './baseDriver';
 import { V_BEND, V_HAND, V_HIP, V_KNEE, wrapIntersectYZ } from './poseUtils';
@@ -216,9 +216,8 @@ export class BipedDriver extends BaseDriver {
     // round 24 (humanoid-anatomy): UPRIGHT BIG HEADS KEEP THEIR CHIN — the
     // lift floor rises with the skull excess, hunch-gated. Full note:
     // skeletonBuilder.bipedRestPose bigHead. Mirror: bipedRestPose.
-    // 2026-11-05: the formula lives in skeletonBuilder.bipedTorsoShape, one
-    // source with bipedRestPose (the heroic frame changes it).
-    const { neckLift } = bipedTorsoShape(this.frame);
+    const bigHead = Math.max(0, this.frame.headScale - 1) * Math.max(0, 1 - 1.5 * hunch);
+    const neckLift = Math.min(0.62, Math.max(0.26 + 1.0 * bigHead, 0.36 - 0.28 * Math.max(0, this.frame.bulk - 1)) + 0.35 * hunch);
     const hunchZ = this.hM * 0.09 * hunch;
     this.headY = this.chestY + this.baseR * 0.35 + this.skullR * (0.59 + neckLift) - this.skullR * 0.35 * hunch;
     // round 13 (humanoid-anatomy): bulky frames push the whole arm chain
@@ -321,7 +320,7 @@ export class BipedDriver extends BaseDriver {
     // round 16 (humanoid-anatomy): waist pinch deepens with bulk (0.68 →
     // ~0.60 at dwarf/orc bulk, floor 0.56) — the dwarf's belt read as an
     // unpinched cylinder. Mirror: bipedRestPose torso segments.
-    const { waistK, chestK } = bipedTorsoShape(this.frame);
+    const waistK = Math.max(0.56, 0.68 - 0.18 * Math.max(0, this.frame.bulk - 1));
     // round 18 (humanoid-anatomy): forward hunch — chest top, traps, neck,
     // head, shoulders, and wrists all lean forward together. Mirror:
     // skeletonBuilder.bipedRestPose hunch terms.
@@ -332,7 +331,8 @@ export class BipedDriver extends BaseDriver {
     // 1.20 r) — the round-21 verdict's "widen the human deltoid/upper-chest
     // volume". Waist pinch untouched, so only the V grows. Mirror:
     // skeletonBuilder.bipedRestPose torso.chest.
-    sink.seg('torso.chest', this.sway * 0.6, beltY, 0.007, 0, this.chestY + r * 0.35, 0.02 + hunchZ, r * waistK, r * chestK);
+    const slimT = bipedSlimT(this.frame);
+    sink.seg('torso.chest', this.sway * 0.6, beltY, 0.007, 0, this.chestY + r * 0.35, 0.02 + hunchZ, r * waistK, r * (1.12 + 0.08 * slimT));
     const headZ = this.skullR * 0.25 + hunchZ * 1.4;
     // round 3 (humanoid-anatomy): the neck roots EXACTLY at the chest top (no
     // loft step) and buries its tip deep inside the skull (headY - skullR * 0.35).
