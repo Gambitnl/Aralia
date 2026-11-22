@@ -148,8 +148,13 @@ export function capePanel(colliders: readonly ClothCollider[], heightM: number, 
   const thigh = colliderById(colliders, 'legL.thigh');
   const shin = colliderById(colliders, 'legL.shin');
 
-  // shoulder line: clavicle height, out to the deltoid centers
-  const topY = clavL.a[1] + 0.01 * heightM;
+  // shoulder line: clavicle height, out to the deltoid centers. A clasped
+  // neckline starts at the TOP OF THE SHOULDER (the deltoid's upper end)
+  // instead: the clavicle's inner end is the top of the trapezius, 5 cm above
+  // the shoulder, so a neckline set from it stands up beside the neck as a
+  // thin fin with the clasp on its tip (browser review, 2026-11-22).
+  const shoulderY = Math.max(delL.b[1], delR.b[1]);
+  const topY = options.neckline ? shoulderY + 0.005 * heightM : clavL.a[1] + 0.01 * heightM;
   // round 3 (2026-11-04): 0.88 of the deltoid span, not 1.05. At full span
   // the dwarf's hanging arms sat on the cape edges, caught them every swing
   // and dragged the cloth round to the front. Narrower, the edges stay behind
@@ -213,7 +218,12 @@ export function capePanel(colliders: readonly ClothCollider[], heightM: number, 
       // pauldrons in every front view.
       // (round 3: the wrap scales with the cape width, not stature — 0.1 H
       // folded a broad dwarf's cape forward over the shoulders)
-      const wrap = u * u * 4 * 0.3 * halfTop * Math.max(0, 1 - r / 3);
+      // scale with the ROW's own half width, not the full shoulder span: on a
+      // clasped neckline the top rows are a third as wide, and the shoulder
+      // scale swept their corners 6 cm forward past the neck, where they stood
+      // up beside it as a fin with the clasp on the tip (browser review,
+      // 2026-11-22). On the sewn seam row 0 is full span, so nothing changes.
+      const wrap = u * u * 4 * 0.3 * Math.min(half, halfTop) * Math.max(0, 1 - r / 3);
       // the sag between the two clasps: deepest at the middle of the top row
       const dip = neck
         ? neck.dip * heightM * Math.max(0, 1 - r / 2) * Math.max(0, 1 - Math.abs(u) * 2)
@@ -252,8 +262,15 @@ export function capePanel(colliders: readonly ClothCollider[], heightM: number, 
   const leftBone: BipedBoneName = delL.a[0] > 0 ? 'clavicleR' : 'clavicleL';
   const rightBone: BipedBoneName = leftBone === 'clavicleL' ? 'clavicleR' : 'clavicleL';
   if (neck) {
-    pins.push({ index: 0, bone: leftBone });
-    pins.push({ index: cols - 1, bone: rightBone });
+    // both clasps ride the CHEST, not the clavicles. The neckline's corners
+    // sit ~20 cm behind the collar (the sheet starts behind the back), so a
+    // clavicle pin turns the arm swing into a 20 cm sweep of the corner: the
+    // walk lifted it to y 1.44 beside the neck, over a shoulder top of 1.365,
+    // as a thin fin with the clasp on its tip (browser review, 2026-11-22).
+    // The chest barely moves there, so the neckline stays at the collar and
+    // the sheet below it still hangs free of everything.
+    pins.push({ index: 0, bone: 'chest' });
+    pins.push({ index: cols - 1, bone: 'chest' });
   } else {
     for (let c = 0; c < cols; c++) {
       const u = c / (cols - 1);

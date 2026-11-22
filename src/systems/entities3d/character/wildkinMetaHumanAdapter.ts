@@ -238,7 +238,7 @@ export interface WildkinClothCapeReadout {
   /** Meters between the first pin's cloth point and its own bone target. A
    * pin is SET to its target every substep, so this is the only honest
    * measure of "the clasp holds the cloth": the clasp prop and the cloth
-   * point travel with the clavicle TOGETHER, so comparing the point across
+   * point travel with their bone TOGETHER, so comparing the point across
    * samples measures the shoulder's swing, not drift (2026-11-22). */
   pinDrift: number | null;
   hem: [number, number, number] | null;

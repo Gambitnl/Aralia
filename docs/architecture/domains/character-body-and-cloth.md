@@ -73,17 +73,22 @@ GG-621 to GG-627 in `docs/projects/GLOBAL_GAPS.md`.
   changes (2026-11-22).
 - Connection point: the cape is clasped at two points, not sewn across the shoulder line.
   `garmentPanels.ts` takes `neckline: { topWidth, dip, flareRows }` — the top edge starts at
-  42% of the shoulder span, flares to full width over three rows and sags `dip` between the
-  clasps — and pins only col 0 (left clavicle) and col `cols-1` (right). A brass boss (a
-  19 mm disc riding the same skin matrix as its pin) is drawn at each clasp, so the props
-  can never drift off the cloth edge. The 13-pin sewn seam remains the default for panels
+  42% of the shoulder span, at the TOP OF THE SHOULDER (the deltoid's upper end: the
+  clavicle's inner end is the top of the trapezius, 5 cm higher, and set the narrow top
+  strip standing beside the neck as a fin), flares to full width over three rows and sags
+  `dip` between the clasps — and pins only col 0 and col `cols-1`, both to the CHEST: the
+  corners sit 20 cm behind the collar, so a clavicle pin levered them with every arm swing.
+  A brass boss (a 19 mm disc riding the same skin matrix as its pin) is drawn at each clasp,
+  so the props can never drift off the cloth edge. The top rows' forward wrap scales with the
+  row's own half width, not the shoulder span, so a 13 cm neckline no longer sweeps its
+  corners 6 cm forward past the neck. The 13-pin sewn seam remains the default for panels
   that pass no neckline (the procedural cape is unchanged).
 - Hanging free is the design (owner decision, 2026-11-22): the sheet is held by its two
   clasps and nothing else — no band along the shoulders, no pins down the back. Pinning it
   across the shoulder span was tried and rejected: it stopped the sheet swinging, which is
-  the cape behaving as cloth, and made it read as a board instead. So the walk's hem motion
-  is expected (GG-684); what is not is the sheet's top corner standing ~10 cm above the
-  shoulder as a thin fin in profile.
+  the cape behaving as cloth, and made it read as a board instead. The neckline is set at the
+  shoulder's top edge for the same reason: the 5 cm higher cut stood the narrow top strip
+  above the shoulder as a fin. The walk's hem motion is expected (GG-684).
 - Cut depth per row, not one plane (`CapeOptions.followBack`). `capePanel` lays every row on
   the rear of the chest's DEEPEST section. On this GLB the spine sits near the back of the
   torso, so that plane runs ~10 cm behind the shoulder blades, and a two-clasp neckline has
