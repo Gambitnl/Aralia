@@ -669,14 +669,23 @@ const _wChestFwd = new THREE.Vector3();
 const _wChestUp = new THREE.Vector3();
 const _wChestLeft = new THREE.Vector3();
 
+// Per-pose 5-digit hand shaping (radians). `finger` is the proximal (MCP) curl,
+// `midMul` scales the middle-phalanx (PIP) curl over it, `thumb` the thumb chain,
+// `spread` fans the four fingers apart (negative converges them), and `oppose`
+// rotates the thumb metacarpal across the palm to close M5's bind-pose thumb fan.
+//
+// M5's bind hand is splayed: with no opposition the thumb sits 47 deg out from the
+// index at `open` and 35 deg at `relaxed`, and a straight-finger preset leaves the
+// walk reading as a fanned starfish. Curl values below are tuned against measured
+// inter-segment angles on the live rig, not chosen on paper.
 const HAND_CURL_PRESETS: Record<
   HandPoseMode,
-  { finger: number; midMul: number; thumb: number; spread: number }
+  { finger: number; midMul: number; distMul: number; thumb: number; spread: number; oppose: number }
 > = {
-  open: { finger: -0.05, midMul: 0.4, thumb: -0.08, spread: 0.12 },
-  relaxed: { finger: 0.28, midMul: 1.35, thumb: 0.14, spread: 0.04 },
-  grasp: { finger: 0.85, midMul: 1.05, thumb: 0.48, spread: 0.01 },
-  fist: { finger: 1.15, midMul: 1.15, thumb: 0.68, spread: -0.02 },
+  open: { finger: 0.0, midMul: 0.85, distMul: 0.5, thumb: 0.05, spread: 0.05, oppose: 0.1 },
+  relaxed: { finger: 0.22, midMul: 1.25, distMul: 0.55, thumb: 0.22, spread: 0.0, oppose: 0.28 },
+  grasp: { finger: 0.5, midMul: 1.1, distMul: 0.4, thumb: 0.45, spread: -0.015, oppose: 0.3 },
+  fist: { finger: 0.85, midMul: 1.0, distMul: 0.4, thumb: 0.55, spread: -0.03, oppose: 0.28 },
 };
 
 /**
@@ -1006,11 +1015,30 @@ export async function assembleWildkinMetaHumanCharacter(
       const activeHandMode = currentHandPose ?? motionDefault;
       const preset = HAND_CURL_PRESETS[activeHandMode] ?? HAND_CURL_PRESETS.relaxed;
 
+      // Thumb opposition. M5's bind hand holds the thumb metacarpal fanned away from
+      // the palm, and the finger loop below never writes metacarpals, so that fan
+      // survives every pose (57 deg at open, still 40 deg at relaxed). Rotating the
+      // thumb metacarpal about its local X by the side sign brings it across the
+      // palm before the finger chain curls on top of it.
+      const thumbMetaName = `metacarpal1.${side}`;
+      const thumbMetaBone = m5Bones.get(thumbMetaName);
+      const thumbMetaLq = metrics.boneBindLocalQuats[thumbMetaName];
+      if (thumbMetaBone && thumbMetaLq) {
+        thumbMetaBone.quaternion.set(
+          thumbMetaLq[0],
+          thumbMetaLq[1],
+          thumbMetaLq[2],
+          thumbMetaLq[3],
+        );
+        _wSlerp.setFromAxisAngle(_wLocalX, sx * preset.oppose);
+        thumbMetaBone.quaternion.multiply(_wSlerp);
+      }
+
       for (let d = 1; d <= 5; d++) {
         const splayBias = (d - 3) * preset.spread * 0.35;
         const proxCurl = d === 1 ? preset.thumb : preset.finger;
-        const midCurl = d === 1 ? preset.thumb * 0.65 : preset.finger * preset.midMul;
-        const distCurl = d === 1 ? preset.thumb * 0.45 : preset.finger * 0.75;
+        const midCurl = d === 1 ? preset.thumb * 0.55 : preset.finger * preset.midMul;
+        const distCurl = d === 1 ? preset.thumb * 0.3 : preset.finger * preset.distMul;
 
         for (const [seg, curl] of [
           [1, proxCurl],

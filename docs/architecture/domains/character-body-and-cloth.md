@@ -1,6 +1,6 @@
 # Character body proportions and GPU cloth
 
-Verified: 2026-11-22 (cape toggle, collider rebuild, two-clasp neckline) for every section below, against `src/systems/entities3d/`.
+Verified: 2026-11-22 (cape toggle, collider rebuild, two-clasp neckline, M5 hand presets and thumb opposition) for every section below, against `src/systems/entities3d/`.
 
 ## Purpose
 
@@ -85,3 +85,27 @@ GG-621 to GG-627 in `docs/projects/GLOBAL_GAPS.md`.
 - Not yet: cloth-to-cloth contact (the cape clears the tunic through the fitted colliders,
   not against a simulated garment), a cut for the tunic/robe/skirt (GG-623), and clasp
   props with a modelled backing plate or strap across the chest.
+
+## Wildkin M5 hands (2026-11-22)
+
+- The M5 bind hand is splayed, and the retarget never touched the fan. The finger loop in
+  `wildkinMetaHumanAdapter.ts` writes `finger{1..5}-{1..3}.<side>` only; `metacarpal1..4`
+  were left at bind for every pose, so the thumb stayed 47° off the index at `open` and
+  35° at `relaxed`, and the walk read as a fanned starfish with a stuck-out thumb.
+- `HAND_CURL_PRESETS` now carries the whole shape per pose: `finger` (proximal/MCP curl),
+  `midMul` and `distMul` (PIP and DIP as multiples of `finger`), `thumb`, `spread`
+  (negative converges the four fingers) and `oppose`. Measured index MCP/PIP on the live
+  rig at 2026-11-22: open 15°/12°, relaxed 27°/28°, grasp 43°/44°, fist 63°/61°; thumb fan
+  against the index 31° open, 9° relaxed, 21° grasp. (The fan reads higher in a closed fist
+  because the folded index chord is no longer a palm-plane reference.)
+- Thumb opposition is a rotation of `metacarpal1.<side>` about local X by `sx * oppose` —
+  the axis was found by measurement, not guessed: +0.6 rad closes the left hand 35° → 7°,
+  the right hand mirrors at −0.6 rad (28° → 13°). Both sides measure identically after the
+  change, so the side sign is correct.
+- Over-driving it is the failure mode to avoid: at `oppose` 0.6 with the first fist curl
+  (1.15 / 1.2 / 0.75 per segment) the fist collapsed into a mitten — the thumb fused into
+  the palm and the fingertips pushed through it. Current values keep total finger wrap
+  near 120° and `oppose` at or below 0.32.
+- Not yet: per-digit adduction beyond the shared `spread` knob (the bind finger fan of
+  ~7-9° survives), thumb-to-finger contact, and an automated check for the hand poses —
+  they are verified by `hand_closeup` renders only.
