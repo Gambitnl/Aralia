@@ -1,0 +1,450 @@
+/**
+ * @file wildkinCloth.ts — simulated cloth on the Wildkin M5 MetaHuman GLB.
+ *
+ * First slice (2026-11-22): a cape. The Engine #6 panel cut (`garmentPanels`),
+ * the GPU solver (`clothSystem`) and the clearance rule (`clothGarment`) are
+ * reused unchanged; this file only teaches them a second skeleton.
+ *
+ * WHY AN ADAPTER, NOT A SECOND SOLVER. `bipedClothColliders` already owns the
+ * hard rules: fit each section to the skin it owns, choose the section
+ * exponent that floats least, raise the clavicles into the shoulder-top flesh.
+ * Its input is a biped rest pose — named flesh segments with radii, plus a
+ * name → bone-index map — and the M5 rig is a different skeleton over the same
+ * flesh. So this file expresses the M5 BIND pose in that shape and hands the
+ * GLB's own skin to the same fitter. No fit rule is duplicated, and a fix to
+ * the fit lands on both bodies at once.
+ *
+ * BIND SPACE. Colliders are authored where `boneInverses` maps FROM, which is
+ * the space the skinned geometry's positions are already in. At bind,
+ * `bone.matrixWorld × boneInverse` is identity, so a collider written here
+ * sits exactly on the drawn skin; `poseClothColliders` carries it with its
+ * bone afterwards, the same way it does for a procedural figure.
+ *
+ * AXES. The M5 bind pose faces +Z — `toe2-1.L` sits forward of `foot.L`
+ * (measured from the GLB on 2026-11-22) — the same forward the Engine #6
+ * contract uses, so `capePanel`'s "behind the back is −Z" holds here with no
+ * mirroring.
+ *
+ * COLLIDERS FOLLOW THE OUTFIT. The fit is given the drawn skin PLUS every
+ * visible fitted piece (tunic, belt, trousers, boots), so the cape clears what
+ * the figure actually wears rather than the body underneath it; the caller
+ * rebuilds the cut whenever that set changes, because colliders fitted to the
+ * previous outfit sit where the cloth used to be.
+ *
+ * LIMITS OF THIS SLICE. The cape clears the outfit through colliders fitted to
+ * the worn meshes — it is not collided against a simulated garment, so the
+ * tunic cannot react to it. What is still missing: cloth-to-cloth contact, and
+ * cuts for the tunic, robe and skirt (GG-623).
+ */
+import {
+  BufferAttribute,
+  BufferGeometry,
+  Matrix4,
+  Vector3,
+  type Bone,
+  type SkinnedMesh,
+} from 'three';
+import type { Frame } from '../types';
+import {
+  CLOTH_COLLIDER_STRIDE,
+  bipedClothColliders,
+  colliderClearance,
+  defaultClothMargins,
+  packRestColliders,
+  type ClothCollider,
+} from '../three/cloth/bodyColliders';
+import { capePanel, type ClothPanel } from '../three/cloth/garmentPanels';
+import type { BipedBoneName, BipedRestPose, RestBall, RestSegment } from '../three/skeletonBuilder';
+
+/**
+ * The M5 joint that stands in for each Engine #6 flesh bone. Only the bones a
+ * panel pins to (or a collider hangs on) need an entry; `wildkinClothBoneName`
+ * throws on anything else, so a future panel that pins to an unmapped bone
+ * fails loudly instead of hanging its cloth off the wrong joint.
+ */
+/**
+ * glTF/three mangle node names on load (`PropertyBinding.sanitizeNodeName`):
+ * dots and spaces are dropped, so M5's `upperarm01.L` arrives as
+ * `upperarm01L` and `Viking tunic` as `Viking_tunic`. Map every spelling back
+ * to the dotted canonical name. Exported because the adapter keys its own
+ * joint table the same way — one rule, two readers.
+ */
+export function canonicalM5Name(rawName: string): string {
+  if (!rawName) return rawName;
+  if (rawName.includes('_')) return rawName.replace(/_/g, ' ');
+  if (!rawName.includes('.') && /[0-9a-z][LR]$/.test(rawName)) {
+    return `${rawName.slice(0, -1)}.${rawName.slice(-1)}`;
+  }
+  return rawName;
+}
+
+const M5_BONE: Partial<Record<BipedBoneName, string>> = {
+  // `root` is not a collider of its own, but `BIPED_BONE_PARENT` walks the
+  // pelvis up to it, so the shared fitter needs it in the name map.
+  root: 'root',
+  pelvis: 'root',
+  // M5 numbers its spine the other way round from MakeHuman's usual order:
+  // measured in the GLB, spine05 sits lowest (y 0.879) and spine01 highest
+  // (y 1.212). `chest` is therefore the TOP spine joint, not spine02.
+  chest: 'spine01',
+  neck: 'neck01',
+  head: 'head',
+  clavicleL: 'clavicle.L',
+  upperArmL: 'upperarm01.L',
+  foreArmL: 'lowerarm01.L',
+  handL: 'wrist.L',
+  clavicleR: 'clavicle.R',
+  upperArmR: 'upperarm01.R',
+  foreArmR: 'lowerarm01.R',
+  handR: 'wrist.R',
+  thighL: 'upperleg01.L',
+  shinL: 'lowerleg01.L',
+  footL: 'foot.L',
+  thighR: 'upperleg01.R',
+  shinR: 'lowerleg01.R',
+  footR: 'foot.R',
+  // Digits own no collider (cloth never tests them), but the shared fitter
+  // walks parents and children of every bone it does collider, and a hand's
+  // children are its digits — so each name must still resolve to a real joint
+  // or the fit throws. Aralia has a thumb plus four fingers; M5 has five
+  // uniform digits, so the thumb takes M5's first.
+  thumbLa: 'finger1-1.L',
+  thumbLb: 'finger1-2.L',
+  fingerL0a: 'finger2-1.L',
+  fingerL0b: 'finger2-2.L',
+  fingerL1a: 'finger3-1.L',
+  fingerL1b: 'finger3-2.L',
+  fingerL2a: 'finger4-1.L',
+  fingerL2b: 'finger4-2.L',
+  fingerL3a: 'finger5-1.L',
+  fingerL3b: 'finger5-2.L',
+  thumbRa: 'finger1-1.R',
+  thumbRb: 'finger1-2.R',
+  fingerR0a: 'finger2-1.R',
+  fingerR0b: 'finger2-2.R',
+  fingerR1a: 'finger3-1.R',
+  fingerR1b: 'finger3-2.R',
+  fingerR2a: 'finger4-1.R',
+  fingerR2b: 'finger4-2.R',
+  fingerR3a: 'finger5-1.R',
+  fingerR3b: 'finger5-2.R',
+};
+
+/**
+ * Resolve an Engine #6 bone name to the M5 joint that carries it. Passed to
+ * `ClothGarment`, whose pins and chest skin matrix speak the biped vocabulary.
+ */
+export function wildkinClothBoneName(name: BipedBoneName): string {
+  const m5 = M5_BONE[name];
+  if (!m5) throw new Error(`wildkinCloth: no M5 bone is mapped for "${name}"`);
+  return m5;
+}
+
+/**
+ * The resolver `ClothGarment` needs: a panel pin's biped bone name → the bone
+ * name THIS loaded skeleton actually carries. Three keeps the mangled glTF
+ * name on the object (`clavicleR`, `wristL`), so the canonical M5 name has to
+ * be mapped back through the live bone list rather than assumed.
+ */
+export function wildkinBoneResolver(body: SkinnedMesh): (name: BipedBoneName) => string {
+  const actual = new Map<string, string>();
+  for (const bone of body.skeleton.bones) {
+    const canonical = canonicalM5Name(bone.name);
+    if (!actual.has(canonical)) actual.set(canonical, bone.name);
+  }
+  return (name: BipedBoneName): string => {
+    const canonical = wildkinClothBoneName(name);
+    return actual.get(canonical) ?? canonical;
+  };
+}
+
+/** The cape's cloth colors: a dyed outer face and a value step darker inside
+ * (the same lining rule the procedural cape uses). Crimson so it reads against
+ * the GLB's blue-grey fitted tunic. */
+export const WILDKIN_CAPE_COLORS = { outer: '#5c2f33', lining: '#31181b' } as const;
+
+interface M5Index {
+  /** Index of a joint in the skeleton's bone order. */
+  indexOf(m5Name: string): number;
+  /** Bind-space position of a joint, from its inverse bind matrix. */
+  bindPos(m5Name: string): Vector3;
+}
+
+function m5Index(body: SkinnedMesh): M5Index {
+  const bones = body.skeleton.bones;
+  const byName = new Map<string, number>();
+  for (let i = 0; i < bones.length; i++) {
+    if (!byName.has(bones[i].name)) byName.set(bones[i].name, i);
+    const canonical = canonicalM5Name(bones[i].name);
+    if (!byName.has(canonical)) byName.set(canonical, i);
+  }
+  const inverse = new Matrix4();
+  return {
+    indexOf(m5Name: string): number {
+      const i = byName.get(m5Name) ?? byName.get(canonicalM5Name(m5Name));
+      if (i === undefined) {
+        throw new Error(
+          `wildkinCloth: the M5 skeleton has no "${m5Name}" bone (bones: ${bones.length})`,
+        );
+      }
+      return i;
+    },
+    bindPos(m5Name: string): Vector3 {
+      const i = this.indexOf(m5Name);
+      inverse.copy(body.skeleton.boneInverses[i]).invert();
+      return new Vector3().setFromMatrixPosition(inverse);
+    },
+  };
+}
+
+/**
+ * A radius per joint, measured from the skin that joint dominates: the largest
+ * perpendicular distance from the joint's own bone axis. `bipedClothColliders`
+ * uses these only to seed its profiles and to assign skin between neighbouring
+ * sections; the fit then grows each section to the skin it owns, so an
+ * underestimate is safe and an overestimate only costs a little float.
+ */
+function measuredJointRadii(body: SkinnedMesh, idx: M5Index): Map<string, number> {
+  const radii = new Map<string, number>();
+  const geo = body.geometry;
+  const pos = geo.getAttribute('position');
+  const si = geo.getAttribute('skinIndex');
+  const sw = geo.getAttribute('skinWeight');
+  if (!pos || !si || !sw) return radii;
+  const bones = body.skeleton.bones;
+  const firstChild = new Map<number, number>();
+  for (let i = 0; i < bones.length; i++) {
+    const child = bones[i].children.find((o) => (o as Bone).isBone) as Bone | undefined;
+    if (child) {
+      const ci = bones.indexOf(child);
+      if (ci >= 0) firstChild.set(i, ci);
+    }
+  }
+  const joints = bones.map((b) => idx.bindPos(b.name));
+  const axis = new Vector3();
+  const rel = new Vector3();
+  const apex = new Vector3();
+  for (let v = 0; v < pos.count; v++) {
+    let bestK = 0;
+    for (let k = 1; k < 4; k++) if (sw.getComponent(v, k) > sw.getComponent(v, bestK)) bestK = k;
+    const boneIndex = si.getComponent(v, bestK);
+    if (boneIndex < 0 || boneIndex >= bones.length) continue;
+    const a = joints[boneIndex];
+    const childIndex = firstChild.get(boneIndex);
+    const b = childIndex === undefined ? a : joints[childIndex];
+    const name = canonicalM5Name(bones[boneIndex].name);
+    axis.subVectors(b, a);
+    const len = axis.length();
+    rel.set(pos.getX(v) - a.x, pos.getY(v) - a.y, pos.getZ(v) - a.z);
+    let across: number;
+    if (len > 1e-9) {
+      const t = Math.min(len, Math.max(0, rel.dot(axis) / len));
+      apex.copy(a).addScaledVector(axis, t / len);
+      across = rel.clone().add(a).sub(apex).length();
+    } else {
+      across = rel.length();
+    }
+    if (across > (radii.get(name) ?? 0)) radii.set(name, across);
+  }
+  return radii;
+}
+
+/**
+ * Body colliders for one Wildkin figure, fitted to the GLB's drawn skin and
+ * carried by M5 joints. Ids, margins and the fit come from the shared biped
+ * path, so `capePanel` can size a cape from them without knowing this is a
+ * foreign rig.
+ */
+/**
+ * The skin the colliders must cover. For a bare procedural body that is the
+ * body mesh alone; a fitted GLB also DRAWS its tunic, belt, trousers and
+ * boots, and those sit outside the skin. Fitting to skin alone put the cape
+ * inside the tunic (2026-11-22, first render: only the part below the tunic
+ * hem was visible), so the fitters get every worn piece too.
+ *
+ * Garments share the body's skeleton (same bone order, same skinIndex /
+ * skinWeight layout), so concatenating the attributes is enough — no retarget.
+ */
+function mergedWornSkin(body: SkinnedMesh, extra: readonly SkinnedMesh[]): BufferGeometry {
+  const parts = [body, ...extra].filter((m) => {
+    const g = m.geometry;
+    return Boolean(g.getAttribute('position') && g.getAttribute('skinIndex') && g.getAttribute('skinWeight'));
+  });
+  if (parts.length === 1) return body.geometry;
+  let count = 0;
+  for (const m of parts) count += m.geometry.getAttribute('position').count;
+  const position = new Float32Array(count * 3);
+  const skinIndex = new Float32Array(count * 4);
+  const skinWeight = new Float32Array(count * 4);
+  let at = 0;
+  for (const m of parts) {
+    const g = m.geometry;
+    const p = g.getAttribute('position');
+    const si = g.getAttribute('skinIndex');
+    const sw = g.getAttribute('skinWeight');
+    position.set(p.array as Float32Array, at * 3);
+    skinIndex.set(si.array as Float32Array, at * 4);
+    skinWeight.set(sw.array as Float32Array, at * 4);
+    at += p.count;
+  }
+  const geo = new BufferGeometry();
+  geo.setAttribute('position', new BufferAttribute(position, 3));
+  geo.setAttribute('skinIndex', new BufferAttribute(skinIndex, 4));
+  geo.setAttribute('skinWeight', new BufferAttribute(skinWeight, 4));
+  geo.name = 'wildkinCloth:wornSkin';
+  return geo;
+}
+
+export function wildkinClothColliders(
+  body: SkinnedMesh,
+  heightM: number,
+  wornPieces: readonly SkinnedMesh[] = [],
+): ClothCollider[] {
+  const idx = m5Index(body);
+  const radii = measuredJointRadii(body, idx);
+  const radius = (m5Name: string): number => {
+    const r = radii.get(m5Name) ?? 0.06;
+    return Math.min(0.3, Math.max(0.02, r));
+  };
+
+  const segment = (id: string, bone: BipedBoneName, from: string, to: string): RestSegment => {
+    const a = idx.bindPos(from);
+    const b = idx.bindPos(to);
+    return {
+      id,
+      bone,
+      a: [a.x, a.y, a.z],
+      b: [b.x, b.y, b.z],
+      r0: radius(from),
+      r1: radius(to),
+    };
+  };
+  const ball = (id: string, bone: BipedBoneName, at: string): RestBall => {
+    const c = idx.bindPos(at);
+    return { id, bone, center: [c.x, c.y, c.z], r: radius(at) };
+  };
+
+  // Same ids as the biped rest pose, so the shared fitter and the cape's
+  // collider list work untouched. Endpoints are M5 joints.
+  const restPose: BipedRestPose = {
+    segments: [
+      // The chest reaches the neck base, not just the top vertebra: on this
+      // rig the shoulder girdle is the gap between spine01 (1.212) and
+      // neck01 (1.409), and a cape pinned below it hung from the waist (first
+      // render, 2026-11-22).
+      segment('torso.pelvis', 'pelvis', 'root', 'spine04'),
+      segment('torso.chest', 'chest', 'spine03', 'neck01'),
+      segment('neck', 'neck', 'neck01', 'neck03'),
+      segment('armL.upper', 'upperArmL', 'upperarm01.L', 'lowerarm01.L'),
+      segment('armL.fore', 'foreArmL', 'lowerarm01.L', 'wrist.L'),
+      segment('handL.palm', 'handL', 'wrist.L', 'finger2-1.L'),
+      segment('armR.upper', 'upperArmR', 'upperarm01.R', 'lowerarm01.R'),
+      segment('armR.fore', 'foreArmR', 'lowerarm01.R', 'wrist.R'),
+      segment('handR.palm', 'handR', 'wrist.R', 'finger2-1.R'),
+      segment('legL.thigh', 'thighL', 'upperleg01.L', 'lowerleg01.L'),
+      segment('legL.shin', 'shinL', 'lowerleg01.L', 'foot.L'),
+      segment('footL', 'footL', 'foot.L', 'toe2-1.L'),
+      segment('legR.thigh', 'thighR', 'upperleg01.R', 'lowerleg01.R'),
+      segment('legR.shin', 'shinR', 'lowerleg01.R', 'foot.R'),
+      segment('footR', 'footR', 'foot.R', 'toe2-1.R'),
+    ],
+    balls: [ball('head', 'head', 'head'), ball('deltoidL', 'upperArmL', 'upperarm01.L'), ball('deltoidR', 'upperArmR', 'upperarm01.R')],
+  };
+
+  // biped name → M5 bone index. `bipedClothColliders` walks its own parent/
+  // child table through this map, so the neighbour rule that was measured on
+  // the procedural body applies to M5 unchanged.
+  const boneIndex = new Map<BipedBoneName, number>();
+  for (const [biped, m5Name] of Object.entries(M5_BONE) as [BipedBoneName, string][]) {
+    boneIndex.set(biped, idx.indexOf(m5Name));
+  }
+
+  // The frame is only read for the head collider's skull radius
+  // (`bipedSkullRadiusM`); the M5 head is part of the drawn skin, and the
+  // cape never tests against the head, so a stature-accurate frame is enough.
+  const headY = idx.bindPos('head').y;
+  const shoulderHalf = Math.abs(idx.bindPos('upperarm01.L').x);
+  const frame: Frame = {
+    heightFt: heightM / 0.3048,
+    bulk: 1,
+    headScale: 1,
+    limbLengthFt: Math.max(0.1, headY * 0.55) / 0.3048,
+    armLengthFt: Math.max(0.1, shoulderHalf * 2.6) / 0.3048,
+    shoulderWidthFt: (shoulderHalf * 2) / 0.3048,
+    stanceWidthFt: Math.max(0.05, Math.abs(idx.bindPos('foot.L').x) * 2) / 0.3048,
+  };
+
+  const skin = mergedWornSkin(body, wornPieces);
+  try {
+    return bipedClothColliders(frame, restPose, boneIndex, skin, defaultClothMargins(heightM));
+  } finally {
+    // the merged geometry is fitted once and thrown away; the source
+    // geometries stay owned by the GLB
+    if (skin !== body.geometry) skin.dispose();
+  }
+}
+
+export interface WildkinCape {
+  colliders: ClothCollider[];
+  panel: ClothPanel;
+  /** Rest-space points of the two clasps (the panel's two pins, in pin
+   * order), so the props can be drawn exactly where the cloth is held. */
+  clasps: { index: number; rest: [number, number, number] }[];
+}
+
+/**
+ * The Wildkin cape's neckline: clasped at the shoulders, not sewn across the
+ * whole shoulder line. Narrow (42% of the shoulder span) so the two clasps
+ * are close enough that the sag between them reads as gathered cloth rather
+ * than a slack sheet.
+ */
+export const WILDKIN_CAPE_NECKLINE = { topWidth: 0.42, dip: 0.02, flareRows: 3 } as const;
+
+/**
+ * The cape cut for a Wildkin figure: the shared `capePanel` sized from this
+ * body's colliders (shoulder line from the deltoids, hem at the calf), then
+ * every rest point pushed clear of the body it hangs on.
+ */
+export function buildWildkinCape(
+  body: SkinnedMesh,
+  heightM: number,
+  wornPieces: readonly SkinnedMesh[] = [],
+): WildkinCape {
+  const colliders = wildkinClothColliders(body, heightM, wornPieces);
+  const panel = capePanel(colliders, heightM, {
+    length: 'calf',
+    neckline: WILDKIN_CAPE_NECKLINE,
+  });
+
+  // `capePanel` already marches each rest point backwards out of the
+  // colliders it touches. Verify that here against the FULL fitted set: a
+  // foreign rig can have a section (a deltoid ball on a broader shoulder) that
+  // the cape's own list does not carry, and a garment that starts inside the
+  // body pops on its first frame.
+  const caps = new Float32Array(colliders.length * CLOTH_COLLIDER_STRIDE);
+  packRestColliders(colliders, caps);
+  const step = 0.002 * heightM;
+  for (let i = 0; i < panel.rows * panel.cols; i++) {
+    const o = i * 3;
+    let guard = 0;
+    while (
+      colliderClearance(caps, colliders.length, panel.rest[o], panel.rest[o + 1], panel.rest[o + 2]) <
+        0.002 * heightM &&
+      guard++ < 400
+    ) {
+      panel.rest[o + 2] -= step;
+    }
+    if (guard >= 400) {
+      throw new Error('wildkinCloth: a cape rest point could not be cleared of the M5 body');
+    }
+  }
+  const clasps = panel.pins.map((pin) => ({
+    index: pin.index,
+    rest: [panel.rest[pin.index * 3], panel.rest[pin.index * 3 + 1], panel.rest[pin.index * 3 + 2]] as [
+      number,
+      number,
+      number,
+    ],
+  }));
+  return { colliders, panel, clasps };
+}
