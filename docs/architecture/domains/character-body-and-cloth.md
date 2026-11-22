@@ -1,6 +1,6 @@
 # Character body proportions and GPU cloth
 
-Verified: 2026-11-22 (cape toggle, collider rebuild, two-clasp neckline, M5 hand presets and thumb opposition) for every section below, against `src/systems/entities3d/`.
+Verified: 2026-11-22 (cape toggle, collider rebuild, two-clasp hanging neckline, per-row back-following cut, pin-drift readback, M5 hand presets and thumb opposition) for every section below, against `src/systems/entities3d/`.
 
 ## Purpose
 
@@ -78,10 +78,41 @@ GG-621 to GG-627 in `docs/projects/GLOBAL_GAPS.md`.
   19 mm disc riding the same skin matrix as its pin) is drawn at each clasp, so the props
   can never drift off the cloth edge. The 13-pin sewn seam remains the default for panels
   that pass no neckline (the procedural cape is unchanged).
+- Hanging free is the design (owner decision, 2026-11-22): the sheet is held by its two
+  clasps and nothing else — no band along the shoulders, no pins down the back. Pinning it
+  across the shoulder span was tried and rejected: it stopped the sheet swinging, which is
+  the cape behaving as cloth, and made it read as a board instead. So the walk's hem motion
+  is expected (GG-684); what is not is the sheet's top corner standing ~10 cm above the
+  shoulder as a thin fin in profile.
+- Cut depth per row, not one plane (`CapeOptions.followBack`). `capePanel` lays every row on
+  the rear of the chest's DEEPEST section. On this GLB the spine sits near the back of the
+  torso, so that plane runs ~10 cm behind the shoulder blades, and a two-clasp neckline has
+  no edge pinned to pull its top back onto the body: the clasps hung 7 cm off the tunic
+  behind the collar and the sheet read as a cape standing in the air (browser review,
+  2026-11-22). With `followBack`, each row starts just behind the back at ITS height
+  (`rearFaceZ`, margin folded in) and joins the old plane over an eighth of a stature below
+  the chest. Before/after on the same walk: clasps moved from y 1.44 / z −0.078 to
+  y 1.42 / z −0.031, and the gap to the nearest worn vertex fell from 7 cm to 2-3.5 cm at
+  the chest and belt. Only this clasped cut passes the flag: the sewn seam keeps the flat
+  cut because a per-row cut pulled its outer edge into the swinging deltoid
+  (`clothClearance.mjs` human/paladin, 2 points 11.4 mm through skin, 2026-11-22).
+- Open defect (GG-684): in the walk cycle the hem is carried by the striding legs — y 0.26 →
+  0.60 and z −0.38 → −0.71 in one cycle, which reads as a whip behind the figure rather than
+  a cape trailing. The legs are necessary AND sufficient: remove them and the sheet hangs still
+  (hem y span 4 cm), and with only the leg colliders left in the hem still travels 0.29 m
+  vertically. Two causes measured: the calf's collider shell (hz 0.113 m) sweeps from z +0.09
+  to z −0.65 at mid-shin height, straight through the hem's hang, and every contact correction
+  becomes Verlet velocity, so each stride launches it. A softer sheet does not help (`bend`
+  0.2 → 0.05 left the span at 0.48 m vertical, 0.45 m deep).
 - Readback: the studio exposes `window.__engine6Studio.getWildkinClothReadout()` (one entry
   per Wildkin handle: name, points, worn signature, build count, clearance, clasp world
-  positions, and the hem point whose motion the check measures). No second `__engine6`
-  window hook exists; the check drives the studio through that handle alone.
+  positions, the hem point whose motion the check measures, and `pinDrift`). No second
+  `__engine6` window hook exists; the check drives the studio through that handle alone.
+  `pinDrift` is the first pin's cloth point against its own bone target. A pin is SET to its
+  target every substep, so comparing that point across samples measures the clavicle's swing
+  (1.6 cm in the walk), not drift — the check asserted on that number and failed at 2.9 cm
+  while the measured drift was 0.0 mm. `wildkinClothClearance.mjs` now asserts `pinDrift`
+  < 5 mm and prints the clasp's own travel separately (2026-11-22).
 - Not yet: cloth-to-cloth contact (the cape clears the tunic through the fitted colliders,
   not against a simulated garment), a cut for the tunic/robe/skirt (GG-623), and clasp
   props with a modelled backing plate or strap across the chest.

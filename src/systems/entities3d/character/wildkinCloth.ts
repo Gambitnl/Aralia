@@ -36,6 +36,23 @@
  * tunic cannot react to it. What is still missing: cloth-to-cloth contact, and
  * cuts for the tunic, robe and skirt (GG-623).
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 22/11/2026, 20:09:02
+ * Dependents: systems/entities3d/character/wildkinMetaHumanAdapter.ts
+ * Imports: 4 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import {
   BufferAttribute,
   BufferGeometry,
@@ -396,7 +413,8 @@ export interface WildkinCape {
  * The Wildkin cape's neckline: clasped at the shoulders, not sewn across the
  * whole shoulder line. Narrow (42% of the shoulder span) so the two clasps
  * are close enough that the sag between them reads as gathered cloth rather
- * than a slack sheet.
+ * than a slack sheet. The sheet hangs free below those two points — it is not
+ * sewn along the shoulders.
  */
 export const WILDKIN_CAPE_NECKLINE = { topWidth: 0.42, dip: 0.02, flareRows: 3 } as const;
 
@@ -414,6 +432,12 @@ export function buildWildkinCape(
   const panel = capePanel(colliders, heightM, {
     length: 'calf',
     neckline: WILDKIN_CAPE_NECKLINE,
+    // The neckline is clasped at its two ends and nowhere else, so a cut laid
+    // on one plane (the deepest chest section) has nothing holding its top
+    // edge to the shoulder line: the glTF's spine sits near the back of the
+    // torso, so that plane runs 10 cm behind the shoulder blades and the
+    // clasps hung in the air behind the collar (browser review, 2026-11-22).
+    followBack: true,
   });
 
   // `capePanel` already marches each rest point backwards out of the

@@ -72,10 +72,20 @@ export interface CapeOptions {
    * procedural cape's default) the top row runs the full shoulder span and
    * every point on it is pinned — a cape sewn on, which reads as a board.
    * Given, the top row narrows to `topWidth` of that span, dips between the
-   * clasps, and only its two END points are pinned, so the edge hangs free
-   * and gathers (Wildkin M5 slice 2, 2026-11-22).
+   * clasps, and only its two END points are pinned on that row, so the edge
+   * between them hangs free and gathers (Wildkin M5 slice 2, 2026-11-22).
    */
   neckline?: CapeNeckline;
+  /**
+   * Cut each row at the back of its OWN height instead of on one plane at the
+   * deepest chest section. A clasped neckline with no pins along its edge has
+   * nothing holding it to the shoulder line, so a flat cut leaves its top
+   * edge standing off the back (Wildkin M5, 2026-11-22). The sewn seam (the
+   * default) holds its whole top row on the body and keeps the flat cut — a
+   * per-row cut pulled its outer edge into the swinging deltoid instead
+   * (clothClearance.mjs human/paladin, 2026-11-22).
+   */
+  followBack?: boolean;
 }
 
 export interface CapeNeckline {
@@ -101,6 +111,25 @@ function colliderById(colliders: readonly ClothCollider[], id: string): ClothCol
   const c = colliders.find((k) => k.id === id);
   if (!c) throw new Error(`garmentPanels: body collider "${id}" is missing`);
   return c;
+}
+
+/** Half-depth of a section profile at parameter u (0 = A, 1 = B), meters. */
+function profileAt(profile: readonly number[], u: number): number {
+  const last = profile.length - 1;
+  const t = Math.max(0, Math.min(1, u)) * last;
+  const k = Math.min(last - 1, Math.floor(t));
+  return profile[k] + (profile[k + 1] - profile[k]) * (t - k);
+}
+
+/**
+ * Rear face (−Z; the figure faces +Z) of a segment collider at height `y`, in
+ * the collider's own rest space. A height outside the segment takes the
+ * nearest end's depth.
+ */
+function rearFaceZ(c: ClothCollider, y: number): number {
+  const span = c.b[1] - c.a[1];
+  const u = Math.abs(span) < 1e-6 ? 0 : Math.max(0, Math.min(1, (y - c.a[1]) / span));
+  return c.a[2] + (c.b[2] - c.a[2]) * u - profileAt(c.hz, u) * Math.abs(c.z[2]);
 }
 
 /**
@@ -145,14 +174,31 @@ export function capePanel(colliders: readonly ClothCollider[], heightM: number, 
 
   // the back of the chest collider at the shoulder line is where the sheet
   // starts; it then falls straight, and the collider push below moves any
-  // point that starts inside the body out behind it
-  const backZ = chest.a[2] - Math.max(...chest.hz) - 0.01 * heightM;
+  // point that starts inside the body out behind it. `backZ` is the rear of
+  // the DEEPEST chest section, the fallback for heights the chest does not
+  // reach (see the per-row depth in the loop).
+  const backMargin = 0.01 * heightM;
+  const backZ = chest.a[2] - Math.max(...chest.hz) - backMargin;
+  const chestBottom = Math.min(chest.a[1], chest.b[1]);
   const neck = options.neckline;
   const topHalf = neck ? halfTop * neck.topWidth : halfTop;
   const flareRows = neck ? Math.max(1, Math.round(neck.flareRows)) : 1;
   const rest = new Float32Array(rows * cols * 3);
   for (let r = 0; r < rows; r++) {
     const t = r / (rows - 1);
+    // DEPTH PER ROW, not one plane. On a torso whose back is not a wall the
+    // flat cut starts every row at the deepest section's depth: on the
+    // Wildkin M5 GLB that put the top edge 10 cm behind the shoulder blades
+    // and left the clasps hanging in the air behind the collar, so the cape
+    // read as unattached (browser review, 2026-11-22). A row inside the
+    // chest's span now starts just behind the back at its own height; below
+    // the chest the cut keeps `backZ` and joins it over an eighth of a
+    // stature, which keeps the join a slope rather than a crease.
+    const y = topY - t * length;
+    const blend = Math.max(0, Math.min(1, (chestBottom - y) / (0.125 * heightM)));
+    const rowBack = options.followBack
+      ? (rearFaceZ(chest, y) - backMargin) * (1 - blend) + backZ * blend
+      : backZ;
     // a clasped neckline starts narrow and reaches the full shoulder span
     // `flareRows` down, then keeps flaring toward the hem as before
     const flare = neck ? Math.min(1, r / flareRows) : 1;
@@ -174,8 +220,8 @@ export function capePanel(colliders: readonly ClothCollider[], heightM: number, 
         : 0;
       const o = (r * cols + c) * 3;
       rest[o] = u * 2 * half;
-      rest[o + 1] = topY - t * length - dip;
-      rest[o + 2] = backZ + wrap;
+      rest[o + 1] = y - dip;
+      rest[o + 2] = rowBack + wrap;
     }
   }
 
@@ -196,10 +242,10 @@ export function capePanel(colliders: readonly ClothCollider[], heightM: number, 
   }
 
   // pins. A clasped neckline holds the sheet at its two top corners and
-  // nowhere else, which is what lets the edge between them sag into folds. A
-  // sewn seam (no neckline) pins the whole top row: the middle third follows
-  // the chest, the outer thirds their clavicle, so a raised arm lifts that
-  // side of the cape.
+  // nowhere else, which is what lets the edge between them sag into folds and
+  // the rest of the sheet hang free. A sewn seam (no neckline) pins the whole
+  // top row: the middle third follows the chest, the outer thirds their
+  // clavicle, so a raised arm lifts that side of the cape.
   const pins: ClothPin[] = [];
   // grid x runs −half → +half from col 0; the LEFT clavicle sits at −x
   // (deltoidL.a[0] < 0, measured), so col 0 is the left side

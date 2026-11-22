@@ -1,3 +1,19 @@
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 22/11/2026, 20:09:48
+ * Dependents: systems/entities3d/character/index.ts
+ * Imports: 9 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 // ============================================================================
 // FILE HEADER
 // ============================================================================
@@ -219,6 +235,12 @@ export interface WildkinClothCapeReadout {
   /** The first panel point (a clasp pin — it must NOT move) and the middle of
    * the hem (it must). Sampling motion at a pin measures nothing. */
   first: [number, number, number] | null;
+  /** Meters between the first pin's cloth point and its own bone target. A
+   * pin is SET to its target every substep, so this is the only honest
+   * measure of "the clasp holds the cloth": the clasp prop and the cloth
+   * point travel with the clavicle TOGETHER, so comparing the point across
+   * samples measures the shoulder's swing, not drift (2026-11-22). */
+  pinDrift: number | null;
   hem: [number, number, number] | null;
   /** World positions of the two clasp props (null when the cape is not built). */
   clasps: [number, number, number][];
@@ -1350,6 +1372,23 @@ export async function assembleWildkinMetaHumanCharacter(
     getClothCapeReadout(): WildkinClothCapeReadout | null {
       if (!clothCapeGarment) return null;
       const positions = clothCapeGarment.readPositions();
+      // pin drift: the cloth point against the pin target it is set to
+      let pinDrift: number | null = null;
+      const panel = clothCapePanel;
+      const firstPin = panel?.pins[0];
+      if (positions && panel && firstPin) {
+        const bi = clothCapeGarment.pinBone[0];
+        const skin = new THREE.Matrix4().multiplyMatrices(
+          clothCapeGarment.bones[bi].matrixWorld,
+          clothCapeGarment.boneInverses[bi],
+        );
+        const target = new THREE.Vector3(
+          panel.rest[firstPin.index * 3],
+          panel.rest[firstPin.index * 3 + 1],
+          panel.rest[firstPin.index * 3 + 2],
+        ).applyMatrix4(skin);
+        pinDrift = Math.hypot(positions[0] - target.x, positions[1] - target.y, positions[2] - target.z);
+      }
       const hemIndex = clothCapePanel
         ? (clothCapePanel.rows - 1) * clothCapePanel.cols + (clothCapePanel.cols >> 1)
         : -1;
@@ -1361,6 +1400,7 @@ export async function assembleWildkinMetaHumanCharacter(
         builds: clothCapeBuilds,
         clearance: clothCapeGarment.measureClearance(),
         first: positions ? [positions[0], positions[1], positions[2]] : null,
+        pinDrift,
         hem:
           positions && hemIndex >= 0
             ? [positions[hemIndex * 3], positions[hemIndex * 3 + 1], positions[hemIndex * 3 + 2]]
