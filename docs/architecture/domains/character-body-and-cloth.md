@@ -1,6 +1,6 @@
 # Character body proportions and GPU cloth
 
-Verified: 2026-11-06 for every section below, against `src/systems/entities3d/`.
+Verified: 2026-11-22 (cape toggle, collider rebuild, two-clasp neckline) for every section below, against `src/systems/entities3d/`.
 
 ## Purpose
 
@@ -38,3 +38,50 @@ GG-621 to GG-627 in `docs/projects/GLOBAL_GAPS.md`.
 - Only the cape exists (`garmentPanels.ts`, GG-623). The rendered check is
   `node scripts/verification/clothClearance.mjs` (it needs the dev server). It fails when
   a cloth point goes more than 1 mm through the drawn skin.
+
+## Wildkin M5 cape (first cloth slice, 2026-11-22)
+
+- Code: `character/wildkinCloth.ts` plus the Wildkin branch of
+  `CharacterEngine6Studio.tsx`. The GLB takes the same cut, solver and clearance rule as
+  the procedural biped; no fit or solve rule is duplicated.
+- `wildkinClothColliders` expresses the M5 BIND pose in the `BipedRestPose` shape that
+  `bipedClothColliders` already reads (named flesh segments with radii, plus a biped name →
+  bone-index map), so the measured fit runs unchanged on a foreign rig. Colliders are
+  authored where `boneInverses` maps from, which is the space the GLB's skinned geometry
+  is already in.
+- The fit is given the body skin PLUS every worn piece (tunic, belt, trousers, boots).
+  Fitting to bare skin placed the cape inside the tunic: only the part below the tunic hem
+  was visible in the first render.
+- `ClothGarment` accepts an optional `boneNameOf` resolver, so a panel's biped pins
+  (`chest`, `clavicleL/R`) land on M5 joints. Loaded bones keep mangled glTF names
+  (`clavicleR`, `wristL`), so `wildkinBoneResolver` maps through the live bone list.
+- Two M5 facts the slice depends on: the bind pose faces +Z (toes forward of the feet), and
+  M5 numbers its spine upward in reverse (spine05 lowest at y 0.879, spine01 highest at
+  y 1.212). The chest segment therefore runs spine03 → neck01; an earlier spine02 →
+  spine04 cut pointed downwards and hung the cape from the waist.
+- Toggle: "Cloth Cape (GPU sim)" in the studio's Wildkin equipment section; `?cloth=1`
+  deep-links it on. Its check is
+  `node scripts/verification/wildkinClothClearance.mjs` (12 samples over a walk, fails on
+  any point through the drawn skin, on a cape that does not move, or on a page error).
+- Colliders follow the outfit. They are fitted to the skin PLUS the worn pieces, so every
+  tunic/belt/trouser/boot toggle changes the body under the cape; colliders kept from the
+  previous fit leave the cape floating off a stripped body or cutting into a newly worn
+  piece. The adapter keeps a worn-piece signature (`id:1|id:0|…`, hair and eyebrows
+  excluded) and `buildClothCape` rebuilds the whole cut — panel, colliders, props — when
+  the signature differs. `--hide tunic,belt` in the check strips those pieces through
+  `setWildkinPieceVisibility` and fails unless the build count rises and the signature
+  changes (2026-11-22).
+- Connection point: the cape is clasped at two points, not sewn across the shoulder line.
+  `garmentPanels.ts` takes `neckline: { topWidth, dip, flareRows }` — the top edge starts at
+  42% of the shoulder span, flares to full width over three rows and sags `dip` between the
+  clasps — and pins only col 0 (left clavicle) and col `cols-1` (right). A brass boss (a
+  19 mm disc riding the same skin matrix as its pin) is drawn at each clasp, so the props
+  can never drift off the cloth edge. The 13-pin sewn seam remains the default for panels
+  that pass no neckline (the procedural cape is unchanged).
+- Readback: the studio exposes `window.__engine6Studio.getWildkinClothReadout()` (one entry
+  per Wildkin handle: name, points, worn signature, build count, clearance, clasp world
+  positions, and the hem point whose motion the check measures). No second `__engine6`
+  window hook exists; the check drives the studio through that handle alone.
+- Not yet: cloth-to-cloth contact (the cape clears the tunic through the fitted colliders,
+  not against a simulated garment), a cut for the tunic/robe/skirt (GG-623), and clasp
+  props with a modelled backing plate or strap across the chest.

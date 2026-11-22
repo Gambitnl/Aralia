@@ -18,6 +18,23 @@
  * color, the inner face a darker lining, both through the entity toon ramp
  * with smooth (not flat) normals so folds read as soft cloth.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 22/11/2026, 17:53:28
+ * Dependents: systems/entities3d/character/wildkinMetaHumanAdapter.ts, systems/entities3d/three/assembleEntity.ts
+ * Imports: 5 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import {
   BufferAttribute,
   BufferGeometry,
@@ -31,6 +48,7 @@ import {
 } from 'three';
 import { CLOTH_COLLIDER_STRIDE, colliderClearanceOf, poseClothColliders, type ClothCollider } from './bodyColliders';
 import type { ClothPanel } from './garmentPanels';
+import type { BipedBoneName } from '../skeletonBuilder';
 import { clothSystemFor, type ClothSource, type ClothSystem } from './clothSystem';
 import { toonMaterial } from '../toon';
 
@@ -57,6 +75,14 @@ export interface ClothClearance {
 export interface ClothGarmentOptions {
   colorHex: string;
   liningHex: string;
+  /**
+   * Translate a panel's biped bone name (a pin, or the `chest` whose skin
+   * matrix places the first frame) into a bone name on THIS skeleton.
+   * Defaults to the identity, which is what a procedural biped needs. A
+   * foreign rig (Wildkin M5, 2026-11-22) supplies its own map instead of
+   * relabelling its bones or keeping a second panel vocabulary.
+   */
+  boneNameOf?: (name: BipedBoneName) => string;
 }
 
 export class ClothGarment implements ClothSource {
@@ -85,6 +111,7 @@ export class ClothGarment implements ClothSource {
     this.bones = body.skeleton.bones;
     this.boneInverses = body.skeleton.boneInverses;
     const byName = new Map(this.bones.map((b, i) => [b.name, i]));
+    const boneNameOf = options.boneNameOf ?? ((name: BipedBoneName): string => name);
     const indexOf = (name: string): number => {
       const i = byName.get(name);
       if (i === undefined) throw new Error(`clothGarment: the skeleton has no "${name}" bone`);
@@ -97,8 +124,8 @@ export class ClothGarment implements ClothSource {
       if (!c) throw new Error(`clothGarment: the figure has no "${id}" collider`);
       return c;
     });
-    this.pinBone = Int32Array.from(panel.pins.map((p) => indexOf(p.bone)));
-    this.chestIndex = indexOf('chest');
+    this.pinBone = Int32Array.from(panel.pins.map((p) => indexOf(boneNameOf(p.bone))));
+    this.chestIndex = indexOf(boneNameOf('chest'));
 
     // Geometry: one vertex per cloth point, carrying only its grid cell. The
     // position attribute is a placeholder three needs for the draw count.

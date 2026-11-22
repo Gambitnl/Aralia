@@ -15,6 +15,23 @@
  * never starts inside the body it hangs on. Cape first: Remy's q4 order, and
  * it shows the physics fastest.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * SHARED UTILITY: Multiple systems rely on these exports.
+ *
+ * Last Sync: 22/11/2026, 17:53:28
+ * Dependents: systems/entities3d/character/wildkinCloth.ts, systems/entities3d/character/wildkinMetaHumanAdapter.ts, systems/entities3d/three/assembleEntity.ts, systems/entities3d/three/cloth/clothAtlas.ts, systems/entities3d/three/cloth/clothGarment.ts, systems/entities3d/three/cloth/clothSystem.ts
+ * Imports: 2 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import type { BipedBoneName } from '../skeletonBuilder';
 import { CLOTH_COLLIDER_STRIDE, colliderClearance, packRestColliders, type ClothCollider } from './bodyColliders';
 
@@ -50,6 +67,25 @@ export type CapeLength = 'hip' | 'knee' | 'calf' | 'ankle';
 
 export interface CapeOptions {
   length: CapeLength;
+  /**
+   * A clasped neckline instead of the straight shoulder seam. Omitted (the
+   * procedural cape's default) the top row runs the full shoulder span and
+   * every point on it is pinned — a cape sewn on, which reads as a board.
+   * Given, the top row narrows to `topWidth` of that span, dips between the
+   * clasps, and only its two END points are pinned, so the edge hangs free
+   * and gathers (Wildkin M5 slice 2, 2026-11-22).
+   */
+  neckline?: CapeNeckline;
+}
+
+export interface CapeNeckline {
+  /** Top-row half width as a fraction of the shoulder half width. */
+  topWidth: number;
+  /** How far the middle of the top row dips below the shoulder line, in
+   * statures — the sag between the two clasps. */
+  dip: number;
+  /** Rows over which the sheet widens from the neckline to full width. */
+  flareRows: number;
 }
 
 /** Collider set a cape touches: the back, shoulders, arms (they swing into
@@ -111,10 +147,17 @@ export function capePanel(colliders: readonly ClothCollider[], heightM: number, 
   // starts; it then falls straight, and the collider push below moves any
   // point that starts inside the body out behind it
   const backZ = chest.a[2] - Math.max(...chest.hz) - 0.01 * heightM;
+  const neck = options.neckline;
+  const topHalf = neck ? halfTop * neck.topWidth : halfTop;
+  const flareRows = neck ? Math.max(1, Math.round(neck.flareRows)) : 1;
   const rest = new Float32Array(rows * cols * 3);
   for (let r = 0; r < rows; r++) {
     const t = r / (rows - 1);
-    const half = halfTop + (halfHem - halfTop) * t;
+    // a clasped neckline starts narrow and reaches the full shoulder span
+    // `flareRows` down, then keeps flaring toward the hem as before
+    const flare = neck ? Math.min(1, r / flareRows) : 1;
+    const base = neck ? topHalf + (halfTop - topHalf) * flare : halfTop;
+    const half = base + (halfHem - halfTop) * t;
     for (let c = 0; c < cols; c++) {
       const u = c / (cols - 1) - 0.5;
       // the top rows wrap forward around the shoulders (an arc, deepest at
@@ -125,9 +168,13 @@ export function capePanel(colliders: readonly ClothCollider[], heightM: number, 
       // (round 3: the wrap scales with the cape width, not stature — 0.1 H
       // folded a broad dwarf's cape forward over the shoulders)
       const wrap = u * u * 4 * 0.3 * halfTop * Math.max(0, 1 - r / 3);
+      // the sag between the two clasps: deepest at the middle of the top row
+      const dip = neck
+        ? neck.dip * heightM * Math.max(0, 1 - r / 2) * Math.max(0, 1 - Math.abs(u) * 2)
+        : 0;
       const o = (r * cols + c) * 3;
       rest[o] = u * 2 * half;
-      rest[o + 1] = topY - t * length;
+      rest[o + 1] = topY - t * length - dip;
       rest[o + 2] = backZ + wrap;
     }
   }
@@ -148,17 +195,26 @@ export function capePanel(colliders: readonly ClothCollider[], heightM: number, 
     if (guard >= 400) throw new Error('garmentPanels: a cape point could not be cleared of the body');
   }
 
-  // pins: the whole top row. The middle third follows the chest, the outer
-  // thirds follow their clavicle, so a raised arm lifts its side of the cape.
+  // pins. A clasped neckline holds the sheet at its two top corners and
+  // nowhere else, which is what lets the edge between them sag into folds. A
+  // sewn seam (no neckline) pins the whole top row: the middle third follows
+  // the chest, the outer thirds their clavicle, so a raised arm lifts that
+  // side of the cape.
   const pins: ClothPin[] = [];
-  for (let c = 0; c < cols; c++) {
-    const u = c / (cols - 1);
-    const bone: BipedBoneName = u < 1 / 3 ? 'clavicleL' : u > 2 / 3 ? 'clavicleR' : 'chest';
-    pins.push({ index: c, bone });
-  }
   // grid x runs −half → +half from col 0; the LEFT clavicle sits at −x
   // (deltoidL.a[0] < 0, measured), so col 0 is the left side
-  if (delL.a[0] > 0) for (const p of pins) p.bone = p.bone === 'clavicleL' ? 'clavicleR' : p.bone === 'clavicleR' ? 'clavicleL' : p.bone;
+  const leftBone: BipedBoneName = delL.a[0] > 0 ? 'clavicleR' : 'clavicleL';
+  const rightBone: BipedBoneName = leftBone === 'clavicleL' ? 'clavicleR' : 'clavicleL';
+  if (neck) {
+    pins.push({ index: 0, bone: leftBone });
+    pins.push({ index: cols - 1, bone: rightBone });
+  } else {
+    for (let c = 0; c < cols; c++) {
+      const u = c / (cols - 1);
+      const bone: BipedBoneName = u < 1 / 3 ? leftBone : u > 2 / 3 ? rightBone : 'chest';
+      pins.push({ index: c, bone });
+    }
+  }
 
   // round 2 (2026-11-04): slack 1.2 + bend 0.03 (the entity-forge values for a
   // realistic body) crumpled into paper-bag wrinkles. The target lineup has
