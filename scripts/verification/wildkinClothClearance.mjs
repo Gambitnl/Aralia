@@ -31,6 +31,8 @@ const motion = arg('motion', 'walk');
 const wildkin = arg('wildkin', 'male_3817');
 const hide = arg('hide', '').split(',').map((s) => s.trim()).filter(Boolean);
 const base = arg('base', 'http://localhost:3000');
+/** Drawn-skin vertices allowed to stand outside every collider. */
+const coverageMax = Number(arg('coverage-max', '0'));
 
 let failed = false;
 const browser = await chromium.launch({
@@ -84,6 +86,39 @@ try {
     await page.waitForTimeout(300);
   }
 
+  // SHELL COVERAGE (2026-11-24): the one measure that can see a hole in the
+  // colliders. Every clearance number below is measured against the body
+  // COLLIDERS, so a hole in the collider set is invisible to them — the sheet
+  // hangs "clear" of a shell that sits a hand-width inside the torso, and the
+  // mesh it cuts through is the one the player sees. That was the owner's
+  // report: the cloak still clips the torso and back. The fitter assigns skin to
+  // colliders by biped BONE NAME, so a rig with joints the vocabulary does not
+  // name loses that skin silently; `getWildkinClothCapeInfo().coverage` counts
+  // drawn skin standing more than 5 mm outside every collider, splits finger
+  // joints out (they own no collider by design), and names the worst joint.
+  // The hook lives in the gitignored studio file (GG-687), so a clone prints
+  // "NOT REPORTED" instead of going permanently red for a file history does not
+  // carry.
+  const coverage = await page.evaluate(
+    () => window.__engine6Studio?.getWildkinClothCapeInfo?.()?.coverage ?? null,
+  );
+  const shellHoles = coverage ? coverage.uncovered - coverage.digits : Infinity;
+  const coverageOk = !coverage || shellHoles <= coverageMax;
+  if (!coverageOk) failed = true;
+  const holes = coverage
+    ? Object.entries(coverage.byJoint)
+        .filter(([joint]) => !/^finger\d-\d\.[LR]$/.test(joint))
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 6)
+        .map(([joint, n]) => `${joint} ${n}`)
+        .join(', ')
+    : '';
+  const coverageNote = coverage
+    ? `shell ${shellHoles}/${coverage.vertices} body verts stand >${(coverage.toleranceM * 1000).toFixed(0)} mm outside the ` +
+      `colliders (worst ${(coverage.worstShellM * 1000).toFixed(0)} mm at ${coverage.worstShellJoint}; ` +
+      `${coverage.digits} more are fingers, which own no collider by design` +
+      `${holes ? `; holes by joint: ${holes}` : ''})${coverageOk ? '' : ` — FAILS the ${coverageMax} band`}`
+    : 'shell coverage NOT REPORTED (the studio hook getWildkinClothCapeInfo is gitignored, GG-687)';
   const flat = rows.flat();
   const dist = (a, b) =>
     a && b ? Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) : 0;
@@ -109,6 +144,7 @@ try {
   const ok =
     registered &&
     flat.length === samples &&
+    coverageOk &&
     cleared.length === samples &&
     through === 0 &&
     clasps.length === 2 &&
@@ -124,6 +160,7 @@ try {
       `${label} (${flat[0]?.points ?? 0} points, ${clasps.length} clasps ` +
       `${(claspSpan * 100).toFixed(0)} cm apart), ` +
       `through skin ${through} (${(depth * 1000).toFixed(1)} mm), ` +
+      `${coverageNote}, ` +
       `pressed into margin ${pressed}, min clearance ${(minClear * 1000).toFixed(1)} mm, ` +
       `hem moved ${(moved * 100).toFixed(0)} cm, pin drift ${(pinDrift * 1000).toFixed(1)} mm ` +
       `(clasp travels ${(claspTravel * 100).toFixed(1)} cm)` +

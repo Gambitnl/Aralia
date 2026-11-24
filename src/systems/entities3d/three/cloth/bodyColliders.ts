@@ -44,6 +44,23 @@
  * (entity-forge fm-076), and a wide limb margin would close the gap between
  * the legs (fm-013).
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * SHARED UTILITY: Multiple systems rely on these exports.
+ *
+ * Last Sync: 24/11/2026, 08:53:40
+ * Dependents: systems/entities3d/character/wildkinCloth.ts, systems/entities3d/three/assembleEntity.ts, systems/entities3d/three/cloth/clothGarment.ts, systems/entities3d/three/cloth/clothSystem.ts, systems/entities3d/three/cloth/garmentPanels.ts
+ * Imports: 2 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import { Matrix4, Vector3, type Bone, type BufferGeometry } from 'three';
 import type { Frame } from '../../types';
 import { BIPED_BONE_PARENT, bipedSkullRadiusM, type BipedBoneName, type BipedRestPose } from '../skeletonBuilder';
@@ -197,6 +214,10 @@ function sectionNorm(d: Draft, l: ReturnType<typeof local>): number {
  * smooth loft on game surfaces), with skinIndex/skinWeight in the skeleton's
  * bone order. Throws if the rest pose lacks a piece this file expects — a
  * renamed emission id must fail loudly, never silently drop a collider.
+ *
+ * `cover` declares joints this skeleton has that the biped vocabulary does not
+ * name (see the ANONYMOUS JOINTS block below). Omitted, every joint already
+ * has a name and behaviour is unchanged.
  */
 export function bipedClothColliders(
   frame: Frame,
@@ -204,6 +225,7 @@ export function bipedClothColliders(
   boneIndex: ReadonlyMap<BipedBoneName, number>,
   skin: BufferGeometry,
   margins: ClothColliderMargins,
+  cover?: ReadonlyMap<number, BipedBoneName>,
 ): ClothCollider[] {
   const indexOf = (bone: BipedBoneName): number => {
     const i = boneIndex.get(bone);
@@ -297,6 +319,24 @@ export function bipedClothColliders(
     }
     byBone.set(i, [...near]);
   }
+  // ANONYMOUS JOINTS. A non-biped skeleton can carry joints the vocabulary has
+  // no name for: the Wildkin M5 rig has five spine joints where the biped has
+  // one chest and one pelvis. `byBone` is keyed by bone index, so every vertex
+  // dominated by one of those joints found no candidate and was DROPPED — the
+  // trunk sections never grew to the back they exist to collider for. Measured
+  // 2026-11-24 on the fitted M5 GLB: 5758 of 32071 drawn-skin vertices stood
+  // more than 5 mm outside every collider, worst 124 mm at spine03 (the nearest
+  // collider to mid-back was a thigh), and the cape hung through the torso.
+  // A caller that knows its rig declares each such joint's collider bone here;
+  // the joint then takes exactly the candidate set its named stand-in has, so
+  // the neighbour rule and the fit are unchanged.
+  if (cover) {
+    for (const [jointIndex, biped] of cover) {
+      const cands = byBone.get(indexOf(biped));
+      if (cands) byBone.set(jointIndex, cands);
+    }
+  }
+
   // The neck is two links from the clavicles in the tree, but it touches the
   // shoulder-top flesh, so the clavicles may hand vertices to it.
   for (const name of ['clavicleL', 'clavicleR'] as const) {

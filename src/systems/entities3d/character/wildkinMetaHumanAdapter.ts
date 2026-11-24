@@ -90,6 +90,7 @@ import {
   buildWildkinCape,
   canonicalM5Name,
   wildkinBoneResolver,
+  type WildkinColliderCoverage,
 } from './wildkinCloth';
 
 // ============================================================================
@@ -260,6 +261,10 @@ export interface WildkinClothCapeInfo {
   /** Set when the first build failed; the toggle stays off rather than
    * taking the studio down with it. */
   error: string | null;
+  /** How much of the drawn skin the colliders miss. The cape is measured
+   * against these colliders, so this is the only number that can see a HOLE in
+   * the shell (the 2026-11-24 torso/back clipping). */
+  coverage: WildkinColliderCoverage | null;
 }
 
 export function isWildkinCharacterHandle(
@@ -1192,6 +1197,8 @@ export async function assembleWildkinMetaHumanCharacter(
   let clothCapePanel: ClothPanel | null = null;
   let clothCapeError: string | null = null;
   let clothCapeBuilds = 0;
+  /** How much of the drawn skin the last build's colliders miss. */
+  let clothCapeCoverage: WildkinColliderCoverage | null = null;
   /** Worn-piece signature the current colliders were fitted to. */
   let clothCapeWorn = '';
   const claspProps: THREE.Mesh[] = [];
@@ -1212,6 +1219,7 @@ export async function assembleWildkinMetaHumanCharacter(
     }
     clothCapeGarment = null;
     clothCapePanel = null;
+    clothCapeCoverage = null;
     clothCapeWorn = '';
     for (const prop of claspProps) {
       prop.parent?.remove(prop);
@@ -1295,6 +1303,7 @@ export async function assembleWildkinMetaHumanCharacter(
 
       clothCapePanel = built.panel;
       clothCapeGarment = garment;
+      clothCapeCoverage = built.coverage;
       clothCapeWorn = worn;
       clothCapeBuilds += 1;
       clothCapeError = null;
@@ -1366,6 +1375,7 @@ export async function assembleWildkinMetaHumanCharacter(
         worn: clothCapeWorn,
         builds: clothCapeBuilds,
         error: clothCapeError,
+        coverage: clothCapeCoverage,
       };
     },
 

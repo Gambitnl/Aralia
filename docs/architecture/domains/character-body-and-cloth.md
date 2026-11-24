@@ -56,9 +56,15 @@ GG-621 to GG-627 in `docs/projects/GLOBAL_GAPS.md`.
   (`chest`, `clavicleL/R`) land on M5 joints. Loaded bones keep mangled glTF names
   (`clavicleR`, `wristL`), so `wildkinBoneResolver` maps through the live bone list.
 - Two M5 facts the slice depends on: the bind pose faces +Z (toes forward of the feet), and
-  M5 numbers its spine upward in reverse (spine05 lowest at y 0.879, spine01 highest at
-  y 1.212). The chest segment therefore runs spine03 → neck01; an earlier spine02 →
-  spine04 cut pointed downwards and hung the cape from the waist.
+  M5 numbers its spine so the HIGHER number is the LOWER joint (spine05 y 0.869, spine04
+  0.952, spine03 1.018, spine02 1.075, spine01 1.202, measured 2026-11-24 from the fitted
+  male GLB's inverse bind matrices). `COVER_JOINTS` in `wildkinCloth.ts` is the
+  authoritative table, in body order with heights and body parts (hips/belt line, waist,
+  lower ribs, ribs, upper chest); the chest segment therefore runs spine03 → neck01, while
+  an earlier spine02 → spine04 cut pointed downwards and hung the cape from the waist.
+  `wildkinClothColliders` checks every row's bind height against the section that is
+  supposed to cover it and throws with the body part named, so a rig whose joints move
+  fails loudly instead of holing the shell silently.
 - Toggle: "Cloth Cape (GPU sim)" in the studio's Wildkin equipment section; `?cloth=1`
   deep-links it on. Its check is
   `node scripts/verification/wildkinClothClearance.mjs` (12 samples over a walk, fails on
@@ -101,6 +107,39 @@ GG-621 to GG-627 in `docs/projects/GLOBAL_GAPS.md`.
   the chest and belt. Only this clasped cut passes the flag: the sewn seam keeps the flat
   cut because a per-row cut pulled its outer edge into the swinging deltoid
   (`clothClearance.mjs` human/paladin, 2 points 11.4 mm through skin, 2026-11-22).
+- **THE COLLIDER SHELL COVERS THE WHOLE BODY, NOT JUST THE BONES IT KNOWS BY NAME**
+  (2026-11-24; the owner's report was "the cloak is still clipping through the model's
+  torso/back"). `bipedClothColliders` assigns skin to colliders by the vertex's dominant
+  BONE, through the biped name table — so on a rig with joints the vocabulary does not
+  name, that skin was handed to no collider and silently dropped from the fit. The cape's
+  own clearance check measures against those colliders, so it kept reporting "0 through
+  skin" while the sheet hung inside the mesh: measured on the fitted M5 GLB, 5758 of 32071
+  drawn vertices stood more than 5 mm outside every collider, worst 124 mm at `spine03`,
+  and the collider nearest mid-back was a THIGH. Fix: `bipedClothColliders(..., cover)`
+  takes a joint-index → biped-bone map, and `wildkinCloth.ts` declares M5's trunk and twist
+  joints on the section that spans them — `spine02`/`spine03` on `torso.chest`,
+  `spine04`/`spine05` on `torso.pelvis`, `upperarm02`/`lowerarm02`/`upperleg02`/
+  `lowerleg02` on their limb section, and `metacarpal1-5` on the palm. Same 5 s anchored
+  walk, still air: body vertices outside the shell **5758 → 0**, through-skin 0, pin drift
+  0.0 mm. Fingers stay out by design (they articulate, and every collider costs one test
+  per cloth point): 1936 vertices, worst 84 mm at `finger4-3.R` — measured and printed by
+  the check, not asserted.
+- The shell has its own measure: `wildkinColliderCoverage(body, wornPieces, colliders)` in
+  `wildkinCloth.ts` (returned by `buildWildkinCape`, exposed as
+  `getClothCapeInfo().coverage`, read by the studio hook `getWildkinClothCapeInfo()`).
+  It counts drawn skin — body plus every worn piece, the same merged geometry the fit
+  used — farther than 5 mm outside every collider, splits finger joints out, and names the
+  worst joint and the collider nearest it. `wildkinClothClearance.mjs` asserts the
+  non-finger count (`--coverage-max`, default 0) and fails the run on any hole, because a
+  cape cannot be proved clear of a body it is not collided against.
+- The fuller shell moved the cape's right edge into the wedge between the new hand and
+  forearm sections: with 8 contact passes per substep 1 point sat 3.8 mm through
+  `armR.fore` (10 points pressed into the margin), the same numbers in two separate
+  processes. 9 passes clear it in both (0 through skin, min clearance -0.2 mm at the same
+  wedge) and keep the procedural forge capes green (`clothClearance.mjs --runs 2`: all four
+  races 0 through skin, repeated pages identical), so 9 is the lowest count that keeps both
+  rendered checks green. The count lives in `CONTACT_ITERATIONS` (`clothSystem.ts`), which
+  lands with the body-contact pass it counts.
 - Open defect (GG-684): in the walk cycle the hem is carried by the striding legs — y 0.26 →
   0.60 and z −0.38 → −0.71 in one cycle, which reads as a whip behind the figure rather than
   a cape trailing. The legs are necessary AND sufficient: remove them and the sheet hangs still

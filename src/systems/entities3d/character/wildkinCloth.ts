@@ -66,12 +66,74 @@ import {
   CLOTH_COLLIDER_STRIDE,
   bipedClothColliders,
   colliderClearance,
+  colliderClearanceOf,
   defaultClothMargins,
   packRestColliders,
   type ClothCollider,
 } from '../three/cloth/bodyColliders';
 import { capePanel, type ClothPanel } from '../three/cloth/garmentPanels';
 import type { BipedBoneName, BipedRestPose, RestBall, RestSegment } from '../three/skeletonBuilder';
+
+/** One joint the biped vocabulary does not name, stated in BODY terms. `m5` is
+ * the rig's own name, `biped` the Engine #6 bone whose collider section must
+ * cover its skin, and `part` what a reader can see on the figure — `spine04`
+ * says nothing, "waist" says everything. */
+interface CoverJoint {
+  readonly m5: string;
+  readonly biped: BipedBoneName;
+  readonly part: string;
+}
+
+/**
+ * M5'S SPINE, READ OFF THE FIGURE (measured 2026-11-24 from the fitted male
+ * GLB's inverse bind matrices: bind height y, in meters).
+ *
+ * M5 numbers the spine so that the HIGHER number is the LOWER joint, which is
+ * the reverse of how the names read. In body order, feet to head:
+ *
+ *   y 0.862  root       hips                       torso.pelvis starts here
+ *   y 0.869  spine05    hips / belt line           torso.pelvis
+ *   y 0.952  spine04    waist                      torso.pelvis ends here
+ *   y 1.018  spine03    lower ribs                 torso.chest starts here
+ *   y 1.075  spine02    ribs                       torso.chest
+ *   y 1.202  spine01    upper chest, under collar  torso.chest (M5_BONE's `chest`)
+ *   y 1.399  neck01     neck base                  the neck section starts here
+ *
+ * The shared fitter's rule is that a section covers the skin its own segment
+ * spans, so a joint belongs on the section whose height holds it — that is the
+ * table above, and `wildkinClothColliders` checks every row against the loaded
+ * rig before using it.
+ */
+const COVER_JOINTS: readonly CoverJoint[] = [
+  { m5: 'spine05', biped: 'pelvis', part: 'hips / belt line' },
+  { m5: 'spine04', biped: 'pelvis', part: 'waist' },
+  { m5: 'spine03', biped: 'chest', part: 'lower ribs' },
+  { m5: 'spine02', biped: 'chest', part: 'ribs' },
+  // TWIST JOINTS. M5 puts a second joint inside a limb link (`upperleg02`
+  // between upperleg01 and lowerleg01) and skins the drawn skin over it. The
+  // biped has one bone per link, so that skin was dropped the same way the
+  // spine's was; after the trunk was covered these were the deepest NON-finger
+  // holes left (2026-11-24: 69+60 vertices, 52 mm at upperleg02.R). A limb
+  // section turns with its whole link, so the twist joint hands its skin to the
+  // section it turns with.
+  { m5: 'upperarm02.L', biped: 'upperArmL', part: 'upper-arm twist' },
+  { m5: 'upperarm02.R', biped: 'upperArmR', part: 'upper-arm twist' },
+  { m5: 'lowerarm02.L', biped: 'foreArmL', part: 'forearm twist' },
+  { m5: 'lowerarm02.R', biped: 'foreArmR', part: 'forearm twist' },
+  { m5: 'upperleg02.L', biped: 'thighL', part: 'thigh twist' },
+  { m5: 'upperleg02.R', biped: 'thighR', part: 'thigh twist' },
+  { m5: 'lowerleg02.L', biped: 'shinL', part: 'shin twist' },
+  { m5: 'lowerleg02.R', biped: 'shinR', part: 'shin twist' },
+  // THE HAND BEHIND THE FINGERS. The palm section already spans wrist → first
+  // finger (see the rest pose above), so the metacarpal skin is inside the part
+  // of the body that section stands for — it was only missing from the FIT, and
+  // stood up to 40 mm outside the palm shell. Fingers stay out on purpose (they
+  // articulate, and cloth never tests them: `bodyColliders` header).
+  ...[1, 2, 3, 4, 5].flatMap((n): CoverJoint[] => [
+    { m5: `metacarpal${n}.L`, biped: 'handL', part: 'back of the hand' },
+    { m5: `metacarpal${n}.R`, biped: 'handR', part: 'back of the hand' },
+  ]),
+];
 
 /**
  * The M5 joint that stands in for each Engine #6 flesh bone. Only the bones a
@@ -101,8 +163,10 @@ const M5_BONE: Partial<Record<BipedBoneName, string>> = {
   root: 'root',
   pelvis: 'root',
   // M5 numbers its spine the other way round from MakeHuman's usual order:
-  // measured in the GLB, spine05 sits lowest (y 0.879) and spine01 highest
-  // (y 1.212). `chest` is therefore the TOP spine joint, not spine02.
+  // measured in the GLB, spine05 sits lowest (y 0.869) and spine01 highest
+  // (y 1.202). `chest` is therefore the TOP spine joint, not spine02; the rest
+  // of the trunk is declared in COVER_JOINTS above, with heights and the body
+  // part each joint is.
   chest: 'spine01',
   neck: 'neck01',
   head: 'head',
@@ -185,6 +249,9 @@ interface M5Index {
   indexOf(m5Name: string): number;
   /** Bind-space position of a joint, from its inverse bind matrix. */
   bindPos(m5Name: string): Vector3;
+  /** The joint's index, or null when this skeleton has no such joint (used by
+   * optional coverage names, which must not throw on a rig variant). */
+  maybeIndex(m5Name: string): number | null;
 }
 
 function m5Index(body: SkinnedMesh): M5Index {
@@ -210,6 +277,9 @@ function m5Index(body: SkinnedMesh): M5Index {
       const i = this.indexOf(m5Name);
       inverse.copy(body.skeleton.boneInverses[i]).invert();
       return new Vector3().setFromMatrixPosition(inverse);
+    },
+    maybeIndex(m5Name: string): number | null {
+      return byName.get(m5Name) ?? byName.get(canonicalM5Name(m5Name)) ?? null;
     },
   };
 }
@@ -391,9 +461,41 @@ export function wildkinClothColliders(
     stanceWidthFt: Math.max(0.05, Math.abs(idx.bindPos('foot.L').x) * 2) / 0.3048,
   };
 
+  // JOINTS WITH NO BIPED NAME, in body terms. The shared fitter keys skin to
+  // bones by NAME, so a joint the biped vocabulary does not have handed its
+  // skin to no collider at all: measured 2026-11-24, 124 mm of back stood
+  // outside the shell and the cape hung through it. Each such joint is now
+  // declared on the section whose height span owns it, and the declaration is
+  // CHECKED against the loaded rig (below), so a numbering change fails loudly
+  // with a body part in the message instead of quietly holing the shell.
+  const clothCover = new Map<number, BipedBoneName>();
+  for (const { m5, biped, part } of COVER_JOINTS) {
+    const i = idx.maybeIndex(m5);
+    // a rig without that joint simply has no skin on it
+    if (i === null) continue;
+    const seg = restPose.segments.find((s) => s.bone === biped);
+    if (!seg) {
+      throw new Error(`wildkinCloth: no rest segment on the "${biped}" bone for M5's ${m5} (${part})`);
+    }
+    // the section's own height span, plus one end-cap: a joint AT an end (the
+    // waist is torso.pelvis's B end and torso.chest's A end) is inside it
+    const pad = 0.03 * heightM;
+    const lo = Math.min(seg.a[1], seg.b[1]) - pad;
+    const hi = Math.max(seg.a[1], seg.b[1]) + pad;
+    const y = idx.bindPos(m5).y;
+    if (y < lo || y > hi) {
+      throw new Error(
+        `wildkinCloth: M5's ${m5} (${part}) sits at y ${y.toFixed(3)} m, outside the "${biped}" section ` +
+          `(y ${lo.toFixed(3)}-${hi.toFixed(3)}) that is supposed to cover it — the rig's joints moved, ` +
+          'so the cover map is wrong',
+      );
+    }
+    clothCover.set(i, biped);
+  }
+
   const skin = mergedWornSkin(body, wornPieces);
   try {
-    return bipedClothColliders(frame, restPose, boneIndex, skin, defaultClothMargins(heightM));
+    return bipedClothColliders(frame, restPose, boneIndex, skin, defaultClothMargins(heightM), clothCover);
   } finally {
     // the merged geometry is fitted once and thrown away; the source
     // geometries stay owned by the GLB
@@ -401,9 +503,124 @@ export function wildkinClothColliders(
   }
 }
 
+/**
+ * The SHELL's own measure: how much of the drawn skin (body plus every worn
+ * piece) stands outside every collider.
+ *
+ * WHY THIS EXISTS (2026-11-24). The cape is checked against the colliders
+ * (`ClothGarment.measureClearance`), so a hole in the collider set is invisible
+ * to that check — the sheet hangs "clear" of a shell that is a hand-width
+ * inside the torso, and the mesh it cuts through is the one the player sees.
+ * The owner's report was exactly that: the cloak still clips the torso/back.
+ * This counts vertices farther than `toleranceM` outside their nearest collider
+ * AND names the joint that dominates them, so a hole is a number and a joint
+ * rather than a look.
+ *
+ * The fit in `bipedClothColliders` only grows a section to the skin whose
+ * dominant BONE has a collider (or a neighbour of one). A skeleton with joints
+ * the biped vocabulary does not name — M5 has five spine joints for the biped's
+ * one chest and one pelvis — hands that skin to nobody, and every mid-torso
+ * section keeps its small seed. Measure with this after any change to the
+ * collider fit or to the joint map.
+ */
+export interface WildkinColliderCoverage {
+  /** Vertices in the merged body + worn skin. */
+  vertices: number;
+  /** Distance a vertex may stand outside its nearest collider before it counts
+   * as a hole, meters. */
+  toleranceM: number;
+  /** Vertices farther out than `toleranceM`. */
+  uncovered: number;
+  /** Of those, vertices dominated by a FINGER joint. Digits own no collider by
+   * design (`bodyColliders` header: small, and every collider costs a test per
+   * cloth point), so they are the one known hole in the shell — counted apart
+   * so the assertion below can be exact about everything else. */
+  digits: number;
+  /** Deepest gap anywhere, meters, and the joint that holds it. */
+  worstM: number;
+  /** The bind-space joint that dominates the deepest gap, and the collider
+   * nearest it (null when nothing is uncovered). */
+  worstJoint: string | null;
+  worstPiece: string | null;
+  /** The same two, ignoring finger joints: the body the shell must cover. */
+  worstShellM: number;
+  worstShellJoint: string | null;
+  /** Uncovered vertices per dominant joint (canonical M5 name). */
+  byJoint: Record<string, number>;
+}
+
+/** Finger joints, which own no collider on purpose (see `digits` above). */
+const FINGER_JOINT = /^finger\d-\d\.[LR]$/;
+
+export function wildkinColliderCoverage(
+  body: SkinnedMesh,
+  wornPieces: readonly SkinnedMesh[],
+  colliders: readonly ClothCollider[],
+  toleranceM = 0.005,
+): WildkinColliderCoverage {
+  const out: WildkinColliderCoverage = {
+    vertices: 0,
+    toleranceM,
+    uncovered: 0,
+    digits: 0,
+    worstM: 0,
+    worstJoint: null,
+    worstPiece: null,
+    worstShellM: 0,
+    worstShellJoint: null,
+    byJoint: {},
+  };
+  const skin = mergedWornSkin(body, wornPieces);
+  try {
+    const pos = skin.getAttribute('position');
+    const si = skin.getAttribute('skinIndex');
+    const sw = skin.getAttribute('skinWeight');
+    if (!pos || !si || !sw) return out;
+    const caps = new Float32Array(colliders.length * CLOTH_COLLIDER_STRIDE);
+    packRestColliders(colliders, caps);
+    const bones = body.skeleton.bones;
+    out.vertices = pos.count;
+    for (let v = 0; v < pos.count; v++) {
+      let bestK = 0;
+      for (let k = 1; k < 4; k++) if (sw.getComponent(v, k) > sw.getComponent(v, bestK)) bestK = k;
+      let d = Infinity;
+      let piece = '';
+      for (let i = 0; i < colliders.length; i++) {
+        const di = colliderClearanceOf(caps, i, pos.getX(v), pos.getY(v), pos.getZ(v));
+        if (di < d) {
+          d = di;
+          piece = colliders[i].id;
+        }
+      }
+      if (d <= toleranceM) continue;
+      const bone = bones[si.getComponent(v, bestK)];
+      const joint = bone ? canonicalM5Name(bone.name) : '?';
+      out.uncovered += 1;
+      out.byJoint[joint] = (out.byJoint[joint] ?? 0) + 1;
+      if (d > out.worstM) {
+        out.worstM = d;
+        out.worstJoint = joint;
+        out.worstPiece = piece;
+      }
+      if (FINGER_JOINT.test(joint)) {
+        out.digits += 1;
+      } else if (d > out.worstShellM) {
+        out.worstShellM = d;
+        out.worstShellJoint = joint;
+      }
+    }
+  } finally {
+    if (skin !== body.geometry) skin.dispose();
+  }
+  return out;
+}
+
 export interface WildkinCape {
   colliders: ClothCollider[];
   panel: ClothPanel;
+  /** How much of the drawn skin the colliders do not reach (see
+   * `wildkinColliderCoverage`). */
+  coverage: WildkinColliderCoverage;
   /** Rest-space points of the two clasps (the panel's two pins, in pin
    * order), so the props can be drawn exactly where the cloth is held. */
   clasps: { index: number; rest: [number, number, number] }[];
@@ -429,6 +646,9 @@ export function buildWildkinCape(
   wornPieces: readonly SkinnedMesh[] = [],
 ): WildkinCape {
   const colliders = wildkinClothColliders(body, heightM, wornPieces);
+  // Measured once per build on the same worn skin the fit used: a hole here is
+  // a hole the cape's own clearance check cannot see (see the type above).
+  const coverage = wildkinColliderCoverage(body, wornPieces, colliders);
   const panel = capePanel(colliders, heightM, {
     length: 'calf',
     neckline: WILDKIN_CAPE_NECKLINE,
@@ -470,5 +690,5 @@ export function buildWildkinCape(
       number,
     ],
   }));
-  return { colliders, panel, clasps };
+  return { colliders, panel, coverage, clasps };
 }
