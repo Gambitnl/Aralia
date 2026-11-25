@@ -9,6 +9,12 @@ assumption pressure, missing workflow guidance, or repeatable process friction
 that could affect future iteration agents across more than one project.
 
 Project-specific blockers still belong in the owning project's `GAPS.md`.
+
+Retired routing project (2026-11-25, GG-692): `code-modularization-audit` is
+not a live project surface. Mentions of it below are historical testimony; the
+split rules it held now live in
+[`docs/guides/MODULARIZATION_WORKFLOW.md`](../../guides/MODULARIZATION_WORKFLOW.md).
+Do not route to it or treat it as an existing project.
 Cross-project product or codebase gaps still belong in
 `docs/projects/GLOBAL_GAPS.md`.
 

@@ -734,11 +734,11 @@
           }
         },
         {
-          "title": "G5 VFXSystem.tsx (~1083 lines) split needs a renderer-boundary proof first: buildTileVisibilityOverlays export and spell-zone parity are the test anchors (routed from code-modularization-audit CMA-G5)",
+          "title": "G5 VFXSystem.tsx (~1083 lines) split needs a renderer-boundary proof first: buildTileVisibilityOverlays export and spell-zone parity are the test anchors (routed from the retired code-modularization-audit topic; procedure: docs/guides/MODULARIZATION_WORKFLOW.md)",
           "status": "active"
         },
         {
-          "title": "CMA-G15 CharacterActor.tsx / TerrainMesh.tsx splits need actor/terrain render-parity proof before any code moves",
+          "title": "CharacterActor.tsx / TerrainMesh.tsx splits need actor/terrain render-parity proof before any code moves (procedure: docs/guides/MODULARIZATION_WORKFLOW.md)",
           "status": "active"
         },
         {
@@ -818,7 +818,7 @@
           "status": "active"
         }
       ],
-      "status_note": "Absorbed docs/projects/combat 2026-07-16 (engine ownership map + durable rules decisions D-01..D-10 in docs/superpowers/specs/2026-07-14-absorbed-combat.md); G33 defeat->GAME_OVER already recorded done under whole-game-systems-audit W01; CMA-G18 moved to combat-action-execution-hooks (WF-G198); fight-in-place reaction features remain specced/parked",
+      "status_note": "Absorbed docs/projects/combat 2026-07-16 (engine ownership map + durable rules decisions D-01..D-10 in docs/superpowers/specs/2026-07-14-absorbed-combat.md); G33 defeat->GAME_OVER already recorded done under whole-game-systems-audit W01; the action-executor split route moved to combat-action-execution-hooks (WF-G198); fight-in-place reaction features remain specced/parked",
       "updated": "2026-10-22",
       "tier": "strategic",
       "verified": "2026-10-22"
@@ -834,12 +834,12 @@
       "deps": [],
       "features": [
         {
-          "title": "CMA-G18 Accept/defer the useActionExecutor / CombatView / EncounterModal / types-combat split route under the D6 ownership model",
+          "title": "Accept/defer the useActionExecutor / CombatView / EncounterModal / types-combat split route under the D6 ownership model (procedure: docs/guides/MODULARIZATION_WORKFLOW.md)",
           "status": "active",
           "link": "docs/superpowers/specs/2026-07-14-absorbed-combat.md"
         },
         {
-          "title": "CMA-G18: useActionExecutor/CombatView/EncounterModal split (decision: awaiting CMA route acceptance)",
+          "title": "useActionExecutor/CombatView/EncounterModal split (decision: awaiting route acceptance; procedure: docs/guides/MODULARIZATION_WORKFLOW.md)",
           "status": "active"
         },
         {
@@ -3938,12 +3938,12 @@
           "link": "docs/superpowers/specs/2026-07-14-absorbed-glossary-ui.md"
         },
         {
-          "title": "G4 spellGateBucketDetails.ts owner-routed split plan (CMA-G2)",
+          "title": "G4 spellGateBucketDetails.ts owner-routed split plan (procedure: docs/guides/MODULARIZATION_WORKFLOW.md)",
           "status": "active",
           "link": "docs/superpowers/specs/2026-07-14-absorbed-glossary-ui.md"
         },
         {
-          "title": "G5 glossary rendering/registry large-file split proof boundaries (CMA-G11)",
+          "title": "G5 glossary rendering/registry large-file split proof boundaries (procedure: docs/guides/MODULARIZATION_WORKFLOW.md)",
           "status": "active",
           "link": "docs/superpowers/specs/2026-07-14-absorbed-glossary-ui.md"
         },
@@ -5890,8 +5890,11 @@
       "id": "code-modularization-audit",
       "title": "Code Modularization Audit",
       "campaign": "agents",
-      "status": "done",
-      "updated": "2026-07-15",
+      "status": "superseded",
+      "killed": "The project surface was retired; its split rules now live in docs/guides/MODULARIZATION_WORKFLOW.md (GG-692).",
+      "status_note": "2026-11-25 (GG-692): marked superseded after docs/projects/code-modularization-audit/ was found absent. Read docs/guides/MODULARIZATION_WORKFLOW.md for the current split procedure.",
+      "updated": "2026-11-25",
+      "link": "docs/guides/MODULARIZATION_WORKFLOW.md",
       "deps": [],
       "features": [
         {
@@ -5996,13 +5999,13 @@
       "campaign": "ui",
       "status": "active",
       "tier": "component",
-      "status_note": "companion-chat lane built; remaining work is banter exclusivity policy owned by CMA-G12",
+      "status_note": "companion-chat lane built; remaining work is banter exclusivity policy owned by CP-004",
       "updated": "2026-09-09",
       "link": "docs/superpowers/specs/2026-07-14-absorbed-conversation-panel.md",
       "deps": [],
       "features": [
         {
-          "title": "CP-004 Companion banter and companion chat can overlap; exclusivity policy owned by CMA-G12",
+          "title": "CP-004 Companion banter and companion chat can overlap; exclusivity policy owned here (procedure: docs/guides/MODULARIZATION_WORKFLOW.md)",
           "status": "active"
         },
         {
@@ -6504,7 +6507,7 @@
           "link": "docs/superpowers/specs/2026-07-14-absorbed-dialogue.md"
         },
         {
-          "title": "DIAL-006 companion banter ownership boundary before extraction (CMA-G12)",
+          "title": "DIAL-006 companion banter ownership boundary before extraction (procedure: docs/guides/MODULARIZATION_WORKFLOW.md)",
           "status": "active",
           "link": "docs/superpowers/specs/2026-07-14-absorbed-dialogue.md"
         },

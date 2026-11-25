@@ -148,10 +148,11 @@ Every iteration must perform a bounded gap sweep. Check:
 7. `docs/projects/GLOBAL_GAPS.md`
 8. `docs/agent-workflows/living-project-task-protocol/WORKFLOW_GAPS.md` for
    process-level ambiguity that affects the iteration workflow itself
-9. inbound routed gaps from known routing projects, including
-   `code-modularization-audit`, architecture sweep docs, global gaps, roadmap
-   reviews, or any tracker/gap file that names this project as the destination
-   owner
+9. inbound routed gaps from known routing projects, including architecture
+   sweep docs, global gaps, roadmap reviews, or any tracker/gap file that names
+   this project as the destination owner. The `code-modularization-audit`
+   project is retired (GG-692); its split rules now live in
+   `docs/guides/MODULARIZATION_WORKFLOW.md`
 10. expansion opportunities observed while executing the task, including
    missing capabilities, reusable systems, automation opportunities, adjacent
    owner tasks, and scope boundaries worth preserving
