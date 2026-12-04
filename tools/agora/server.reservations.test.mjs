@@ -216,8 +216,13 @@ test('WF-G297: HTTP queue notices and holder response fields preserve FIFO and p
     body: { paths: [file], reason: 'HTTP first repair' } });
   assert.equal(queued.status, 201, queued.raw);
   assert.equal(queued.json.notifications, true);
+  // The same file under an absolute spelling must reuse the reservation. Derive
+  // that spelling from this checkout: the old literal F:/Repos/Aralia prefix only
+  // matched the operator's Windows tree, so CI read it as a different path and
+  // `reused` came back false (GG-664).
+  const absolute = path.resolve(file).replace(/\\/g, '/');
   const repeat = await request('POST', '/reservations', { token: first.token,
-    body: { paths: ['F:/Repos/Aralia/' + file], reason: 'duplicate retry' } });
+    body: { paths: [absolute], reason: 'duplicate retry' } });
   assert.equal(repeat.json.reused, true);
   assert.equal(repeat.json.reservation.id, queued.json.reservation.id);
   await request('POST', '/reservations', { token: second.token, body: { paths: [file], reason: 'HTTP second repair' } });
