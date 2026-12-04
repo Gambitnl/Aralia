@@ -29,6 +29,11 @@ let tmpDir;
 // A controllable clock: the daemon's whole liveness model is time-based, so a
 // test that waits on wall-clock time would be both slow and flaky.
 let clock = Date.UTC(2026, 8, 9, 8, 0, 0);
+// The daemon's workspace root is deliberately a sibling-looking absolute path so
+// cross-repo tokens can be exercised (WF-G119). Absolute spellings in these tests
+// are derived from THIS constant, never from process.cwd(), so the normalization
+// under test behaves the same on Windows and Linux (GG-664).
+const WORKSPACE_ROOT = 'F:/Repos/Aralia';
 
 before(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-reservations-test-'));
@@ -39,7 +44,7 @@ before(async () => {
       now: () => clock,
       seatRosterPath: null,
       // Sibling checkouts a lock here may legitimately name (WF-G119).
-      workspaceRoot: 'F:/Repos/Aralia',
+      workspaceRoot: WORKSPACE_ROOT,
     }),
   });
   await new Promise((resolve) => app.listen(0, resolve));
@@ -217,10 +222,10 @@ test('WF-G297: HTTP queue notices and holder response fields preserve FIFO and p
   assert.equal(queued.status, 201, queued.raw);
   assert.equal(queued.json.notifications, true);
   // The same file under an absolute spelling must reuse the reservation. Derive
-  // that spelling from this checkout: the old literal F:/Repos/Aralia prefix only
-  // matched the operator's Windows tree, so CI read it as a different path and
-  // `reused` came back false (GG-664).
-  const absolute = path.resolve(file).replace(/\\/g, '/');
+  // that spelling from the daemon's own workspace root: a literal F:/Repos/Aralia
+  // prefix, and equally this process's cwd, only matched the operator's Windows
+  // tree, so CI read it as a different path and `reused` came back false (GG-664).
+  const absolute = path.resolve(WORKSPACE_ROOT, file).replace(/\\/g, '/');
   const repeat = await request('POST', '/reservations', { token: first.token,
     body: { paths: [absolute], reason: 'duplicate retry' } });
   assert.equal(repeat.json.reused, true);
