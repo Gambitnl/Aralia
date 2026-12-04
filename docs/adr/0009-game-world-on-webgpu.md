@@ -1,5 +1,12 @@
 # 9. The game's 3D world moves to WebGPU, so the live river's water can run in it
 
+
+## Amendment: new water by default, current water retained as fallback
+
+Date: 2026-11-06. The user explicitly requested: make the new water the default and this water the fallback. This supersedes the earlier staged-opt-in and no-fallback direction for current deployment. Normal gameplay should select the new WebGPU/world-river path, retaining the existing WebGL water/renderer for unavailable or failed startup. Explicit comparison switches remain. This authorizes renderer/water selection, not regenerated saved towns, relocated accepted feet, weakened resource admission or claims of complete water realism/performance.
+
+The startup implementation preflights and reuses one admitted GPU device before dependent materials select a backend. API/adapter absence, device rejection and bounded startup timeout select the previous world; late devices are disposed. Native first adoption at the normal no-flag URL shows WebGPU and a ready world river. Full fallback rendering, later canvas/device-loss recovery, broad parity and exact saved-state qualification retain their own evidence gates.
+
 Date: 2026-10-26
 
 ## Status

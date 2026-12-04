@@ -75,6 +75,28 @@ frame.addEventListener('load', () => {
   if (focus && /^[a-zA-Z][\w:-]{0,100}$/.test(focus)) frame.contentDocument?.getElementById(focus)?.scrollIntoView({ block: 'start' });
 });
 const isProjectView = () => ['project-progress', 'gameplay-flow'].includes(new URL(location.href).searchParams.get('view'));
+
+// Keep canonical records readable in the current pane. A raw Markdown navigation
+// can become a download; reuse Planmap's existing reader and its document bridge.
+// Modified clicks retain their normal destination, and snapshot/status data stays
+// entirely in its existing owners.
+function openRecord(event, anchor, relativeTo) {
+  if (!anchor || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey
+      || typeof window.__openPlanmapDoc !== 'function') return;
+  const destination = new URL(anchor.getAttribute('href'), relativeTo);
+  if (destination.origin !== location.origin || !destination.pathname.startsWith(`${base}/`)) return;
+  const path = destination.pathname.slice(base.length + 1);
+  if (!/^(docs|tools|public\/agent-docs)\/.+\.md$/i.test(path)) return;
+  event.preventDefault();
+  hide();
+  window.__openPlanmapDoc(path);
+}
+panel.addEventListener('click', event => openRecord(event, event.target.closest('a[data-project-record]'), location.href));
+frame.addEventListener('load', () => {
+  // The generated snapshot is same-origin backing cache. Its ordinary links use
+  // the same reader as the header; external links and page anchors remain links.
+  frame.contentDocument?.addEventListener('click', event => openRecord(event, event.target.closest('a[href]'), frame.src));
+});
 window.addEventListener('popstate', () => {
   if (isProjectView()) show();
   else hide();

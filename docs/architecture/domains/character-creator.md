@@ -1,6 +1,6 @@
 # Character Creator
 
-Verified: 2026-10-25 - subclass timing by rules edition (code, tests, and the live 2014 druid step). 2026-09-06 - creator entry points and the isolated Character Atelier preview; historical test claims below were not rerun.
+Verified: 2026-11-05 - the Appearance step (race appearance customizer) against the code, 19 creator and state tests, and a rendered check in Design Preview. 2026-10-25 - subclass timing by rules edition (code, tests, and the live 2014 druid step). 2026-09-06 - creator entry points and the isolated Character Atelier preview; historical test claims below were not rerun.
 
 ## Purpose
 
@@ -97,6 +97,30 @@ Verified tests in this pass:
 - src/components/CharacterCreator/Class/__tests__/FeatureSelectionCheckboxes.test.tsx
 
 The older claims about src/utils/character/__tests__/characterUtils.test.ts, characterValidation.test.ts, and statUtils.test.ts were not accurate in the current repo.
+
+## Appearance Step (Race Appearance Customizer)
+
+Built 2026-11-05. The Appearance step (CreationStep.Visuals, VisualsSelection.tsx) shapes the same 3D body the game renders. The player picks skin, eye and hair colors, a hair build, a beard, horns, height and build. A live turntable shows the body (AppearancePreview3D.tsx, loaded with React.lazy so the creator bundle stays free of three.js).
+
+What the step offers comes from the race, not from the component:
+
+- appearanceOptionsForRace(raceId) in src/systems/entities3d/appearance.ts reads the species profile.
+- Skin, eye and hair swatches are the species tone lists. A species without hairTones offers no hair color, hair build or beard.
+- Height and build are 0..1 positions inside the species band, so a saved look stays valid on any race.
+- The horn row shows only for a species with a horn feature (tiefling, feyfolk, minotaur).
+- Every race id in ALL_RACES_DATA resolves (src/systems/entities3d/__tests__/appearance.test.ts).
+
+State and flow:
+
+- CharacterCreationState.appearance (EntityAppearance) with the SET_APPEARANCE action; reset with the other choices on a race change.
+- On the first visit for a race the step fills every offered field from the seeded species pick, so the preview and the in-game body agree.
+- characterAssembly copies a non-empty look to PlayerCharacter.appearance; recipeFromCharacter carries it into every 3D body.
+- randomizeCreation rolls a full look inside the race options.
+- The preview body is bare before the class step (no kit to wear); the class kit dresses it on a later visit.
+
+The sprite-era preview (race sprite PNGs, hair and outfit cyclers) is gone from this screen. CharacterAssetService and RaceSpriteConfig stay in the repo (GG-673). The gender toggle stays; the sprite skin index follows the chosen skin color.
+
+Open: GG-674 (age band not mapped to the body), GG-675 (hair under head gear), GG-676 (NPCs stay bald).
 
 ## Open Follow-Through Questions
 

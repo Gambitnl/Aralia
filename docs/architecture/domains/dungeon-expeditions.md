@@ -1,6 +1,122 @@
 # Dungeon expeditions
 
-Verified: 2026-11-04
+Verified: 2026-11-09
+
+## Historical source gate: native continuation blocked
+
+The same 179-mark source mismatch has persisted across the remembered-floor
+guard, immutable-source integration and bounded historical-audit goal turns.
+Fresh in-app readback again finds all five raw saves byte-exact, no retained
+dungeon source, Main Menu, empty party and no canvas. All 51 selected game-source
+files still match the checked cut. There is no newly qualified source or changed
+campaign state that authorizes resuming Sana. Repeating these checks does not
+advance the expedition.
+
+Native continuation now needs a qualified original source witness or the user's
+pending choice to also play a separate ordinary journey while preserving Sana.
+No such journey has been started. A new journey would qualify its own legitimately
+played story and would not recover Sana's source or erase her unresolved history.
+The complete expedition acceptance criteria remain unchanged and unfulfilled.
+No replacement layout, discovery pruning, reward, victory or retreat is inferred.
+
+
+## Bounded historical source audit and in-app record reading
+
+A new isolated browser probe tests an actual full-seed generation primer:
+generate the world's authored Temple of the Morning first, then the legacy
+sewer. Compare that with generating the sewer first in a separate module
+instance. Both yield the same parameters, complete grid, spawns and history:
+26 rooms and the same 179 incompatible marks. This rules out that explicit
+authored-first sequence as Sana's recovery recipe. It does not prove all cache
+orders safe or historical provenance. No source is admitted and no game loaded.
+The cache-order-proof.json receipt is in the same ignored audit directory.
+
+
+The next read-only recovery pass compares 19 generator files outside world
+integration and tests with the November 2 snapshot c04dc6572. All normalized
+bytes agree. The five current in-app saves and six retained archive saves have
+no immutable dungeon source. This rules out a post-snapshot edit in the checked
+generator files and finds no source receipt in those records; it does not prove
+that no other historical witness exists or recover pre-snapshot execution inputs.
+The renderer consumes a supplied plan rather than generating a historical view,
+and ordinary opened-door projection changes only doors. No candidate layout is
+admitted from these negative findings. All 1,686 marks stay intact.
+
+A separate navigation repair uses the existing Planmap document reader for
+ordinary canonical-record clicks in Project progress, including its embedded
+snapshot. Actual desktop in-app clicks open both the Tracker header link and,
+after expanding Canonical records and same central view, the dungeon evidence
+link. The owning document renders beside the roadmap in the same pane. Earlier
+embedded click attempts had missed that collapsed disclosure; raw Markdown
+navigation was also blocked by the in-app browser. No browser safeguard was
+changed. Reader ownership and limits live in
+[Project progress](project-progress.md).
+
+The wrapper passes syntax and diff checks and its served bytes match disk.
+This small navigation repair does not change game source or require another
+gameplay test run. A fresh read confirms all five saves remain byte-exact at
+Main Menu with empty party and no canvas. No new expedition movement, reward,
+encounter or outcome occurs. Historical source recovery and actual newly entered
+source-backed gameplay/save/full reload remain open. Ignored audit receipts and
+the desktop reader image are in .agent/scratch/dungeon-historical-source/.
+
+
+## Retained entered source and ordinary load admission
+
+The existing expedition record now has an optional immutable version-1 source.
+New ordinary entries capture the generator's complete three existing pages,
+including geometry, rooms, history, props, traps, doors, spawns and rewards.
+Unseen pages remain undiscovered. Four typed arrays have a JSON codec and readers
+receive detached runtime arrays. Full world seed, canonical site/path, version,
+shape and a stable checksum are checked before reading. Revisits, stairs,
+exploration resume, combat landing and object/reward resolution read that source.
+Progress, attrition and claimed rewards remain in their existing owners. A
+conflicting receipt refuses; it never regenerates a replacement or grants loot.
+See [ADR 0021](../../adr/0021-retain-entered-dungeon-source.md).
+
+Legacy records stay legacy. Load and revisit do not seal today's generator as
+historical fact. Ordinary load checks the complete remembered floor and accepted
+landing before adopting the loaded Chronicle or publishing game state. Invalid
+or unknown retained sources also refuse without editing the stored record.
+Retreated legacy sites are checked on their actual revisit; terminal Game Over
+records remain readable through the existing path.
+
+Eighty-five distinct affected cases across 16 suites pass. Twenty changed paths
+have zero scoped type errors or suppressed imported diagnostics. One parent
+advisory-header wave updates the 13 production paths. The inherited journey and
+combat SaveGame failures were missing Web Locks in test fixtures: reusing the
+existing browser-lock fixture fixes them without weakening production saves.
+The journey fixture's emitted combat completion is supporting integration proof,
+not a legitimately played victory.
+
+An isolated real-entry world-42 source transports unchanged from Node to the
+in-app browser: all three whole plans and its signature agree, runtime arrays
+are restored, tampering refuses, and no discovery or reward is granted. Its
+666,699-byte receipt is one measured fixture, not a universal storage budget.
+This does not mount or qualify a new source-backed gameplay campaign.
+
+Actual desktop in-app verification cold-adopts the owned 3021 server, then uses
+Resume Journey and Load on Sana's latest own-session autosave. The visible
+warning says the saved map no longer matches its source and the original source
+must be recovered. The party stays unloaded at Main Menu with zero canvases.
+All five raw save rows remain byte-exact both after refusal and a full document
+reload. Fifty runtime source-map contents match the frozen selected files; the
+51st selected file, actionTypes.ts, is type-only and serves an empty module.
+This is a bounded source-cut check, not a complete browser-graph audit.
+
+The historical 179 incompatible marks remain unresolved. No traversal, victory,
+retreat, reward, new discovery or town consequence advances in this wave. Keep
+latest8877auto/game18:23:10/cell65,36 and all prior history. Next recover a
+qualified historical source without pruning marks or substituting the Node
+layout, then replay real navigation, encounters, earned rewards, return and
+save/full reload. Newly entered source-backed gameplay continuity also remains
+unqualified. The complete expedition goal and GF-G84 stay open.
+
+Ignored proof lives under .agent/dungeon/retained-source/ (source-cut.json,
+served-proof.json, browser-proof.json and the three native comparison records)
+and .agent/scratch/dungeon-retained-source/refusal.jpg. These are disposable
+receipts; the canonical records retain authority.
+
 
 Worldforge owns each dungeon's source site, frozen seed path, history, geometry,
 inhabitants and objects. Gameplay uses that source rather than a preview seed.
@@ -248,6 +364,280 @@ the actual desktop result, then verify ordinary save/full reload before resuming
 expedition actions. Until that choice, no recovery application is authorized.
 Lighting, incremental bake, actual expedition outcomes and full continuity
 remain open; no new expedition outcome was played during this source repair.
+
+On November 9, the user's "let's do it" approves the reviewed isolated source 3
+recovery copy. The historical ambiguity remains; this is an explicit recovery
+choice, not inferred provenance. Preserve all eight original payloads and their
+profile. Validate the closed-profile copy before using the normal save API to
+create a named recovery slot. Desktop loading, ordinary save/full reload and
+continued expedition play remain unverified at this approval checkpoint.
+
+The November 9 closed-profile copy is now created in ignored scratch. Its eight
+raw payloads match the frozen baseline SHA256
+`65c99bf73600d9282978a11db89d974565312e154dcebd967930ed65f61ccc79`.
+The current normal source service and real worker requalify source 3 with the
+same surface height and 137 unchanged campaign fields. Normal `saveGame` creates
+`aralia_rpg_slot_sana_retained_recovery_nov9` in the isolated profile. All eight
+copied originals remain exact; only the normal save timestamp and dice counter
+differ from the admitted candidate. Sana remains at 9 HP, 20.69 gold, 31 inventory
+entries, dungeon cell 63,35 and 1,686 mapped cells. The original profile was not
+opened or written. Proof is `nov9-isolated-saved.json` in ignored scratch.
+The isolated browser is still cold; normal UI loading, rendered adoption and
+save/full-reload continuity are the next gates, not completed evidence.
+
+A full page reload at the cold main menu preserves all nine payloads byte for
+byte. `nov9-cold-storage-reload-proof.json` records this storage-only result;
+it does not qualify loaded gameplay continuity. The named recovery card was
+rendered and inspected at the native desktop viewport, 1920 by 945. Original
+database file hashes are retained in `nov9-original-idb-custody.json` for later
+comparison. Native loading waits for the shared FPS/town play handoff; neither
+an elapsed slot target nor a live server alone authorizes competing gameplay.
+
+Closing and reopening the isolated persistent browser also preserves all nine
+payloads exactly. The 15 original database files still match the closed-profile
+custody manifest. `nov9-browser-reopen-custody-proof.json` records those checks;
+no loaded gameplay or expedition action follows from them.
+
+The shared save-session wave temporarily prevented source adoption (Agora 17893
+and 17897). Its owner restored the unfinished runtime to the established baseline
+in 17906, then held that source for the bounded native check. The ignored
+`.agent/dungeon/isolated3021.config.mts` reuses the existing base config with a
+private optimizer cache; that configuration is now adopted on the same origin. Travel
+reported optimizer-triggered reloads despite no-watch mode (17888), so no-watch
+alone is not an immutable runtime cut. That report is not a demonstrated cause
+of either the town loading delay or a dungeon failure. The next action is a
+tested source handoff before later adoption; the expedition goal remains open.
+
+### Native recovery and founder-link save refusal
+
+Normal UI loading now renders the actual Alrio floor at the desktop viewport.
+Sana remains at 9/9 HP with 20.69 gold, 31 inventory entries, cell 63,35 and 1,686
+mapped squares. Saved exterior XYZ agrees exactly. No movement, reward claim,
+fight or new discovery occurred. The first automatic save succeeded at
+0351-01-05T18:06:30Z. After the exterior's complete resident source settled,
+automatic saves and the normal Save Game menu action refused with
+"Resident identities no longer match the loaded town. Your previous save was kept."
+The refusal is visible in the rendered UI, not only a test or console report.
+
+Normal Main Menu followed by a full document reload leaves no live party or 3D
+canvas. The named recovery and seven other non-auto isolated rows remain exact.
+The latest valid automatic save preserves inventory, gold, dungeon ledger and
+exterior feet exactly; all 15 original database files remain exact. This is
+`nov9-native-recovery-custody-proof.json`. Continue from that newer successful
+automatic save after repair, not the older named recovery seed. Loaded-game
+save/reload continuity remains failed, not accepted.
+
+All 517 saved residents lack the later household-link field. Historical source
+qualification accepts exact legacy founder IDs and names, but the mounted
+resident owner requires stable household keys before accepting physical saves.
+The candidate repair adds only missing founder links returned by that same
+independent source qualification. It preserves names, current homes, births,
+deaths, family history and accepted positions; no physical identity guard is
+weakened. Recorded sources are explicitly revalidated against their recorded
+reader; unknown sources still require every reader and a unique match. Dated
+births are not relabeled as founders or used to trigger repeated qualification.
+
+The repair passes 121 distinct affected cases and eight scoped TypeScript paths
+with zero errors or suppressed imported errors. Its bounded native Save/full-reload replay now passes as recorded below. Depth-blit self-attachment
+warnings were also observed during dungeon rendering; neither lighting quality
+nor whole-app performance is qualified by this recovery check.
+
+The real worker validates the latest successful native automatic save with source3 and layout4. Its qualified roster has491 founders, of whom473 have existing household keys;18 founders have no such key, and26 saved births are separate. The transaction adds only those473 exact source keys. All141 other campaign fields, existing life fields, input and stored rows remain exact. The44 residents without keys retain their records. They still trigger conservative future source preflight; no new marker or invented key claims that uncertainty is complete. This is recorded in ignored `nov9-real-worker-founder-links-proof.json`. The ordinary load/new-Chronicle/resave integration also passes under the session API; the original fixture slot remains exact. These checks do not replace a native repaired Save/full-reload replay.
+
+### Native save and reload after legacy linking
+
+A read-only freeze captured 19 current save/source files. Fifteen critical load,
+resave and defeat cases passed, and all 19 files passed scoped types with zero
+errors or suppressed imports. Their hashes remained exact through verification.
+The save owner subsequently confirmed the candidate structurally complete for
+this bounded replay. This does not accept the complete concurrent-session or
+retention-policy goal.
+
+Normal Resume loaded the latest valid legacy automatic save at18:06:30. The
+actual Alrio dungeon rendered at2560 by1305, DPR1.5, with Sana9/9HP,20.69gold,
+31 inventory entries, cell63,35 and1686 mapped squares. Automatic saves and a
+one-minute checkpoint succeeded after complete resident-source assembly. Normal
+Save Game created Chronicle0c7ab7e6 at18:08:05. A true document reload recovered
+its own session and normal Continue restored the newer18:09:18 automatic save.
+The actual dungeon rendered again with its identity, player and knowledge intact.
+A second ordinary Save created Chroniclee17a43e5 at18:11:49. No movement, reward
+claim, combat or new story outcome was played during this save-repair check.
+
+The final own-session autosave is
+`aralia_rpg_session_a84c6422-f622-4fb0-b829-cdadaceeea61_autosave`, timestamp
+`1794236144212`, game0351-01-05T18:11:49Z. Resume this or a newer valid own record;
+the older named seed and legacy18:06:30 auto remain historical receipts.
+
+All nine legacy payloads, the first new manual Chronicle and all 15 original
+database files remain byte-exact. Inventory, gold, the whole dungeon ledger,
+exterior feet and all517 resident life records remain exact apart from the473
+qualified household keys. There are no resident physical receipts before or
+after this dungeon-only check, so NPC-position continuity is not established.
+The raw second manual save is974571bytes, SHA256
+`8c7aad4b73f78d41f26a770aaba03ea2bd8a73d30ea928e3d9a825a1874b5323`.
+The save owner may use byte-exact disposable copies on its isolated fixture
+origin; this does not authorize changes to the protected campaign/profile.
+
+Final normal Main Menu and document reload leave no live party or 3D canvas.
+The native/source freezes were released before further analysis. Proof is
+ignored `nov9-native-save-reload-proof.json`, with rendered before/after captures
+and the new-save raw receipt beside it. The final cold menu displayed two
+resident-source-waiting notices despite successful settled-world saves; their
+cause is unqualified. Depth-blit warnings and a river-no-line error remain open,
+and the save owner separately identified menu clicks falsely affecting retention
+metadata. No whole-app performance, NPC-position or retention-policy acceptance
+follows. Continue actual expedition play after the shared native queue; victories,
+retreat/revisit/failure outcomes and town consequences remain part of the full goal.
+
+The parent inspected the updated dungeon focus inside Planmap at the live desktop
+size. The canonical Tracker link opened the actual record, and Back to Planmap
+restored the roadmap. The snapshot remains a read-only projection of these
+records. Rendered proof is ignored `nov9-native-pass-planmap.png` and
+`nov9-native-pass-roadmap.png`; this display check adds no gameplay progress.
+
+### Current source cut before the next expedition
+
+The final save-input handoff in Agora 18071 was independently qualified before
+loading Sana again. Sixty affected cases across five collected suites passed,
+including historical-load integration. Five changed production paths passed
+scoped types with zero errors or suppressed imports. All 21 selected source
+hashes remained exact. The old no-watch server served four older modules, so
+only the closed-browser expedition server was intentionally restarted. The
+replacement serves all 21 frozen modules exactly. This is selected source-map
+parity, not proof of the whole executed graph or current-cut native gameplay.
+Ignored evidence is `nov9-final-cut-qualified.json` and its test/parity receipts.
+The latest own save at18:11:49 remains unchanged and is still the resume point.
+
+The previously played bones examination used a generic furniture response.
+The existing object-observation owner now describes visible bones while leaving
+identity, age and cause of death undetermined. It does not reveal the hidden
+event log, add loot, change source props or alter findings. Eight existing
+object-boundary cases pass. Reaching and inspecting the response through normal
+play remains required; no rendered acceptance is claimed for this candidate.
+
+The updated source/bones snapshot was inspected inside Planmap in a separate
+headless 2560 by1305 browser. It displays the candidate and unchanged18:11:49
+resume point, opens the canonical Tracker and returns to the actual roadmap.
+Only a root favicon404 appeared in its console. The temporary browser was closed;
+the active gameplay window was untouched. Ignored captures are
+`nov9-current-map-render.png` and `nov9-current-map-roadmap.png`. This verifies
+the derived display, not the new examination response or expedition progress.
+
+### In-app browser continuation
+
+The user explicitly requires the in-app browser pane. Use that pane for all
+further browser work; keep the external Sana profile closed and preserved.
+The first in-app origin had no save database. A guarded, add-only transport
+copied the actual latest own autosave at18:11:49 into that empty origin. It
+refused existing rows and checked the cold project page before writing.
+The original974652-byte payload and stored readback have SHA256
+`785074d9b6b9037395c01f910ac2b36d50ef5da60ddff793bfedd544b38b5b51`.
+This is the current campaign copy, not the older named recovery or a story reset.
+No payload field, reward, discovery, position or outcome was changed.
+
+The selected source boundary now contains 39 files: the checked Save18155,
+founding18142 and retained-wall18165 handoffs plus explicit context and the
+bones response. All selected disk hashes and served source-map contents match.
+The actual browser-worker preflight qualifies source3/layout4 with491 founders,
+517 residents and473 existing household links. The complete admitted state,
+input and stored rows remain exact, with no game or3D canvas mounted.
+This is source qualification, not a current-cut gameplay/reload acceptance.
+
+At the transport stage, normal Main Menu and Resume Journey visibly listed Sana
+Ashford, world1793146029630, cell4337 and the original a84 session. Load a copy
+had not yet been pressed. Ollama stays on its existing
+defaults. The unavailable-service pane was closed, and the performance monitor
+was collapsed through its ordinary control. The played receipt below supersedes
+that stage's no-gameplay boundary.
+Ignored rendered proof is `nov9-iab-resume-ready.jpg`; transport and current-cut
+receipts sit beside it. The first read-only in-app storage call returned after
+3067.8seconds; its old tab was subsequently missing. A fresh tab in the same
+in-app browser completed the guarded copy and qualification. No timeout restart,
+browser-failure cause or performance claim follows.
+
+The next action at that stage was normal Load a copy after a fresh native-window
+check, followed by actual exploration, retreat and town consequences.
+Geography18204 reports its goal user-paused with Mara27 still open in3D;
+that is not a cold handoff or authorization to change that protected journey.
+The dungeon goal remains active and incomplete. Bones replay, victories,
+failure aftermath, meaningful return consequences and full continuity remain open.
+
+The parent revised scheduling in Agora18208/18209: the paused geography goal has
+no active agent play, Building18205 is actually at Main Menu with no3D, and Save
+is cold. About7.2GiB of host memory is available. A bounded Sana expedition may
+therefore proceed in its own in-app tab with the paused peer scene left untouched.
+This acknowledges concurrent background3D rather than claiming a cold peer or
+exclusive GPU. No performance comparison is accepted from this window. Waiting
+for a paused chat to resume is not a prerequisite to all other authorized play.
+
+### Remembered-floor resume guard
+
+The existing validateDungeonExplorationPosition boundary now refuses a regenerated source when any retained explored cell on any remembered page is missing, nonfloor, out of bounds, malformed or attached to an unavailable page. It still checks accepted footing, closed doors and the saved world. It returns failure without pruning discoveries, moving the party, substituting a layout or writing a campaign. This guard does not establish identity of unseen geometry, objects or encounters. Immutable dungeon source custody remains required; combat-return and new/revisit entry coverage still need integration review.
+
+Three new regression cases failed against the prior validator; all seven focused cases now pass. The affected object-resolution, overlay and transition-hook suites add 19 passing cases. Two broader journey integration cases fail at SaveGame success both with the guard and with the exact pre-change validator; the guarded source was restored byte-exact after that bounded baseline check. These inherited save-fixture failures are unresolved, not passing expedition evidence. Both changed scoped type paths have zero errors and zero suppressed diagnostics. The one parent dependency-header pass names only the validator.
+
+A read-only in-app source-only call applies the new function to the actual latest8877 save at65,36/game18:23:10 with1686 remembered keys. It rejects the current26-room plan, with the input record and all five stored rows exact before/after, Main Menu and zero canvases. No normal Load or new gameplay was performed, and the protected page has not adopted the new validator through a full application reload. This is actual-save browser qualification of the function, not a rendered recovery or expedition acceptance. The179 off-floor marks overlap only30 current child-page floors atdepth1 and29 atdepth2; neither provides a complete relabeling explanation. No saved level was changed.
+
+Ignored proof: .agent/dungeon/source-guard/actual-save-proof.json, child-overlap.json, baseline-receipt.json and integration-baseline.txt. Keep current8877 auto1794244673940 and the original profiles untouched. Next retain an immutable source through the existing dungeon lifecycle, qualify every reader and normal load/refusal UI, and recover the historical footprint before traversal. The complete clue-to-expedition-to-return goal remains active and incomplete.
+
+### Engine-dependent generation diagnosis
+
+Nov9 source-only diagnosis narrows the current runtime difference. Seven served generation modules match filesystem bytes. Node and the in-app browser produce identical terrain, burg and religion hashes, but different province-cell assignments, river names and zones. A fresh independent production-world generation reproduces 185 provinces/eight zones in Node versus 184 provinces/ten zones in the browser for the frozen root. Instrumentation is synchronous and restores every temporary hook; no campaign is loaded or written. For state 2, the province sort receives the same 130 burg IDs and exact starting Alea state. Its comparator draws gauss randomness. Node makes 733 comparisons and the browser 722; comparison pair 122 is already different. The preceding state 1 sort and the isolated 17-burg probe retain the same order. Randomness inside a native sort comparator therefore makes these current source results engine-dependent. This explains the current Node/browser counterexample; it does not establish which historical browser recipe produced the later 179 incompatible marks.
+
+The Node 31-room plan is explicitly rejected as a recovery: 875 of 1686 retained marks, including the entrance at 7,25, are not floor there. Do not force 31 rooms, erase marks, reroll the atlas, or replace the current campaign. The latest 8877 autosave at 18:23:10/cell65,36 stays authoritative and untouched at Main Menu with no 3D canvas. Next trace the historical browser generation boundary and qualify an immutable source receipt through the existing dungeon identity/save lifecycle. Any future deterministic recipe change needs an explicit version boundary so existing worlds do not change under it. Full expedition acceptance remains open.
+
+Ignored source-only receipts live in .agent/dungeon/source-diagnosis/: browser-inputs.json, stages.json, browser-provinces.json, browser-sort-trace.json, node-sort-trace.json and the disposable reproducible helpers. nov9-node-dungeon-inputs.json under expedition scratch records the rejected 31-room footprint.
+
+### In-app play, reload and saved-map source mismatch
+
+Normal Load a copy rendered Alrio in the in-app pane with9/9HP and1686 remembered
+keys. Five ordinary movement-button steps, south/south/east/east/north, reached
+65,36. The visible scatter was rubble, and its earlier observation remained.
+The bones candidate was not reached. No encounter, reward or new discovery was
+claimed. The loaded copy created its own8877833a session rather than overwriting
+the transported a84 source.
+
+Normal Save created Chronicleb1adea07 at18:17:18, timestamp1794244221031.
+A true document reload and normal Continue restored the8877 session and65,36.
+Party, inventory, gold, the complete dungeon ledger, exterior feet, NPC memory,
+generated NPCs, businesses and complete TownSim compare exactly across that
+replay. The transported source and new manual Chronicle remain byte-exact.
+All15 original external-profile database files were independently rehashed and
+remain exact. These are bounded continuity facts, not the full expedition.
+
+Actual parchment inspection exposed1686 navigation marks but only1507 drawn
+floor cells. The read-only current-browser source audit finds179 stored keys
+on nonfloor cells:147Void and32Wall, none outside the bitmap. An earlier played
+87,60 position is among them. The regenerated plan has26 rooms,103 by82 cells.
+All1507 keys in earlier native checkpoints fit this floor; a later1521-key record
+has14 nonfloor keys, and the later1686-key records have179. No old save was loaded
+or substituted for the current campaign during this comparison.
+
+The cause is not established. A root-only attachment lookup refuses this site.
+Two isolated diagnostic module instances, primed root-first and full-world-first,
+both reproduce26 rooms and179 missing keys; that experiment does not support a
+cache-order explanation here. The historical31-room count came from a Node
+diagnostic, not a retained browser geometry receipt. Do not force that count,
+erase marks, fabricate discoveries or choose another plan merely because it fits.
+Trace the actual served generation inputs and source history, then qualify a
+retained dungeon recipe and its complete discovered-footprint compatibility.
+
+Traversal stopped. Normal Main Menu and another full document reload leave
+MAIN_MENU, zero live party and zero canvases in the visible in-app tab. The
+latest own recovery is now
+`aralia_rpg_session_8877833a-3b12-4319-ae67-ffb388e8cb37_autosave`, timestamp
+`1794244673940`, game0351-01-05T18:23:10Z, cell65,36. Preserve this newer played
+record; a84 at18:11:49 is now the transport witness. Two resident-source-waiting
+notices reappeared on the final cold reload; their cause remains unqualified.
+Native control was released in Agora18213. No performance claim follows from
+this window with known background3D.
+
+Ignored evidence is `nov9-iab-before-reload.json`, `nov9-iab-after-reload.json`,
+`nov9-iab-reload-proof.json`, `nov9-iab-map-source-audit.json`,
+`nov9-inapp-historical-map-overlap.json`, `nov9-iab-cache-order-comparison.json`,
+`nov9-iab-original-custody-rechecked.json` and `nov9-iab-final-cold.json`.
+Rendered proof is `nov9-iab-restored.jpg` and `nov9-iab-final-menu.jpg`.
+GF-G84 remains open; further coherent expedition play requires this source check.
 
 ## Existing owners
 

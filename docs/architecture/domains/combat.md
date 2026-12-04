@@ -148,7 +148,7 @@ Death-saving throws, unconscious recovery, and concentration drop on 0 HP are im
 
 ## Combat Invariants And Modularization Split Plan
 
-This plan records the safe seam for the claimed CMA-G18/G30 work. It is intentionally documentation-first: preserve the current public hook contracts and move one responsibility at a time only after the regression boundaries below are green.
+This plan records the safe seam for the claimed action-executor split (gap CMA-G18, a historical id since the `code-modularization-audit` topic was retired on 2026-11-25, GG-692; current procedure: `docs/guides/MODULARIZATION_WORKFLOW.md`) and the G30 work. It is intentionally documentation-first: preserve the current public hook contracts and move one responsibility at a time only after the regression boundaries below are green.
 
 ### Invariants to preserve
 

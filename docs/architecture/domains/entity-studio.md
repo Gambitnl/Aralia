@@ -1,6 +1,6 @@
 # Entity Studio
 
-Verified: 2026-11-05 for the centerlineFit finger chains; 2026-10-31 for explicit empty player gear below; 2026-10-24 for the React entry/implementation boundary; preview and carve-out inventory retains its 2026-10-22 scope.
+Verified: 2026-11-05 for the race appearance customizer section; 2026-11-05 for the centerlineFit finger chains; 2026-10-31 for explicit empty player gear below; 2026-10-24 for the React entry/implementation boundary; preview and carve-out inventory retains its 2026-10-22 scope.
 
 ## Purpose
 
@@ -321,6 +321,20 @@ During sequential carve-out tasks (T2-T5), the files and directories must be cla
 1. **Host Blender LTS Environment Variable Requirement:** The background rigging script (`rigBaseMeshes.mjs`) automatically scans default C:-G: program folders. However, custom non-standard developer environments must manually set `BLENDER_EXE`. Standalone bootstrap scripts should verify and report Blender status during setup.
 2. **Hosted Hugging Face Space Liveness:** The `convert.py`/`convert.mjs` tools connect to the public `microsoft/TRELLIS.2` Space. Standalone setups rely on remote service liveness and free API quota availability.
 3. **Vite Dynamic Import Watcher restarts:** Unpacking code from Design Preview into a standalone repository must ensure the Vite dev server's file watcher doesn't cause recursive restarts when editing plans (previously resolved by WF-G63).
+
+## Race appearance customizer (chosen looks on the humanoid body)
+
+Built 2026-11-05. A humanoid recipe may carry an EntityAppearance (src/systems/entities3d/types.ts): skinHex, eyeHex, hairHex, height and build (0..1 inside the species band), hairStyle, beard, horns. generateEntityBlueprint keeps every seeded draw in its old order and then replaces each chosen field, so an absent field keeps today's look and NPCs are unchanged.
+
+- src/systems/entities3d/appearance.ts: appearanceOptionsForRace (what a race offers, from its species profile), applyAppearanceParts (hair part added, beard and horn parts swapped), randomAppearance, appearanceFromQuery (forge links), defaultStylesForRace.
+- src/systems/entities3d/parts/hairParts.ts: hairShort, hairLong, hairPonytail, hairTopknot, hairMohawk on the head anchor. The cap is a lofted shell whose hem is lower at the sides and back than at the front.
+- speciesProfiles.ts: HAIR_TONES_BY_PROFILE gives hair colors to every hair-growing species through profile(); a species absent there is hairless and offers no hair, beard or hair color.
+- headParts.ts beardMesh: the forward carry follows the chest depth (0.3 r at human bulk, 0.5 r at dwarf bulk), so a human full beard sits in front of the chin. organicParts.ts beardField takes colorHex, then hairHex.
+- Entity Forge proof links: ?step=entityforge&race=human&class=monk&walk=0&hair=long&beard=full&hairhex=%233b2314 (also horns=, skin=, eyes=, height=, build=). Use class=monk: the fighter helmet and the wizard hat cover the hair.
+
+Tests: appearance.test.ts (every race offers a valid set; every offered build is a registered part; overrides land; a hairless species ignores hair fields; a malformed color throws). Rendered check 2026-11-05: human short, long, ponytail, topknot and mohawk; human and dwarf full beard; tiefling ram horns with long hair; dragonborn with a red skin override and the hair fields ignored.
+
+Open: GG-675 (hair under head gear unverified), GG-676 (NPC recipes carry no appearance, so NPCs stay bald).
 
 ## React entry and component ownership
 

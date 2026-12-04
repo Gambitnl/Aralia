@@ -1,6 +1,6 @@
 # UI Modals And Floating Windows
 
-Verified: 2026-10-31 for the 3D Adventure log. Earlier global-error verification retains its 2026-10-28 scope; the portable inventory retains its 2026-08-27 scope.
+Verified: 2026-11-08 for map inspection and system-menu access. The 3D Adventure log retains its 2026-10-31 scope; global-error verification retains 2026-10-28 and the portable inventory retains 2026-08-27.
 
 ## Purpose
 
@@ -14,6 +14,14 @@ They share product surfaces, but they do not have one all-purpose manager.
 Keeping their owners explicit prevents another product from copying
 `WindowFrame` and accidentally assuming it also owns open state, Escape, focus,
 or stacking.
+
+## Map inspection and system-menu access
+
+The action front door in useGameActions clears a stale error, then routes toggle_map directly to the existing handleToggleMap inside its error boundary. This opens/closes the map and resets old NPC interaction context before unrelated location/NPC narration or the lazy gameplay registry can delay or prevent dismissal. Other actions retain the existing presence checks and loading lifecycle. This changes no travel, source identity, resource, discovery or save field.
+
+SystemMenu owns its portal placement, focus trap and captured-scroll restoration independently of WindowFrame. It measures the rendered trigger and keeps the established upward layout when space above is usable. A top-of-screen trigger uses space below when above is insufficient. Height and horizontal margins constrain the scrollable popover to the viewport; layout width avoids animation-dependent fitting. Existing focus, page-scroll protection and action callbacks remain. The atlas header and ordinary bottom HUD reuse this same component and the same save owner.
+
+Actual desktop and 390 px phone atlas menus show reachable normal Save; a real phone save succeeds. The Classic Play menu still renders upward inside the viewport. Real Region/Local inspection and ordinary Save/full document/newest-save Load preserve 17 selected non-clock fields and exact game time. This is bounded rendered/action continuity, not all-input responsiveness or performance proof. Eighteen distinct affected tests across four suites and six scoped paths pass; the final menu-only type recheck overlaps. [Played proof and boundaries](../../projects/gameplay-flow/TRACKER.md#map-inspection-and-atlas-saves-preserve-the-earned-journey).
 
 ## Canonical Ownership
 

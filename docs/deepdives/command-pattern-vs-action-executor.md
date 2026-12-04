@@ -2,7 +2,9 @@
 
 Task: agora-ab40. Written 2026-09-20 by dd-commands.
 Planning surfaces: planmap topics `command-base-runtime`, `command-factory-runtime`,
-`command-effects-runtime`, and `world-reactions` (gap CMA-G18).
+`command-effects-runtime`, and `world-reactions` (gap CMA-G18, a historical id since
+the audit topic retired on 2026-11-25, GG-692; the split procedure is
+`docs/guides/MODULARIZATION_WORKFLOW.md`).
 Domain doc: `docs/architecture/domains/commands.md`.
 
 ## 1. Verdict
@@ -283,4 +285,5 @@ agora-f821.43 (item 4), agora-f821.45 (item 5).
    `--proof` flag. A copied command fails.
 2. WF-G198. The Plan Map has no topic for the hook-side action executor. The command
    lane has three topics, but `useActionExecutor` appears only inside
-   `world-reactions`, as gap CMA-G18. Work found here has no correct home.
+   `world-reactions`, as gap CMA-G18 (a historical id; retired 2026-11-25, GG-692).
+   Work found here has no correct home.
