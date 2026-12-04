@@ -50,8 +50,15 @@ function snapshotHome(root,id){
   return path.join(root,'.agent','agora','locksnap',id);
 }
 function ignoredHome(root){
-  try{execFileSync('git',['-c','core.fsmonitor=false','check-ignore','--quiet','--no-index','.agent/agora/locksnap/probe'],{cwd:root,stdio:'ignore'});}
-  catch{throw new Error('snapshot home must already be gitignored; do not change ignore rules silently');}
+  try{execFileSync('git',['-c','core.fsmonitor=false','check-ignore','--quiet','--no-index','.agent/agora/locksnap/probe'],{cwd:root,stdio:['ignore','ignore','pipe']});}
+  catch(error){
+    // Git refuses to answer for a path that leaves the work tree, which is exactly
+    // what a symlinked or junctioned snapshot home is. Naming the escape beats
+    // blaming the ignore rules: containment is the reason recovery is refused, and
+    // this check runs before the components() walk would say the same thing (GG-664).
+    if(/outside (the )?(repository|work tree)/i.test(String((error&&error.stderr)||'')))throw new Error('snapshot home resolves outside the checkout; symlinks/junctions are unsupported');
+    throw new Error('snapshot home must already be gitignored; do not change ignore rules silently');
+  }
 }
 
 // Recovery cannot use the CLI's looser advisory ref matcher. Compare contained
