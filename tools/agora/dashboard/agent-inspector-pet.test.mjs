@@ -45,7 +45,9 @@ async function postJson(baseUrl, pathname, body) {
 }
 
 test('agent inspector renders the assigned pet portrait and nine distinct still action poses', {
-  timeout: 30000,
+  // A cold branded-Chrome start on a loaded CI runner measured past the old 30 s
+  // test budget once the launch bound below was honest about warm-up (GG-664).
+  timeout: 60000,
 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-pet-inspector-'));
   // Exercise the production HTML/CSS and HTTP route with disposable pixels.
@@ -75,8 +77,11 @@ test('agent inspector renders the assigned pet portrait and nine distinct still 
       channel: 'chrome',
       chromiumSandbox: true,
       headless: true,
-      timeout: 5000,
-    }));
+      // Cold Chrome start under a loaded CI runner measured beyond the old 5 s
+      // bound and failed as "Chromium launch timed out" before any assertion ran
+      // (GG-664). The edge still fails; it just no longer fails on warm-up.
+      timeout: 20000,
+    }), 20000);
     const page = await within('browser page creation', browser.newPage({ viewport: { width: 1280, height: 900 } }));
     page.setDefaultTimeout(5000);
     await within('dashboard navigation', page.goto(baseUrl + '/', { waitUntil: 'domcontentloaded', timeout: 5000 }));
