@@ -12,6 +12,9 @@ import { WORLDFORGE_SCHEMA_VERSION } from '../../artifacts';
 import { rootSeedPath } from '../../seedPath';
 import { CELL_FT } from '../../units';
 import { stitchLocalsEastWest } from '../stitchLocalArtifacts';
+import {featureIdentityKey} from '../featureIdentity';
+import {applyDeltas} from '../../delta/applyDeltas';
+import type {WorldDelta} from '../../delta/types';
 
 /** Build a synthetic W×H-cell locale at (xFt, yFt) with per-cell values. */
 function makeLocale(
@@ -108,5 +111,31 @@ describe('stitchLocalsEastWest', () => {
 
     expect(() => stitchLocalsEastWest(a, gap)).toThrow(/adjacent/i);
     expect(() => stitchLocalsEastWest(a, offRow)).toThrow(/adjacent/i);
+  });
+  it('preserves source-owned numeric ids, empty owners and edits across the stitched view path',()=>{
+    const a=makeLocale(0,0,W,H,['grass'],()=>0,()=>0,[{id:1,kind:'tree',x:10,y:10,ownerKey:'left'}]);
+    const b=makeLocale(SIZE,0,W,H,['grass'],()=>0,()=>0,[{id:1,kind:'tree',x:SIZE+10,y:10,ownerKey:'right'}]);
+    a.featureOwners=['left','empty'];b.featureOwners=['right','empty'];
+    const beforeA=JSON.stringify(a),beforeB=JSON.stringify(b),s=stitchLocalsEastWest(a,b);
+    expect(s.features.map(f=>f.id)).toEqual([1,1]);
+    expect(new Set(s.features.map(featureIdentityKey)).size).toBe(2);
+    expect(s.featureOwners).toEqual(['left','empty','right']);
+    const delta:WorldDelta={id:'right-edit',schemaVersion:1,opVersion:2,artifactSeedPath:b.seedPath,
+      featureOwnerKey:'right',entityKey:featureIdentityKey(b.features[0]),sequence:1,operation:{kind:'remove-feature',featureId:1}};
+    expect(applyDeltas(s,[delta]).artifact.features).toEqual(a.features);
+    expect(JSON.stringify(a)).toBe(beforeA);expect(JSON.stringify(b)).toBe(beforeB);
+  });
+  it('refuses duplicate owned identities rather than silently renumbering one source',()=>{
+    const a=makeLocale(0,0,W,H,['grass'],()=>0,()=>0,[{id:1,kind:'tree',x:10,y:10,ownerKey:'same'}]);
+    const b=makeLocale(SIZE,0,W,H,['grass'],()=>0,()=>0,[{id:1,kind:'tree',x:SIZE+10,y:10,ownerKey:'same'}]);
+    expect(()=>stitchLocalsEastWest(a,b)).toThrow(/duplicate owned feature identity/);
+  });
+  it('keeps the exact legacy rebase and omits undeclared ownership',()=>{
+    const a=makeLocale(0,0,W,H,['grass'],()=>0,()=>0,[{id:1,kind:'tree',x:10,y:10}]);
+    const b=makeLocale(SIZE,0,W,H,['grass'],()=>0,()=>0,[{id:1,kind:'tree',x:SIZE+10,y:10}]);
+    const s=stitchLocalsEastWest(a,b);
+    expect(s.features.map(f=>f.id)).toEqual([1,3]);
+    expect(s).not.toHaveProperty('featureOwners');
+    expect(s.features.every(f=>!Object.hasOwn(f,'ownerKey'))).toBe(true);
   });
 });

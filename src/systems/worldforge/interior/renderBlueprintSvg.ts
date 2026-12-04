@@ -27,11 +27,11 @@
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 31/10/2026, 22:20:26
- * Dependents: components/DesignPreview/steps/PreviewBlueprint.tsx, components/Worldforge/TownBuildingInspector.tsx, devtools/buildingIdentityLab/BuildingIdentityLab.tsx
- * Imports: 4 files
+ * Last Sync: 09/11/2026, 13:24:43
+ * Dependents: components/DesignPreview/steps/PreviewBlueprint.tsx, components/Worldforge/TownBuildingInspector.tsx, devtools/buildingIdentityLab/BuildingIdentityLab.tsx, devtools/excavatedHome/ExcavatedHomePreview.tsx
+ * Imports: 6 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -50,6 +50,8 @@ import type {
   RoomPurpose,
 } from './blueprintTypes';
 import { EXTERIOR, cellKey, doorClearWidthFt } from './blueprintTypes';
+import { requireCellarConstruction } from './cellarConstruction';
+import { buildBuildingMeshData } from '../../world3d/buildingModels';
 import { FURNITURE } from './furnitureCatalog';
 import { type BuildingOccupancy, HEARTH_KINDS } from './occupancy';
 import type { ContainerManifest } from './manifests';
@@ -174,6 +176,8 @@ export function renderBlueprintSvg(
   options?: RenderBlueprintOptions,
 ): string {
   const floor: BlueprintFloor | undefined = plan.floors.find((f) => f.level === level);
+  const cellar = requireCellarConstruction(plan);
+  const linedFloor = cellar && level === -1 ? buildBuildingMeshData(plan).floors.find(f => f.level === -1) : undefined;
   if (!floor) {
     throw new Error(`renderBlueprintSvg: plan has no floor at level ${level} (has ${plan.floors.map((f) => f.level).join(', ')})`);
   }
@@ -205,7 +209,7 @@ export function renderBlueprintSvg(
   const gridW = cols * CELL;
   const gridH = rows * CELL;
   const numbered = floor.rooms.filter((rm) => !rm.isCorridor);
-  const legendH = 16 + numbered.length * 13;
+  const legendH = 16 + numbered.length * 13 + (linedFloor ? 30 : 0);
   // right edge / bottom edge of the grid+apron content bbox
   const apronRight = ML + gridW + CELL;
   const apronBottom = ML + gridH + CELL;
@@ -239,6 +243,10 @@ export function renderBlueprintSvg(
     `<pattern id="bphistoryphase" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` +
     `<line x1="0" y1="0" x2="0" y2="8" stroke="#75613f" stroke-width="1.4" opacity="0.72"/></pattern>` +
     `</defs>`;
+  if (linedFloor && cellar) {
+    const tile = cellar.floorMaterial === 'brick-paving' ? PXPF * 2 : PXPF * 4;
+    s += `<defs><pattern id="bpcellarpaving" width="${tile}" height="${tile}" patternUnits="userSpaceOnUse"><rect width="${tile}" height="${tile}" fill="${cellar.floorColorHex}"/><path d="M0 0H${tile}M0 ${tile / 2}H${tile}M0 0V${tile / 2}M${tile / 2} ${tile / 2}V${tile}" fill="none" stroke="#575349" stroke-width="0.55" opacity="0.65"/></pattern></defs>`;
+  }
   s += `<rect x="0" y="0" width="${W}" height="${H}" fill="${SHEET}"/>`;
 
   // ---- exterior apron: tinted ground ring around the footprint ---------------
@@ -264,11 +272,11 @@ export function renderBlueprintSvg(
     for (let x = 0; x < cols; x++) {
       const id = rg[y][x];
       if (id === EXTERIOR) continue;
-      floorSvg += `<rect x="${X(x)}" y="${Y(y)}" width="${CELL}" height="${CELL}" fill="url(#bpf)"/>`;
+      floorSvg += `<rect x="${X(x)}" y="${Y(y)}" width="${CELL}" height="${CELL}" fill="url(#${linedFloor ? 'bpcellarpaving' : 'bpf'})"${linedFloor && cellar ? ` data-cellar-paving="${cellar.floorMaterial}"` : ''}/>`;
       const room = roomById.get(id);
       const tc = room ? PURPOSE_TINT[room.purpose] : undefined;
       if (tc) tint += `<rect x="${X(x)}" y="${Y(y)}" width="${CELL}" height="${CELL}" fill="${tc}" fill-opacity="0.18"/>`;
-      plank += `<line x1="${X(x + 0.5)}" y1="${Y(y)}" x2="${X(x + 0.5)}" y2="${Y(y + 1)}" stroke="${PLANK}" stroke-width="1"/>`;
+      if (!linedFloor) plank += `<line x1="${X(x + 0.5)}" y1="${Y(y)}" x2="${X(x + 0.5)}" y2="${Y(y + 1)}" stroke="${PLANK}" stroke-width="1"/>`;
       grid += `<line x1="${X(x)}" y1="${Y(y)}" x2="${X(x + 1)}" y2="${Y(y)}" stroke="${GRID}" stroke-width="0.5" stroke-dasharray="2 3"/>`;
       grid += `<line x1="${X(x)}" y1="${Y(y)}" x2="${X(x)}" y2="${Y(y + 1)}" stroke="${GRID}" stroke-width="0.5" stroke-dasharray="2 3"/>`;
       if (occ(x + 1, y) === EXTERIOR) grid += `<line x1="${X(x + 1)}" y1="${Y(y)}" x2="${X(x + 1)}" y2="${Y(y + 1)}" stroke="${GRID}" stroke-width="0.5" stroke-dasharray="2 3"/>`;
@@ -411,6 +419,7 @@ export function renderBlueprintSvg(
   // ---- walls from RUNS at true thickness, straddling the line -----------------
   let walls = '';
   for (const run of floor.wallRuns) {
+    if (linedFloor && run.kind === 'outer') continue;
     const t = run.thicknessFt * PXPF;
     const fill = run.kind === 'outer' ? WALL_O : WALL_I;
     // extend each end by t/2 so perpendicular runs close the corner solidly
@@ -422,6 +431,14 @@ export function renderBlueprintSvg(
       const x0 = Math.min(run.x1, run.x2);
       const x1 = Math.max(run.x1, run.x2);
       walls += `<rect x="${r2(fX(x0) - t / 2)}" y="${r2(fY(run.y1) - t / 2)}" width="${r2((x1 - x0) * PXPF + t)}" height="${r2(t)}" fill="${fill}" stroke="${WALL_EDGE}" stroke-width="0.4" data-wall-run="${run.kind}"/>`;
+    }
+  }
+  if (linedFloor && cellar) {
+    // Draw the same outward retaining-wall boxes as the shared mesh owner.
+    // A two-foot horizontal section leaves real doorway lintels open in plan.
+    const section = linedFloor.baseZFt + 2;
+    for (const box of linedFloor.boxes) if (box.cellarRole === 'lining-wall' && box.z0 <= section && box.z0 + box.h > section) {
+      walls += `<rect x="${r2(fX(box.x - box.w / 2))}" y="${r2(fY(box.y - box.d / 2))}" width="${r2(box.w * PXPF)}" height="${r2(box.d * PXPF)}" fill="${cellar.wallColorHex}" stroke="${WALL_EDGE}" stroke-width="0.4" data-wall-run="outer" data-cellar-lining="${cellar.wallMaterial}"/>`;
     }
   }
   s += walls;
@@ -757,6 +774,11 @@ export function renderBlueprintSvg(
   numbered.forEach((rm, i) => {
     legend += `<text x="${lx}" y="${ML + 16 + i * 13}" font-family="Georgia, serif" font-size="9.5" fill="${INK}" dominant-baseline="hanging">${i + 1} · ${escapeXml(rm.purpose.replace(/-/g, ' '))}</text>`;
   });
+  if (linedFloor && cellar) {
+    const labelY = ML + 20 + numbered.length * 13;
+    legend += `<text x="${lx}" y="${labelY}" font-family="Georgia, serif" font-size="9" fill="${INK}" data-cellar-material="wall">${escapeXml(cellar.wallMaterial.replace(/-/g, ' '))} lining</text>`;
+    legend += `<text x="${lx}" y="${labelY + 13}" font-family="Georgia, serif" font-size="9" fill="${INK}" data-cellar-material="floor">${escapeXml(cellar.floorMaterial.replace(/-/g, ' '))}</text>`;
+  }
   legend += `</g>`;
   s += legend;
 

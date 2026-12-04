@@ -26,9 +26,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 02/11/2026, 11:11:49
+ * Last Sync: 07/11/2026, 01:06:59
  * Dependents: systems/worldforge/bridge/groundChunkLoader.ts
- * Imports: 6 files
+ * Imports: 7 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -43,6 +43,7 @@ import { householdMemberIdentity } from '../town/householdBrief';
 import { shopKeeperAt, type ShopLifeView } from '../townsim/shopLife';
 import type { TownLifeVillager } from '../roster/agentLife';
 import type { Occupant } from '../roster/types';
+import {keeperHoursWithHouseholdMeal} from '../roster/workHours';
 
 /** One shop whose sim keeper is not its founding keeper. */
 export interface ShopTakeover {
@@ -51,6 +52,8 @@ export interface ShopTakeover {
   keeper: TownLifeVillager;
   /** The founding keeper's hours at the counter (0–23). */
   hours: number[];
+  /** A real source lunch slot restored when the new keeper eats later/earlier. */
+  restoredMealHour?: number;
 }
 
 /** True when a roster or life record is this sim villager. The household key
@@ -76,7 +79,8 @@ export function shopTakeoversAt(
     if (status.status !== 'open') continue;
     const { founder, hours } = founders.get(plotId)!;
     if (samePerson(founder, status.keeper)) continue;
-    out.set(plotId, { plotId, keeper: status.keeper, hours: [...hours] });
+    const shift=keeperHoursWithHouseholdMeal(hours,founder.householdMemberId,status.keeper.householdMemberId);
+    out.set(plotId, { plotId, keeper: status.keeper, ...shift });
   }
   return out;
 }
@@ -105,7 +109,9 @@ export function shopRowsWithKeeper(
 ): { rows: OccupantDaySchedule[]; outsideRow?: OccupantDaySchedule } {
   const founder = rows.find((r) => r.memberIndex === 0 && !r.visitor);
   const hours = new Set(takeover.hours);
-  const counter = (h: number) => (hours.has(h) ? founder?.stationsByHour[h] ?? null : null);
+  const existingCounter=founder?.stationsByHour.find(station=>station?.activity==='work')??null;
+  const counter = (h: number) => (hours.has(h) ? h===takeover.restoredMealHour
+    ?existingCounter:founder?.stationsByHour[h]??null : null);
   const kept = rows.filter((r) => r !== founder);
   if (keeperIndex !== undefined && keeperIndex !== 0) {
     const own = kept.find((r) => r.memberIndex === keeperIndex && !r.visitor);

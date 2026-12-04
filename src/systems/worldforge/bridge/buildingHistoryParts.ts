@@ -52,6 +52,12 @@ import { isNonOwnerPartyWallRun } from './buildingPartyWalls';
 
 export const HISTORY_PART_TAG = 'building-history';
 
+/** Revision 1 reproduces historical source geometry, including endpoint trim.
+ * It grants no migration: the source owner still requires its exact saved hash.
+ * Ordinary callers use the corrected projection, revision 2.
+ */
+export type RoofHistoryProjectionRevision = 1 | 2;
+
 const FT = 0.3048;
 const CELL_FT = 5;
 const WALL_SURFACE_DEPTH_M = 0.07;
@@ -527,6 +533,7 @@ type RoofRidge = NonNullable<BlueprintPlan['roof']>['ridges'][number];
 function planesOnRidge(
   blueprint: BlueprintPlan,
   ridge: RoofRidge,
+  revision: RoofHistoryProjectionRevision,
 ): Array<{ plane: RoofPlane; index: number }> {
   const dx = ridge.x2 - ridge.x1;
   const dy = ridge.y2 - ridge.y1;
@@ -545,13 +552,25 @@ function planesOnRidge(
   };
   return (blueprint.roof?.planes ?? [])
     .map((plane, index) => ({ plane, index }))
-    .filter(({ plane }) => plane.pts.filter(onRidge).length >= 2);
+    .filter(({ plane }) => {
+      if (revision === 1) return plane.pts.filter(onRidge).length >= 2;
+      // Clipping can repeat the same ridge endpoint. Two array entries at
+      // that one corner do not carry a ridge: projecting their plane across
+      // its whole span extrapolates trim into a staircase above the roof.
+      // Require a real bearing span; keep the saved ridge and roof untouched.
+      if (lengthSq <= 0) return false;
+      const along = plane.pts.filter(onRidge).map(([x, y]) =>
+        ((x - ridge.x1) * dx + (y - ridge.y1) * dy) / lengthSq);
+      return along.length >= 2
+        && (Math.max(...along) - Math.min(...along)) * Math.sqrt(lengthSq) > RIDGE_TOUCH_FT;
+    });
 }
 
 function saggingRidgeParts(
   blueprint: BlueprintPlan,
   storeyHeightM: number,
   feature: Extract<AnyHistoryFeature, { kind: 'sagging-ridge' | 'ruin-sag' }>,
+  revision: RoofHistoryProjectionRevision,
 ): SitePart[] {
   const ridge = blueprint.roof?.ridges[feature.ridgeIndex];
   if (!ridge) {
@@ -588,7 +607,7 @@ function saggingRidgeParts(
   // a short run of sunken courses that follow its own fall line downhill and
   // fade back to the solved surface before the eave, so the sag reads as a
   // soft hollow in the roof instead of a dropped stick over a rigid plane.
-  for (const { plane, index } of planesOnRidge(blueprint, ridge)) {
+  for (const { plane, index } of planesOnRidge(blueprint, ridge, revision)) {
     const slope = solveRoofSlope(plane, index);
     const gradLength = Math.hypot(slope.gradX, slope.gradY);
     if (gradLength <= 0) continue; // a flat plane has no fall line to walk
@@ -788,7 +807,9 @@ function roofHoleParts(
 export function buildBuildingHistoryParts(
   blueprint: BlueprintPlan,
   storeyHeightM: number,
+  revision: RoofHistoryProjectionRevision = 2,
 ): SitePart[] {
+  if (revision !== 1 && revision !== 2) throw new Error('Unsupported roof history projection revision.');
   const permanentFeatures = (blueprint.backstory?.features ?? []).filter((feature) =>
     !blueprint.liveHistory?.renovatedBackstory || feature.kind === 'later-phase');
   const parts: SitePart[] = [];
@@ -803,7 +824,7 @@ export function buildBuildingHistoryParts(
       continue;
     }
     if (feature.kind === 'sagging-ridge') {
-      parts.push(...saggingRidgeParts(blueprint, storeyHeightM, feature));
+      parts.push(...saggingRidgeParts(blueprint, storeyHeightM, feature, revision));
       continue;
     }
 
@@ -831,7 +852,7 @@ export function buildBuildingHistoryParts(
     } else if (feature.kind === 'extension-phase') {
       parts.push(...constructionPhaseParts(blueprint, feature));
     } else {
-      parts.push(...saggingRidgeParts(blueprint, storeyHeightM, feature));
+      parts.push(...saggingRidgeParts(blueprint, storeyHeightM, feature, revision));
     }
   }
 

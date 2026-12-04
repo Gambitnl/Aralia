@@ -19,9 +19,9 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 01/11/2026, 07:06:39
- * Dependents: components/Worldforge/TownPlanView.tsx, components/Worldforge/townBuildingVisit.ts, devtools/buildingIdentityLab/buildingIdentityLabModel.ts, systems/worldforge/bridge/buildingOccupancy.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/interiorParts.ts, systems/worldforge/roster/generateTownRoster.ts, systems/worldforge/town/buildingPlotInput.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts, systems/worldforge/town/townPlanAdapter.ts, systems/worldforge/townsim/buildingHistoryCompaction.ts, systems/worldforge/townsim/townSimRegistration.ts
- * Imports: 6 files
+ * Last Sync: 08/11/2026, 17:36:10
+ * Dependents: components/Worldforge/TownPlanView.tsx, devtools/buildingIdentityLab/buildingIdentityLabModel.ts, systems/worldforge/bridge/buildingOccupancy.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/interiorParts.ts, systems/worldforge/roster/generateTownRoster.ts, systems/worldforge/town/buildingPlotInput.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts, systems/worldforge/town/townBuildingVisit.ts, systems/worldforge/town/townPlanAdapter.ts, systems/worldforge/townsim/buildingHistoryCompaction.ts, systems/worldforge/townsim/townSimRegistration.ts
+ * Imports: 5 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -37,8 +37,7 @@ import {
   type SeedPath,
 } from '../seedPath';
 import type { Feet } from '../units';
-import { generateBuilding } from './generateBuilding';
-import type { RuralFamilyLayoutRecipe } from './ruralFamilyLayout';
+import { generateBuilding, type GenerateBuildingInput } from './generateBuilding';
 import { readObservedBuildingSource, type BuildingSourceContext } from './buildingSource';
 import type {
   BuildingBackstory,
@@ -77,8 +76,9 @@ export interface InteriorPlotInput {
   buildingType?: BuildingType;
   /** Founding household brief, present only after the population pass ran. */
   household?: HouseholdBrief;
-  /** Explicit fresh rural source recipe; retained foundations bypass it. */
-  householdLayoutRecipe?: RuralFamilyLayoutRecipe;
+  /** Explicit fresh household recipe; retained foundations bypass it. Town
+   * allocation must opt in deliberately after qualifying the complete site. */
+  householdLayoutRecipe?: GenerateBuildingInput['householdLayoutRecipe'];
   /** Regional architectural context; absent plots keep their style-less output. */
   style?: StyleContext;
   /** Optional replay/save override for the building's permanent history. */

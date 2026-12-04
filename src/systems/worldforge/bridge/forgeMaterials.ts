@@ -1,19 +1,3 @@
-// @dependencies-start
-/**
- * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
- *
- * Last Sync: 19/07/2026, 22:30:56
- * Dependents: components/DesignPreview/steps/PreviewBuilding3D.tsx, components/World3D/World3DScene.tsx, systems/world3d/buildingSceneModel.ts
- * Imports: 2 files
- *
- * MULTI-AGENT SAFETY:
- * If you modify exports/imports, re-run the sync tool to update this header:
- * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
- * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
- */
-// @dependencies-end
-
 /**
  * This file gives Worldforge surfaces stable texture names and loads those textures.
  *
@@ -26,6 +10,22 @@
  * Called by: World3DScene, buildingSceneModel, and PreviewBuilding3D
  * Depends on: the Forge asset service, resolved construction material names, and Three.js
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 09/11/2026, 13:24:43
+ * Dependents: components/World3D/World3DScene.tsx, systems/world3d/buildingSceneModel.ts
+ * Imports: 2 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
 
 import { useState, useEffect } from 'react';
 import * as THREE from 'three';
@@ -61,6 +61,8 @@ const WALL_MATERIAL_PATH: Readonly<Record<WallMaterial, string>> = {
   'tarred-board': 'wood/tarred-board',
   'timber-plaster': 'plaster/timber-frame',
   'brick-infill': 'brick/infill',
+  // Reuse the brick surface pattern; timber frames are separate geometry.
+  'brick-masonry': 'brick/infill',
   'round-log': 'wood/round-log',
   'hewn-log': 'wood/hewn-log',
   'wattle-daub': 'daub/wattle',

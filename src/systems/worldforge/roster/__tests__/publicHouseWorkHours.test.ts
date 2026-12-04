@@ -11,6 +11,14 @@ const keeper=(over:Partial<PublicHouseOccupant>={}):PublicHouseOccupant=>({
 });
 
 describe('source-linked public-house proprietor hours',()=>{
+ it('keeps an eligible recorded heir on the qualified evening shift regardless of their family role',()=>{
+  const heir=keeper({householdMemberId:'b9:child:0'}),before=structuredClone(heir);
+  for(const hour of [12,13,18,22])expect(occupantLocationAt(heir,hour)).toMatchObject({activity:'working',plotId:8});
+  expect(occupantLocationAt(heir,8)).toMatchObject({activity:'home',plotId:9});
+  expect(occupantLocationAt(heir,23)).toMatchObject({activity:'sleeping',plotId:9});
+  for(const over of [{ageBand:'child' as const},{retired:true}])expect(occupantDayRoutine({...heir,...over}).every(block=>block.activity!=='working')).toBe(true);
+  expect(heir).toEqual(before);
+ });
  it.each(['innkeeper','taverner'] as const)('keeps the %s on duty throughout the existing evening patron band',role=>{
   const person=keeper({publicHouseWorkRole:role});
   for(const hour of [12,17,18,19,22])expect(occupantLocationAt(person,hour)).toMatchObject({activity:'working',plotId:8});

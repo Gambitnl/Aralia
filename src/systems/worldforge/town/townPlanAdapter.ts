@@ -13,16 +13,18 @@
  * narrows finish quality, and each stable engine plot key receives a bounded
  * individual variant. Artifact ids and footprints remain unchanged because
  * businesses and interiors key on them.
+ * Explicit fresh household-site height receipts also survive re-adaptation;
+ * older detached source instructions retain their location-based variation.
  */
 
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
- * SHARED UTILITY: Multiple systems rely on these exports.
+ * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 01/11/2026, 06:37:15
- * Dependents: components/DesignPreview/steps/townMesh.ts, components/Worldforge/TownPlanView.tsx, devtools/buildingIdentityLab/buildingIdentityLabModel.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/town/canonicalTown.ts, systems/worldforge/townsim/buildingHistoryCompaction.ts, systems/worldforge/townsim/registerBurgMerchants.ts, systems/worldforge/townsim/townSimRegistration.ts
- * Imports: 11 files
+ * Last Sync: 09/11/2026, 01:39:23
+ * Dependents: components/DesignPreview/steps/townMesh.ts, components/Worldforge/TownPlanView.tsx, devtools/buildingIdentityLab/buildingIdentityLabModel.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/town/canonicalTown.ts, systems/worldforge/town/householdDistrictSites.ts, systems/worldforge/town/observedTownSource.ts, systems/worldforge/town/preparedHouseholdTown.ts, systems/worldforge/townsim/buildingHistoryCompaction.ts, systems/worldforge/townsim/registerBurgMerchants.ts, systems/worldforge/townsim/townSimRegistration.ts
+ * Imports: 12 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -47,6 +49,7 @@ import { detachedParcelInsets } from './detachedParcels';
 import { buildingTypeForRole } from '../interior/generateInterior';
 import { STREET_TIER_SPECS } from './streetRibbons';
 import { buildRuralHomesteadArtifacts } from './ruralHomesteadArtifacts';
+import { isRect } from './townLots';
 
 export interface TownPlanAdaptOptions {
   /** Fresh prototype only; callers must install rural cultivation/prop exclusions before physical use. */
@@ -59,7 +62,7 @@ export interface AdaptedTownPlan {
   /** Opt-in source lots in the same feet frame as plan; never inferred from a nearby house. */
   propParcels?: Array<{ plotId: number; polygon: Pt[] }>;
   /** Wall ring + gatehouses, plus the river water-gate breaks (TG7). */
-  walls: { ring: Pt[]; gatehouses: Pt[]; waterGates: Pt[] };
+  walls: { ring: Pt[]; gatehouses: Pt[]; waterGates: Pt[]; runPolicy?: 'closed-seam-v2' };
   /**
    * Intramural open land, carried through so 3D can plant a town's own trees
    * (bridge/townVegetation.ts). It rides here rather than on ArtifactTownPlan
@@ -363,6 +366,16 @@ function centroidHash01(poly: Pt[]): number {
 
 /** Storeys by role (taller civic/commercial), with deterministic ±1 for homes. */
 export function storeysForRole(role: string, poly: Pt[], ensemble?: BuildingEnsemble): number {
+  // Fresh household parcels already qualified this exact floor count. A new
+  // centroid must not erase beds/stairs by rerolling a detached home's height.
+  // Unknown receipts refuse; old instructions without one retain every branch.
+  if(ensemble?.heightRecipe!==undefined){
+    if(ensemble.heightRecipe!=='household-site-v1'||!Number.isInteger(ensemble.eaveStoreys)
+      ||ensemble.eaveStoreys<1||ensemble.eaveStoreys>3
+      ||((role==='temple'||role==='keep')&&ensemble.eaveStoreys!==3))
+      throw Error('Unsupported or invalid household-site height recipe.');
+    return ensemble.eaveStoreys;
+  }
   if (role === 'temple' || role === 'keep') return 3;
   // Rows and arcades share one eave target. Courtyard workshops also keep a
   // common low wall line; detached buildings retain individual variation.
@@ -455,7 +468,16 @@ export function toArtifactPlan(
     const districtKey = ward.architectureDistrict?.key ?? `wealth:${wealth}`;
     const districtLabel = ward.architectureDistrict?.label ?? `${wealth} quarter`;
     for (const pl of ward.plots) {
-      let quad = orientedQuad(pl.polygon, pl.ensemble);
+      if (pl.householdLayoutRecipe !== undefined && pl.householdLayoutRecipe !== 'household-demand-v1' && pl.householdLayoutRecipe !== 'household-demand-v2')
+        throw Error('The fresh plot uses an unsupported household recipe.');
+      // This explicit fitted recipe already owns its exact entrance edge.
+      // Bounding-box reordering would turn a clockwise home's back into its
+      // front. Preserve the authored quad; legacy adaptation stays unchanged.
+      const exactHousehold = pl.householdLayoutRecipe === 'household-demand-v1' || pl.householdLayoutRecipe === 'household-demand-v2';
+      if (exactHousehold && (!pl.polygon.every(p => p.length === 2 && p.every(Number.isFinite))
+        || !isRect(pl.polygon, 1e-6))) throw Error('The prepared household footprint is not rectangular.');
+      let quad = exactHousehold ? pl.polygon.map(([x,y]) => [x,y] as Pt) as [Pt,Pt,Pt,Pt]
+        : orientedQuad(pl.polygon, pl.ensemble);
       const [w, d] = quadSides(quad);
       if (Math.min(w, d) < MIN_PLOT_SIDE_FT) continue; // sub-tile sliver — skip
       // Keep wedge footprints inside their authored polygon. Runs after the
@@ -474,6 +496,10 @@ export function toArtifactPlan(
         role,
         storeys: storeysForRole(role, pl.polygon, pl.ensemble),
         ...(pl.ensemble ? { ensemble: { ...pl.ensemble } } : {}),
+        ...(pl.householdLayoutRecipe ? {householdLayoutRecipe:pl.householdLayoutRecipe} : {}),
+        // Preserve the current program with the authored plot. The ordinary
+        // input reader validates its identity; adaptation grants no adoption.
+        ...(pl.currentHouseholdProgram !== undefined ? {currentHouseholdProgram:structuredClone(pl.currentHouseholdProgram)} : {}),
         ...(family
           ? styleStamp(
               family,
@@ -660,6 +686,7 @@ export function toArtifactPlan(
     plan: { burgId, streets, courtyards, plots, ...(civicGrounds.length ? { civicGrounds } : {}), ...(rural?{ruralSources:rural.sources}:{}) },
     ...(options.retainPropParcels ? {propParcels} : {}),
     walls: {
+      ...(plan.walls.runPolicy ? {runPolicy: plan.walls.runPolicy} : {}),
       ring: plan.walls.ring,
       gatehouses: plan.walls.gatehouses,
       waterGates: plan.walls.waterGates ?? [],

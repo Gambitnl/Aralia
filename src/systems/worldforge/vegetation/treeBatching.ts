@@ -24,7 +24,23 @@
  * ============================================================================
  */
 
-import type { VegetationScatter } from '../../world3d/types';
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * SHARED UTILITY: Multiple systems rely on these exports.
+ *
+ * Last Sync: 08/11/2026, 14:18:51
+ * Dependents: components/World3D/World3DScene.tsx, components/World3D/vegetation/VegetationTreeField.tsx, components/World3D/water/canopyHeightField.ts, systems/worldforge/town/canopyTreeSurvey.ts, systems/worldforge/vegetation/grownTreeWiring.ts
+ * Imports: 4 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
+import type { VegetationScatter, VegetationSourceRef } from '../../world3d/types';
 import type { TreeSpecies } from './treeMeshGenerator';
 import { SPECIES_HEIGHT_M, TREE_SPECIES, VARIANTS_PER_SPECIES } from './treeMeshGenerator';
 import { partitionGrownTreeInstances, partitionTreeInstances } from './treeInstancePartition';
@@ -62,6 +78,9 @@ export interface TreeBatch {
 
 /** Flat, world-space instance data for an environment-biased grown tree draw call. */
 export interface GrownTreeBatch {
+  /** Draw-order references. Mixed old/new chunks retain null for unknown trees;
+   * an entirely legacy batch omits this channel. It grants no building rights. */
+  sourceRefs?: Array<VegetationSourceRef | null>;
   /** The biome key (replaces species as the primary aesthetic axis). */
   biome: string;
   variant: number;
@@ -96,6 +115,8 @@ interface Accumulator {
 }
 
 interface GrownAccumulator {
+  sourceRefs: Array<VegetationSourceRef | null>;
+  sawSourceRefs: boolean;
   biome: string;
   variant: number;
   castShadow: boolean;
@@ -198,11 +219,26 @@ export function buildGrownTreeBatches(
   inputs: readonly TreeBatchInput[],
 ): GrownTreeBatch[] {
   const accumulators = new Map<string, GrownAccumulator>();
+  const seenSources = new Set<string>();
   const keyOf = (biome: string, variant: number, castShadow: boolean) =>
     `${biome}|${variant}|${castShadow ? 'near' : 'far'}`;
 
   for (const input of inputs) {
     const { scatter, offset, castShadow } = input;
+    // Refuse incomplete or aliased opt-in identity before grouping changes order.
+    // Old chunks keep their existing behavior and omit the new channel.
+    if (scatter.sourceRefs !== undefined) {
+      if (scatter.sourceRefs.length !== scatter.positions.length / 3)
+        throw new Error('Tree source identity count does not match transforms');
+      for (const ref of scatter.sourceRefs) {
+        if (!ref || typeof ref.sourceKey !== 'string' || !ref.sourceKey.trim() ||
+          typeof ref.featureKey !== 'string' || !ref.featureKey.trim())
+          throw new Error('Invalid tree source identity');
+        const key = JSON.stringify([ref.sourceKey, ref.featureKey]);
+        if (seenSources.has(key)) throw new Error('Duplicate tree source identity');
+        seenSources.add(key);
+      }
+    }
     for (const bucket of partitionGrownTreeInstances(scatter)) {
       if (bucket.instanceIndices.length === 0) continue;
       const key = keyOf(bucket.biome, bucket.variant, castShadow);
@@ -210,6 +246,7 @@ export function buildGrownTreeBatches(
       if (!acc) {
         acc = {
           biome: bucket.biome, variant: bucket.variant, castShadow,
+          sourceRefs: [], sawSourceRefs: false,
           position: [], scale: [], rotation: [], color: [], sawColor: false,
         };
         accumulators.set(key, acc);
@@ -224,6 +261,9 @@ export function buildGrownTreeBatches(
           scatter.positions[i * 3 + 1] + offset[1],
           scatter.positions[i * 3 + 2] + offset[2],
         );
+        const ref = scatter.sourceRefs?.[i];
+        acc.sourceRefs.push(ref ? { ...ref } : null);
+        acc.sawSourceRefs ||= ref !== undefined;
         // Multiply individual scatter scale factor by the variant's measured height
         acc.scale.push(scatter.scales[i] * baseH);
         acc.rotation.push(scatter.rotations[i]);
@@ -242,6 +282,7 @@ export function buildGrownTreeBatches(
     const count = acc.scale.length;
     if (count === 0) continue;
     batches.push({
+      ...(acc.sawSourceRefs ? { sourceRefs: acc.sourceRefs } : {}),
       biome: acc.biome,
       variant: acc.variant,
       castShadow: acc.castShadow,

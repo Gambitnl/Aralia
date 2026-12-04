@@ -59,6 +59,10 @@ export function residentDoorRoutes(
   buildings: ResidentBuilding[],
   roster: TownRoster,
   boundsFeet: {x: number; y: number},
+  // Explicit source proposals only, in artifact feet. Normal generation keeps
+  // the original connectors until measured routes can be admitted deliberately.
+  // The graph fingerprint and original-route checks protect established saves.
+  doorApproaches?: ReadonlyMap<number, readonly Point[]>,
 ) {
   const prefix = `wf-plot-${burgId}-`;
   const doors = new Map<number, Point>();
@@ -71,7 +75,7 @@ export function residentDoorRoutes(
     doors.set(plotId, [(building.xM + door.x) / FT + boundsFeet.x, (building.zM + door.z) / FT + boundsFeet.y]);
     return {...building, frontDoorOffsetX: door.x, frontDoorOffsetZ: door.z};
   });
-  const streetGraph = buildStreetGraph(plan, doors);
+  const streetGraph = buildStreetGraph(plan, doors, doorApproaches);
   // GG-601: the errand slots decide each walk's last step, so they must be
   // set before the arrival delays below read the walk times.
   registerErrandGroups(streetGraph, roster.occupants);

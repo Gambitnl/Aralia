@@ -161,8 +161,9 @@ export function frameOverheardGossip(item: TownNewsItem, ageLabel?: string): str
  * the notice-tier to the boards, so this channel never overlaps with them.
  *
  * Returns the most recent gossip-tier item NOT in `recentlyHeardIds` — the ids
- * the player has already overheard within the caller's cooldown window. When
- * every gossip-tier item was recently heard, returns null: silence beats
+ * the player has already overheard within the caller's cooldown window, preferring
+ * an item whose event kind is not in `avoidKinds` so consecutive chatter stays varied.
+ * When every gossip-tier item was recently heard, returns null: silence beats
  * repetition (previously only the immediately-previous id was skipped, so a
  * two-item pool alternated the same two lines forever).
  *
@@ -173,12 +174,18 @@ export function pickOverheardGossip(
   town: TownSimState,
   currentDay: number,
   recentlyHeardIds?: ReadonlySet<number>,
+  avoidKinds?: ReadonlySet<LifeEventKind>,
 ): TownNewsItem | null {
   const gossip = selectTownNews(town, currentDay, { max: 24 }).filter(
     (i) => i.prominence === 'gossip',
   );
-  const fresh = gossip.find((g) => !recentlyHeardIds?.has(g.id));
-  return fresh ?? null;
+  const fresh = gossip.filter((g) => !recentlyHeardIds?.has(g.id));
+  if (fresh.length === 0) return null;
+  if (avoidKinds && avoidKinds.size > 0) {
+    const varied = fresh.find((g) => !avoidKinds.has(g.kind));
+    if (varied) return varied;
+  }
+  return fresh[0];
 }
 
 

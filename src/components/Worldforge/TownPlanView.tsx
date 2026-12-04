@@ -3,9 +3,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 29/10/2026, 01:45:09
+ * Last Sync: 09/11/2026, 01:09:30
  * Dependents: components/DesignPreview/steps/PreviewTown3D.tsx, components/MapPane.tsx, devtools/buildingIdentityLab/BuildingIdentityLab.tsx
- * Imports: 18 files
+ * Imports: 19 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -82,6 +82,8 @@ export interface TownPlanViewProps {
   onSelectPlot?: (plotId: number) => void;
   /** Currently selected building plot ID (stamped with a visual highlight). */
   selectedPlotId?: number;
+  /** Existing source name for the selected footprint; inspection grants no visit. */
+  selectedPlotLabel?: string;
   /** Authoritative artifact plan, containing exact plot IDs and oriented quads. */
   artifactPlan?: import('../../systems/worldforge/artifacts').TownPlan;
   /**
@@ -262,6 +264,7 @@ const WALL_MATERIAL_LABEL: Record<BuildingConstruction['wallMaterial'], string> 
   'tarred-board': 'Tarred boards',
   'timber-plaster': 'Timber and plaster',
   'brick-infill': 'Brick infill',
+  'brick-masonry': 'Brick masonry',
   'round-log': 'Round logs',
   'hewn-log': 'Hewn logs',
   'wattle-daub': 'Wattle and daub',
@@ -554,6 +557,7 @@ const TownPlanView: React.FC<TownPlanViewProps> = ({
   climate = 'temperate',
   onSelectPlot,
   selectedPlotId,
+  selectedPlotLabel,
   partyPosition,
   artifactPlan,
   water,
@@ -896,6 +900,10 @@ const TownPlanView: React.FC<TownPlanViewProps> = ({
     if (selectedPlotId === undefined) return null;
     return activeArtifactPlan?.plots.find(p => p.id === selectedPlotId)?.footprint ?? null;
   }, [selectedPlotId, activeArtifactPlan]);
+  const selectedCenter: Pt | null = selectedPoly?.length
+    ? [selectedPoly.reduce((sum, p) => sum + p[0], 0) / selectedPoly.length,
+      selectedPoly.reduce((sum, p) => sum + p[1], 0) / selectedPoly.length]
+    : null;
 
   // Native non-passive wheel listener so preventDefault works (React's onWheel
   // prop is passive — preventDefault is a no-op there and warns). Zoom anchors on
@@ -1307,6 +1315,20 @@ const TownPlanView: React.FC<TownPlanViewProps> = ({
           <path d={poly(selectedPoly)} fill="#ffe08a44" stroke="#ffe08a" strokeWidth={3}
             strokeLinejoin="round" vectorEffect="non-scaling-stroke" pointerEvents="none" data-testid="town-selected-highlight" />
         )}
+        {/* A dense town can reduce the selected inn to a few pixels. Anchor its
+            existing name to that exact footprint, keeping the cue readable while
+            zooming. This pointer cannot consume movement or building clicks. */}
+        {selectedCenter && selectedPlotLabel?.trim() && <g role="img"
+          aria-label={`Selected destination: ${selectedPlotLabel}`}
+          transform={`translate(${selectedCenter[0]},${selectedCenter[1]}) scale(${1 / view.k})`}
+          pointerEvents="none" data-testid="town-selected-destination">
+          <title>{selectedPlotLabel}</title>
+          <circle r={5} fill="#ffe08a" stroke="#1c150a" strokeWidth={2} />
+          <path d="M0,-7V-22" fill="none" stroke="#1c150a" strokeWidth={4} />
+          <text x={0} y={-27} textAnchor="middle" fontFamily="Georgia, serif" fontSize={13}
+            fontWeight={700} fill="#ffe08a" stroke="#1c150a" strokeWidth={4}
+            paintOrder="stroke" strokeLinejoin="round">{selectedPlotLabel}</text>
+        </g>}
         {/* Hover highlight — drawn last so it sits above the building it traces. */}
         {hover && (
           <path d={poly(hover.poly)} fill="#fff3" stroke="#ffe08a" strokeWidth={2.5}

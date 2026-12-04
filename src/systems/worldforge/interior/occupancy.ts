@@ -36,8 +36,8 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 01/11/2026, 01:28:58
- * Dependents: components/DesignPreview/steps/PreviewBlueprint.tsx, components/Worldforge/townBuildingVisit.ts, devtools/buildingIdentityLab/BuildingIdentityLab.tsx, devtools/buildingIdentityLab/PreviewBuilding3D.tsx, systems/world3d/buildingSceneModel.ts, systems/worldforge/bridge/buildingOccupancy.ts, systems/worldforge/bridge/institutionOccupancy.ts, systems/worldforge/bridge/interiorParts.ts, systems/worldforge/interior/activityPositions.ts, systems/worldforge/interior/householdLayoutReferences.ts, systems/worldforge/interior/renderBlueprintSvg.ts
+ * Last Sync: 07/11/2026, 01:06:59
+ * Dependents: components/DesignPreview/steps/PreviewBlueprint.tsx, devtools/buildingIdentityLab/BuildingIdentityLab.tsx, devtools/buildingIdentityLab/PreviewBuilding3D.tsx, systems/world3d/buildingSceneModel.ts, systems/worldforge/bridge/buildingOccupancy.ts, systems/worldforge/bridge/institutionOccupancy.ts, systems/worldforge/bridge/interiorParts.ts, systems/worldforge/interior/activityPositions.ts, systems/worldforge/interior/excavatedHome.ts, systems/worldforge/interior/householdLayoutReferences.ts, systems/worldforge/interior/renderBlueprintSvg.ts, systems/worldforge/interior/stationPose.ts, systems/worldforge/town/townBuildingVisit.ts
  * Imports: 5 files
  *
  * MULTI-AGENT SAFETY:
@@ -54,9 +54,9 @@ import type {
   BlueprintRoom,
 } from './blueprintTypes';
 import type { Household } from '../town/household';
-import { memberTag } from '../town/householdBrief';
+import { memberTag, householdMemberSlot } from '../town/householdBrief';
 import { placeActivityStations } from './activityPositions';
-import {workHoursForRole,type PublicHouseWorkRole} from '../roster/workHours';
+import {householdMiddayMealHour,workHoursForRole,type PublicHouseWorkRole} from '../roster/workHours';
 
 export interface RoomClaim {
   slotTag: string;
@@ -207,7 +207,7 @@ function tagToMember(household: Household): Map<string, number> {
     const role = m.role;
     const n = counters.get(role) ?? 0;
     counters.set(role, n + 1);
-    const tag = memberTag(role, n);
+    const tag = m.memberId !== undefined ? householdMemberSlot(household,i) : memberTag(role, n);
     map.set(tag, i);
   });
   return map;
@@ -589,6 +589,7 @@ export function computeOccupancy(
   opts: { worksAtHome: boolean; workplaceOnly?: boolean; publicHouseWorkRole?: PublicHouseWorkRole },
 ): BuildingOccupancy {
   const members = household.members;
+  const middayMealHour = householdMiddayMealHour(household.homeId);
   const tagMap = tagToMember(household);
   const { claims, roomByMember, levelByMember } = resolveClaims(plan, household, tagMap);
 
@@ -645,7 +646,11 @@ export function computeOccupancy(
         (m.role === 'head' || m.role === 'spouse');
       const publicHouseKeeper = !!opts.publicHouseWorkRole && m.role === 'head' && !isChild && !retired;
       const workHours = workHoursForRole(publicHouseKeeper ? opts.publicHouseWorkRole : undefined);
-      const onDuty = hour >= workHours.start && hour < workHours.end;
+      // Share the street schedule's staggered family meal. A separate shop
+      // drops its keeper for this hour; business attendance reads these same
+      // work stations and therefore cannot sell through an unattended counter.
+      const onDuty = hour >= workHours.start && hour < workHours.end
+        && (publicHouseKeeper || hour !== middayMealHour);
 
       // A proprietor's family identifies ownership, not a second residence.
       // A separate business admits only its active owner during the work band;
@@ -680,8 +685,9 @@ export function computeOccupancy(
           : outStation(i, hour));
         continue;
       }
-      // Meals at 07 and 18 at the shared table for those who are home.
-      if (hour === 7 || hour === 18) {
+      // Use the existing real meal station for breakfast, lunch and supper.
+      // This supplies an activity/route target, not invented food or spending.
+      if (hour === 7 || hour === middayMealHour || hour === 18) {
         row.push(homeStation(i, hour, 'meal', meals[i]));
         continue;
       }

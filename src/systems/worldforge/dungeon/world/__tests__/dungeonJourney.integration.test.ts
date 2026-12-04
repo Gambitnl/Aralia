@@ -16,7 +16,9 @@
  * and the normal save/load service.
  */
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {installBrowserLocksFixture} from '../../../../../services/saveLoad/__tests__/browserLocksFixture';
+import {releasePlaySession} from '../../../../../services/saveLoad/playSession';
 import type { AppAction } from '../../../../../state/actionTypes';
 import { worldReducer } from '../../../../../state/reducers/worldReducer';
 import * as SaveLoadService from '../../../../../services/saveLoadService';
@@ -131,7 +133,10 @@ function walkCanonicalRoute(plan: DungeonPlan, start: Cell, target: Cell): Cell[
 // ============================================================================
 
 describe('production dungeon journey integration', () => {
+  afterEach(()=>releasePlaySession());
   beforeEach(() => {
+    releasePlaySession();
+    installBrowserLocksFixture();
     localStorage.clear();
     sessionStorage.clear();
     SaveLoadService.refreshSaveSlotIndex();
@@ -141,7 +146,7 @@ describe('production dungeon journey integration', () => {
     const entrance = realWorldEntrance();
     const returnContext = returnContextFor(entrance);
     const entry = createDungeonEntry(entrance, returnContext);
-    const levels = buildDungeonLevelStack(entry.identity, entry.plan, WORLD_SEED);
+    const levels = buildDungeonLevelStack(entry.identity, entry.plan, WORLD_SEED,entry.source);
 
     // Entry must carry the world-authored identity and exact return point into the canonical plan.
     expect(entry.identity).toEqual({
@@ -150,12 +155,13 @@ describe('production dungeon journey integration', () => {
     });
     expect(entry.returnContext).toEqual(returnContext);
     expect(levels).toHaveLength(DUNGEON_LEVEL_COUNT);
-    expect(levels[0].plan).toBe(entry.plan);
+    expect(levels[0].plan).toEqual(entry.plan);
 
-    let state: GameState = { ...createMockGameState(), worldSeed: WORLD_SEED };
+    let state: GameState = { ...createMockGameState(), worldSeed: WORLD_SEED,
+      playerCell:{cellId:entrance.cellId,localeCoords:null},currentLocationId:`cell_${entrance.cellId}` };
     state = applyWorldAction(state, {
       type: 'DUNGEON_ENTERED',
-      payload: { identity: entry.identity },
+      payload: { identity: entry.identity,source:entry.source },
     });
 
     // Walk the shared floor graph to one authored cache and report its stable interaction key to
@@ -255,12 +261,14 @@ describe('production dungeon journey integration', () => {
     expect(state.dungeonExpeditions?.[entry.identity.dungeonId]?.visitPhase).toBe('retreated');
 
     const saved = await SaveLoadService.saveGame(state, JOURNEY_SAVE_SLOT);
-    expect(saved.success).toBe(true);
+    expect(saved.success,saved.message).toBe(true);
     const loaded = await SaveLoadService.loadGame(JOURNEY_SAVE_SLOT);
     expect(loaded.success).toBe(true);
     if (!loaded.data) throw new Error('Dungeon journey save loaded without game state.');
 
     const loadedRecord = loaded.data.dungeonExpeditions?.[entry.identity.dungeonId];
+    expect(loadedRecord?.source).toEqual(entry.source);
+    expect(loaded.data.playerCell).toEqual(state.playerCell);
     expect(loadedRecord?.identity).toEqual(entry.identity);
     expect(loadedRecord?.completion).toBe('completed');
     expect(loadedRecord?.progress.claimedTreasureIds).toEqual([treasure.eventId]);
@@ -273,17 +281,18 @@ describe('production dungeon journey integration', () => {
     ]);
     expect(loaded.data.clearedDungeons).toEqual([entry.identity.seedPath]);
 
-    // Re-enter through the same world attachment, not a serialized plan. Regeneration must recover
-    // the same root and child identities while the reducer advances only visit metadata.
-    const revisitedEntry = createDungeonEntry(entrance, returnContext);
+    // The world doorway stays the entry address, while the retained plans own its interior.
+    // Returning must not ask the current atlas to reconstruct the entered geometry or occupants.
+    const revisitedEntry = createDungeonEntry(entrance, returnContext,loadedRecord?.source,false);
     const revisitedLevels = buildDungeonLevelStack(
       revisitedEntry.identity,
       revisitedEntry.plan,
       WORLD_SEED,
+      revisitedEntry.source,
     );
     const revisitedState = applyWorldAction(loaded.data, {
       type: 'DUNGEON_ENTERED',
-      payload: { identity: revisitedEntry.identity },
+      payload: { identity: revisitedEntry.identity,source:revisitedEntry.source },
     });
     const revisitedRecord = revisitedState.dungeonExpeditions?.[entry.identity.dungeonId];
 
@@ -339,7 +348,8 @@ describe('production dungeon journey integration', () => {
     // missing transition coordinate to teleport beyond DungeonPlan collision.
     expect(dungeonPathBetweenCells(entry.plan, start, { x: -1, y: -1 })).toEqual([]);
 
-    const baseState: GameState = { ...createMockGameState(), worldSeed: WORLD_SEED };
+    const baseState: GameState = { ...createMockGameState(), worldSeed: WORLD_SEED,
+      playerCell:{cellId:entrance.cellId,localeCoords:null},currentLocationId:`cell_${entrance.cellId}` };
     expect(worldReducer(baseState, {
       type: 'DUNGEON_COMPLETED',
       payload: { dungeonId: entry.identity.dungeonId },
@@ -373,7 +383,7 @@ describe('production dungeon journey integration', () => {
     };
 
     const saved = await SaveLoadService.saveGame(malformedState, BROKEN_LINK_SAVE_SLOT);
-    expect(saved.success).toBe(true);
+    expect(saved.success,saved.message).toBe(true);
     const loaded = await SaveLoadService.loadGame(BROKEN_LINK_SAVE_SLOT);
     expect(loaded.success).toBe(true);
     expect(

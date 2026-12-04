@@ -266,6 +266,24 @@ describe('AtlasSvgView', () => {
     expect(container.querySelector('[data-testid="atlas-cell-info"]')).toBeTruthy();
   });
 
+
+  it('centers an explicit marker focus without picking a cell or snapping back after a highlight', async () => {
+    const pick=vi.fn(),marker={x:5,y:5};
+    const {getByTestId,getByRole,rerender}=render(<AtlasSvgView atlas={stub} width={300} height={300} marker={marker} onPickCell={pick}/>);
+    const focused=()=>getByTestId('atlas-player-marker').getAttribute('transform');
+    rerender(<AtlasSvgView atlas={stub} width={300} height={300} marker={marker} markerFocusToken={1} onPickCell={pick}/>);
+    expect(focused()).toBe('translate(150,150)');
+    fireEvent.click(getByRole('button',{name:/^Fit world$/}));
+    const away=focused();expect(away).not.toBe('translate(150,150)');
+    rerender(<AtlasSvgView atlas={stub} width={300} height={300} marker={marker} markerFocusToken={1} pulseToken={9} onPickCell={pick}/>);
+    expect(focused()).toBe(away);
+    await act(async () => { fireEvent.click(getByRole('button',{name:/^Globe$/})); });
+    rerender(<AtlasSvgView atlas={stub} width={300} height={300} marker={marker} markerFocusToken={2} pulseToken={9} onPickCell={pick}/>);
+    expect(getByRole('button',{name:/^Map$/})).toHaveAttribute('aria-pressed','true');
+    expect(focused()).toBe('translate(150,150)');
+    expect(pick).not.toHaveBeenCalled();
+  });
+
   it('renders a discovery pin per markers entry (SP4 atlas pins)', () => {
     const { container } = render(
       <AtlasSvgView atlas={stub} width={300} height={300} markers={[{ x: 10, y: 20, label: 'Cave' }, { x: 30, y: 40 }]} />,

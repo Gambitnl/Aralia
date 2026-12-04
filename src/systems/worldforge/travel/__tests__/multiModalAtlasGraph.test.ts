@@ -107,6 +107,12 @@ function makeOpenWaterAtlas(): FmgAtlasResult {
 // One fixture unit = 3 miles, stated as km for distanceScale (GG-519).
 const THREE_MILES_IN_KM = 3 / 0.621371;
 
+it('declares the existing mixed consequence policy only when sea capability is enabled',()=>{
+  const atlas=makePortedIslandAtlas();
+  expect(buildMultiModalAtlasGraph(atlas,{sea:null}).encounterMedium).toBeUndefined();
+  expect(buildMultiModalAtlasGraph(atlas,{sea:{kind:'ferry',speedMph:5}}).encounterMedium).toBe('mixed');
+});
+
 describe('buildFerryLaneCells', () => {
   it('collects only generated sea-route cells', () => {
     const lanes = buildFerryLaneCells(makePortedIslandAtlas());

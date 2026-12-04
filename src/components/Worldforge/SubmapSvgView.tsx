@@ -1,3 +1,19 @@
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 08/11/2026, 01:53:15
+ * Dependents: components/MapPane.tsx, components/World3D/World3DDemo.tsx
+ * Imports: 6 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   pointInPolygon,
@@ -8,6 +24,7 @@ import type { RoutePlan } from '../../systems/travel/routePlanning';
 import { formatRouteSummary, dangerRating } from '../../systems/travel/travelReadout';
 import { useDrillLayers } from './useDrillLayers';
 import DrillLayerPanel from './DrillLayerPanel';
+import {readMapViewport, rememberMapViewport, type MapViewportMemory} from './mapViewportMemory';
 
 /** Muted parchment-toned fills per sub-biome (keeps the atlas palette family). */
 const BIOME_TINT: Record<string, string> = {
@@ -29,6 +46,8 @@ const BIOME_TINT: Record<string, string> = {
 const biomeFill = (biome?: string): string => (biome && BIOME_TINT[biome]) || '#d6e1c6';
 
 export interface SubmapSvgViewProps {
+  /** Parent-owned browsing camera; never a travel destination or saved body. */
+  viewMemory?: MapViewportMemory<{x: number; y: number; k: number}>;
   model: SubmapModel;
   width?: number;
   height?: number;
@@ -59,7 +78,7 @@ const cellCentroid = (pts: Array<readonly [number, number]>): [number, number] =
  * fit-to-view + manual pan/zoom and click-to-drill. Clicking a cell resolves it
  * by point-in-polygon and reports its siteIndex so the host can recurse.
  */
-const SubmapSvgView: React.FC<SubmapSvgViewProps> = ({ model, width = 900, height = 560, onPickCell, playerCellIndex = null, travelActive = false, planRoute, transportLabel = 'on foot', prefsScope }) => {
+const SubmapSvgView: React.FC<SubmapSvgViewProps> = ({ model, width = 900, height = 560, onPickCell, playerCellIndex = null, travelActive = false, planRoute, transportLabel = 'on foot', prefsScope, viewMemory }) => {
   const { layers, toggle } = useDrillLayers(prefsScope);
   const bounds = useMemo(() => polygonBounds(model.boundary), [model]);
   const fit = useMemo(() => {
@@ -74,8 +93,9 @@ const SubmapSvgView: React.FC<SubmapSvgViewProps> = ({ model, width = 900, heigh
     };
   }, [bounds, width, height]);
 
-  const [view, setView] = useState(fit);
-  useEffect(() => setView(fit), [fit]);
+  const [view, setView] = useState(() => readMapViewport(viewMemory, width, height) ?? fit);
+  useEffect(() => setView(readMapViewport(viewMemory, width, height) ?? fit), [fit, viewMemory, width, height]);
+  useEffect(() => { rememberMapViewport(viewMemory, view, width, height); }, [viewMemory, view, width, height]);
   const drag = useRef<{ x: number; y: number } | null>(null);
   const downPos = useRef<{ x: number; y: number } | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);

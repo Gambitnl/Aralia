@@ -66,3 +66,42 @@ describe('household — lazy named family', () => {
     expect(again).toEqual(wealthy);
   });
 });
+
+import {lifespanForRace,residentAgeBand,childbearingWindow} from '../../townsim/lifespans';
+import {TOWNSFOLK_RACES} from '../../roster/family';
+
+describe('explicit fresh ancestry-lifespan household ages',()=>{
+ it('keeps the omitted and explicit legacy recipes exact',()=>{
+  for(let i=0;i<40;i++)expect(generateHousehold(seed,'compat:'+i,5,'townhouse',undefined,'wealthy','legacy-human'))
+   .toEqual(generateHousehold(seed,'compat:'+i,5,'townhouse',undefined,'wealthy'));
+ });
+ it('preserves identities and roles while making founding and later-life ages agree',()=>{
+  const races=new Set<string>();let mixed=0,children=0;
+  for(let i=0;i<400;i++){
+   const home='age-matrix:'+i,old=generateHousehold(seed,home,6,i%2?'tenement':'townhouse',undefined,'wealthy'),
+    fresh=generateHousehold(seed,home,6,i%2?'tenement':'townhouse',undefined,'wealthy','ancestry-lifespan-v1');
+   expect(fresh.agePolicyRevision).toBe(1);
+   expect(fresh.members.map(({age,ageBand,...m})=>m)).toEqual(old.members.map(({age,ageBand,...m})=>m));
+   expect(fresh).toEqual(generateHousehold(seed,home,6,i%2?'tenement':'townhouse',undefined,'wealthy','ancestry-lifespan-v1'));
+   const parents=fresh.members.filter(m=>m.role==='head'||m.role==='spouse');
+   if(parents.length===2&&parents[0].race!==parents[1].race)mixed++;
+   for(const m of fresh.members){
+    races.add(m.race);expect(m.age).toBeGreaterThanOrEqual(0);
+    expect(m.age).toBeLessThan(lifespanForRace(m.race).maxAge);
+    expect(m.ageBand).toBe(residentAgeBand(m.age,m.race,'ancestry-lifespan-v1'));
+    if(m.role==='servant')expect(m.ageBand).toBe('adult');
+    if(m.role!=='child')continue;children++;
+    expect(m.ageBand).toBe('child');
+    for(const p of parents){
+     const bornAt=p.age-m.age,window=childbearingWindow(p.race);
+     expect(bornAt).toBeGreaterThanOrEqual(window.min);
+     expect(bornAt).toBeLessThanOrEqual(window.max);
+    }
+   }
+  }
+  expect(races.size).toBe(new Set(TOWNSFOLK_RACES).size);expect(mixed).toBeGreaterThan(0);expect(children).toBeGreaterThan(0);
+ });
+ it('does not silently accept an unknown founding policy',()=>{
+  expect(()=>generateHousehold(seed,'bad-policy',4,'cottage',undefined,'common','future-policy' as never)).toThrow(/policy/i);
+ });
+});

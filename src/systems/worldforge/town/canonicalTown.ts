@@ -15,6 +15,11 @@
  * once (atlas px) and scaling the geometry sidesteps that entirely: identity is
  * guaranteed because there is one generator call per (atlas, burgId).
  *
+ * Runtime boundary: sharing a recipe/cache does not prove cross-runtime
+ * identity. Near-collinear lot decisions can differ between runtimes. A
+ * supplied observedTownSource now precedes both recipe caches and adaptation;
+ * absent observations retain the existing recipe without a continuity claim.
+ *
  * IDENTITY PRECONDITION: 2D and 3D must pass the SAME atlas. A burgId only means
  * the same burg within one FMG world. See the call sites for how the atlas is
  * sourced.
@@ -25,9 +30,9 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 02/11/2026, 16:40:51
- * Dependents: components/DesignPreview/steps/PreviewTown3D.tsx, components/MapPane.tsx, components/Worldforge/AtlasDemo.tsx, devtools/buildingIdentityLab/buildingIdentityLabModel.ts, hooks/useTownCrierAnnouncements.ts, state/reducers/townReducer.ts, systems/gameplay/lodging.ts, systems/religion/worldforgeTemple.ts, systems/social/npcInstitutionStatements.ts, systems/travel/npcLocalDirections.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/legacySubmapBridge.ts, systems/worldforge/leaf3d/atlasGroundRestore.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts, systems/worldforge/town/townBuildingVisit.ts, systems/worldforge/town/townMapPosition.ts, systems/worldforge/townsim/buildingHistoryCompaction.ts, systems/worldforge/townsim/registerBurgMerchants.ts, systems/worldforge/townsim/townSimRegistration.ts
- * Imports: 18 files
+ * Last Sync: 09/11/2026, 17:11:05
+ * Dependents: components/DesignPreview/steps/PreviewTown3D.tsx, components/MapPane.tsx, devtools/buildingIdentityLab/buildingIdentityLabModel.ts, hooks/useTownCrierAnnouncements.ts, state/reducers/townReducer.ts, systems/gameplay/lodging.ts, systems/religion/worldforgeTemple.ts, systems/social/npcInstitutionStatements.ts, systems/travel/npcLocalDirections.ts, systems/world3d/freshHouseholdWorld.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/legacySubmapBridge.ts, systems/worldforge/leaf3d/atlasGroundRestore.ts, systems/worldforge/leaf3d/atlasSurveyArtifacts.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts, systems/worldforge/town/preparedHouseholdTown.ts, systems/worldforge/town/townBuildingVisit.ts, systems/worldforge/town/townMapPosition.ts, systems/worldforge/townsim/buildingHistoryCompaction.ts, systems/worldforge/townsim/registerBurgMerchants.ts, systems/worldforge/townsim/townSimRegistration.ts
+ * Imports: 19 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -36,9 +41,10 @@
  */
 // @dependencies-end
 
+import {readObservedTownSourceSync} from './observedTownSource';
 import {generateTownPlan as generateTownLayoutV1} from './townLayoutV1';
 import { planRuralHomesteads } from './ruralHomesteads';
-import {CURRENT_TOWN_LAYOUT_REVISION, CELL_AFFINE_TOWN_LAYOUT_REVISION, RURAL_HOUSEHOLD_TOWN_LAYOUT_REVISION, requireTownLayoutRevision, type TownLayoutRevision} from './townLayoutRevision';
+import {CURRENT_TOWN_LAYOUT_REVISION, CELL_AFFINE_TOWN_LAYOUT_REVISION, RURAL_HOUSEHOLD_TOWN_LAYOUT_REVISION, JOINED_WALL_TOWN_LAYOUT_REVISION, requireTownLayoutRevision, type TownLayoutRevision} from './townLayoutRevision';
 import { generateTownPlan, typologyForPopulation, type TownPlan, type TownWard, type TownTypology } from './townEngine';
 import { townSpanFtForPeople, POPULATION_RATE, CANON_TOWN_SPAN } from './townScale';
 import { polygonBounds, type Pt } from '../submap/submapEngine';
@@ -167,7 +173,15 @@ export function getCanonicalTownPlan(
   worldSeed: number,
   burgId: number,
   layoutRevision: TownLayoutRevision = CURRENT_TOWN_LAYOUT_REVISION,
+  observedTownSource?: unknown,
 ): TownPlan {
+  // A saved observation wins BEFORE recipe caches. Validate every supplied
+  // record; a stale cache must not hide corruption or substitute today's town.
+  if(observedTownSource!==undefined){
+    const read=readObservedTownSourceSync(observedTownSource,{worldSeed,burgId,layoutRevision});
+    if(read.status!=='ready')throw Error(read.status==='rejected'?read.reason:'The retained town source is missing.');
+    return read.source.normalized;
+  }
   // One Atlas may be read under different saved layout revisions. Neither
   // revision nor the seed may inherit whichever plan reached the cache first.
   const revision = requireTownLayoutRevision(layoutRevision);
@@ -238,6 +252,9 @@ export function getCanonicalTownPlan(
   if (revision === RURAL_HOUSEHOLD_TOWN_LAYOUT_REVISION) {
     plan.ruralHomesteads = planRuralHomesteads(plan, seed, townSpanFtForBurg(atlas, burgId) / CANON_TOWN_SPAN);
   }
+  // Version the physical wall change without rerolling plots or founding
+  // households. Retained observations are read before this recipe selection.
+  if (revision === JOINED_WALL_TOWN_LAYOUT_REVISION) plan.walls.runPolicy = 'closed-seam-v2';
   perBurg.set(key, plan);
   return plan;
 }
@@ -491,6 +508,7 @@ export function transformTownPlan(plan: TownPlan, k: number, dx = 0, dy = 0): To
     // map shows inside the walls are the same parcels the 3D town stands on.
     openLand: plan.openLand.map((o) => ({ ...o, polygon: mapPoly(o.polygon, k, dx, dy) })),
     walls: {
+      ...(plan.walls.runPolicy ? {runPolicy: plan.walls.runPolicy} : {}),
       ring: mapPoly(plan.walls.ring, k, dx, dy),
       gatehouses: mapPoly(plan.walls.gatehouses, k, dx, dy),
       // TG7: carry the river↔wall crossing points through the transform so the 3D
@@ -553,8 +571,19 @@ export function canonicalArtifactTownForSiteFromAtlas(
   worldSeed: number,
   site: RegionTownSite,
   layoutRevision: TownLayoutRevision = CURRENT_TOWN_LAYOUT_REVISION,
-  options: TownPlanAdaptOptions = {},
+  options: TownPlanAdaptOptions & {observedTownSource?:unknown} = {},
 ): AdaptedTownPlan & { family: StyleFamily } {
+  if(options.observedTownSource!==undefined){
+    const read=readObservedTownSourceSync(options.observedTownSource,{worldSeed,burgId:site.burgId,layoutRevision});
+    if(read.status!=='ready')throw Error(read.status==='rejected'?read.reason:'The retained town source is missing.');
+    const original=read.source.site.envelope,current=site.envelope;
+    // Feet geometry belongs to its original placement. A neighboring survey
+    // may have different road-entry hints, but cannot relocate this town or
+    // rerun adaptation/lot filtering to make a mismatched frame seem valid.
+    if(original.x!==current.x||original.y!==current.y||original.width!==current.width||original.height!==current.height)
+      throw Error('The retained town belongs to another placement. The original source was preserved.');
+    return read.source.adapted;
+  }
   const burg = atlas.pack.burgs?.[site.burgId];
   if (!burg || burg.removed || !burg.i) {
     throw new Error(`Cannot resolve canonical Atlas burg ${site.burgId} in world ${worldSeed}`);

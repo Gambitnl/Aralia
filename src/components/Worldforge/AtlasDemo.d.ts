@@ -53,6 +53,8 @@ export declare function measureAtlasDemoMapSize(rect: {
 export declare const atlasDemoBreadcrumbClassName = "absolute top-20 left-2 right-2 z-20 flex max-w-[calc(100%-1rem)] flex-col items-start gap-1 px-3 py-2 bg-gray-900/85 backdrop-blur-md border border-gray-800 rounded-lg text-xs select-none shadow-xl sm:top-3 sm:left-auto sm:right-3 sm:max-w-[calc(100%-1.5rem)] sm:flex-row sm:items-center sm:gap-4";
 export declare const atlasDemoBreadcrumbIdentityClassName = "flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 font-mono text-gray-400";
 export declare const atlasDemoBreadcrumbHintClassName = "flex max-w-full items-start gap-1.5 text-[10px] text-gray-500 sm:items-center";
+export declare function atlasDemoOptionsSectionClassName(viewMode: 'atlas' | 'region' | 'local' | 'ground'): string;
+export declare function atlasDemoBreadcrumbPlacementClassName(viewMode: 'atlas' | 'region' | 'local' | 'ground', embeddedInGame: boolean): string;
 export interface AtlasHierarchyCrumb {
     tier: 'world' | 'cell' | 'region' | 'local' | 'town' | 'ground';
     label: string;

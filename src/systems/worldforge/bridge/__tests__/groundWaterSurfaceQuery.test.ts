@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { inspectGroundWater, publishedGroundWaterSurfaceYAt } from '../groundWaterSurfaceQuery';
+import { inspectGroundWater, inspectGroundWaterFootprint, publishedGroundWaterSurfaceYAt } from '../groundWaterSurfaceQuery';
 import { sampleGroundChunk, type GroundWorld } from '../groundChunkLoader';
 import { buildWaterMesh } from '../../../world3d/waterGeometry';
 import { metersToHeight, WORLD3D_CONFIG } from '../../../world3d/config';
@@ -29,6 +29,36 @@ function renderedOracle(source: GroundWorld) {
 }
 
 describe('published ground water surface admission', () => {
+  it('finds published water inside a footprint even when its center and four corners are dry', () => {
+    const source=ground({waterBodies:[{kind:'lake',surfaceY:2,pointsM:[
+      {x:20.13,z:18.05},{x:20.17,z:18.05},{x:20.17,z:18.15},{x:20.13,z:18.15},
+    ]}]});
+    const body={minXM:-.3,maxXM:.3,minZM:-.2,maxZM:.2,yawRad:0},before=JSON.stringify(source);
+    for(const [x,z]of [[20,18],[19.7,17.8],[19.7,18.2],[20.3,17.8],[20.3,18.2]])
+      expect(publishedGroundWaterSurfaceYAt(source,x,z)).toBeUndefined();
+    expect(inspectGroundWaterFootprint(source,{xM:20,zM:18},body)).toEqual({status:'valid',surfaceY:2});
+    expect(JSON.stringify(source)).toBe(before);
+  });
+  it('queries the whole footprint across a clipped chunk seam without changing source geometry', () => {
+    const source=ground({waterBodies:[{kind:'lake',surfaceY:4,pointsM:[
+      {x:127.99,z:20},{x:128.01,z:20},{x:128.01,z:20.1},{x:127.99,z:20.1},
+    ]}]});
+    const f={minXM:-.4,maxXM:.4,minZM:-.2,maxZM:.2,yawRad:0};
+    expect(inspectGroundWaterFootprint(source,{xM:127.8,zM:20.05},f)).toEqual({status:'valid',surfaceY:4});
+    expect(inspectGroundWaterFootprint(source,{xM:126,zM:20.05},f)).toEqual({status:'valid',surfaceY:undefined});
+  });
+  it('refuses an unresolved ribbon inside an asymmetric footprint whose center and corners are outside it', () => {
+    const source=ground({rivers:[{points:[{x:20,z:20},{x:20,z:22}],widthM:.01}]});
+    const f={minXM:-10,maxXM:0,minZM:-2,maxZM:2,yawRad:0};
+    for(const [x,z]of [[26,21],[16,19],[16,23],[26,19],[26,23]])expect(inspectGroundWater(source,x,z).status).toBe('valid');
+    expect(inspectGroundWaterFootprint(source,{xM:26,zM:21},f)).toMatchObject({status:'unavailable'});
+  });
+  it('keeps malformed and overlarge footprint queries unavailable rather than dry', () => {
+    const f={minXM:-.3,maxXM:.3,minZM:-.2,maxZM:.2,yawRad:0};
+    expect(inspectGroundWaterFootprint(ground(),{xM:0,zM:0},{...f,yawRad:NaN})).toMatchObject({status:'unavailable'});
+    expect(inspectGroundWaterFootprint(ground(),{xM:0,zM:0},
+      {...f,minXM:-1e6,maxXM:1e6,minZM:-1e6,maxZM:1e6})).toMatchObject({status:'unavailable'});
+  });
   it('does not call a carved channel dry when the coarse chunk corners are all above its waterline', () => {
     // This is the played Todtnau failure class: corner-only terrain sampling
     // erases the bed and drops every query triangle while water remains visible.
@@ -92,6 +122,8 @@ describe('published ground water surface admission', () => {
       { kind: 'river', pointsM: square, surfaceY: 100, drawnByRiverRibbon: true },
     ] });
     expect(publishedGroundWaterSurfaceYAt(source, 35, 35)).toBeCloseTo(7, 6);
+    expect(inspectGroundWaterFootprint(source,{xM:35,zM:35},
+      {minXM:-.4,maxXM:.4,minZM:-.2,maxZM:.2,yawRad:Math.PI/4})).toEqual({status:'valid',surfaceY:7});
     expect(publishedGroundWaterSurfaceYAt(source, 60, 35)).toBeUndefined();
   });
 

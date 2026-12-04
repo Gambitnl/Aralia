@@ -251,6 +251,9 @@ export function buildMultiModalAtlasGraph(
   };
 
   return {
+    // Mixed trips keep their established sea-table route policy until the
+    // combined land/sea consequence model is qualified through actual play.
+    ...(opts.sea ? { encounterMedium: 'mixed' as const } : {}),
     neighbors: (cell) =>
       (cells.c?.[cell] ?? []).filter((neighbor) => {
         if (!canEnter(neighbor)) return false;

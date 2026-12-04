@@ -11,11 +11,13 @@ vi.mock('../../../systems/companions/companionWorldActivitySource', () => ({
 
 // Heavy SVG atlas → stub it; we only test the selection panel behavior here.
 vi.mock('../AtlasSvgView', () => ({
-  default: ({ marker, prefsScope }: { marker: { x: number; y: number } | null; prefsScope?: string | number }) => (
+  default: ({ marker, prefsScope, markerFocusToken, pulseToken }: { marker: { x: number; y: number } | null; prefsScope?: string | number; markerFocusToken?: number | null; pulseToken?: number | null }) => (
     <div
       data-testid="atlas-stub"
       data-marker={marker ? `${marker.x},${marker.y}` : 'none'}
       data-prefs-scope={prefsScope}
+      data-focus-token={markerFocusToken ?? 'none'}
+      data-pulse-token={pulseToken}
     />
   ),
 }));
@@ -59,6 +61,23 @@ beforeEach(() => {
 });
 
 describe('StartPointSelection', () => {
+  it('focuses the selected town repeatedly without confirming or changing the selection', () => {
+    const onConfirm=vi.fn();
+    render(<StartPointSelection worldSeed={123} onConfirm={onConfirm}/>);
+    const atlas=screen.getByTestId('atlas-stub'),selected=screen.getByTestId('start-confirm').textContent;
+    const marker=atlas.getAttribute('data-marker');
+    expect(atlas).toHaveAttribute('data-focus-token','none');
+    fireEvent.click(screen.getByTestId('start-highlight'));
+    expect(atlas).toHaveAttribute('data-focus-token','none');
+    fireEvent.click(screen.getByTestId('start-focus'));
+    expect(atlas).toHaveAttribute('data-focus-token','1');
+    fireEvent.click(screen.getByTestId('start-focus'));
+    expect(atlas).toHaveAttribute('data-focus-token','2');
+    expect(atlas).toHaveAttribute('data-marker',marker);
+    expect(screen.getByTestId('start-confirm').textContent).toBe(selected);
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
   it('finds an independently placed public activity beyond the current page without confirming or relocating anyone', async () => {
     const lead = {companionId: 'elara_vance', name: 'Elara Vance', burgId: 205,
       cellId: 241, summary: 'Preparing provisions for her restoration journey.'};

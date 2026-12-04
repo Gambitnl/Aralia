@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
 import { environmentForBiome } from '../treeEnvironment';
 import {
   growTree,
@@ -15,6 +16,93 @@ const WINDY = environmentForBiome('Tundra', { elevationFt: 5200 });
 const DIM = environmentForBiome('Tropical rainforest');
 
 const SEED = 424242;
+
+describe('grownTreeMeshSource — optional canopy branch source', () => {
+  it('retains source geometry without changing existing mesh bytes or normal output', () => {
+    // Captured from the existing grower before branch retention was added.
+    // Include the peer's broad trunk foot and all normal/color buffers.
+    const before = [
+      'ecee8ce41a09e7564103d1341c252e93bde1ac2ac31640700456339b27d68afe',
+      'b983ffd3ac2a8c24f24b0fb8b09e230cd5c5635b3c759a9ea024f2ef4080c8f5',
+      '6f892a83883af0d6b51f87e89f59c90264558471fac49e2fc2487302e4343b4d',
+      '67b3a526c0731f27f99725ae7320173f079b0a69efcb62995dfc884c38012b0e',
+    ];
+    const environments = [WET, ARID, environmentForBiome('Tundra'), DIM];
+    for (const [i, env] of environments.entries()) {
+      for (const retainStructure of [false, true]) {
+        const tree = growTree(SEED, env, { retainStructure });
+        const hash = createHash('sha256');
+        for (const array of [tree.positions, tree.normals, tree.colors, tree.indices]) {
+          hash.update(new Uint8Array(array.buffer, array.byteOffset, array.byteLength));
+        }
+        expect(hash.digest('hex')).toBe(before[i]);
+        expect(Object.hasOwn(tree, 'structure')).toBe(retainStructure);
+        if (retainStructure) expect(tree.structure?.branches.length).toBeGreaterThan(1);
+      }
+    }
+  });
+
+  it('retains one rooted hierarchy whose children attach to the real curved parent tips', () => {
+    for (const env of [WET, ARID, WINDY, DIM]) {
+      const tree = growTree(SEED, env, { retainStructure: true });
+      const structure = tree.structure!;
+      expect(structure.version).toBe(1);
+      expect(structure.seed).toBe(SEED);
+      expect(structure.environment).toEqual(env);
+      expect(structure.heightFt).toBe(tree.metrics.heightFt);
+      const byId = new Map(structure.branches.map(branch => [branch.id, branch]));
+      expect(byId.size).toBe(structure.branches.length);
+      expect(structure.branches.filter(branch => branch.parentId === null)).toHaveLength(1);
+      for (const branch of structure.branches) {
+        expect(branch.stations.length).toBeGreaterThanOrEqual(3);
+        if (branch.parentId === null) {
+          expect(branch.id).toBe('trunk');
+          expect(branch.level).toBe(0);
+        } else {
+          const parent = byId.get(branch.parentId)!;
+          expect(parent).toBeDefined();
+          expect(branch.level).toBe(parent.level + 1);
+          expect(branch.stations[0].center).toEqual(parent.stations.at(-1)!.center);
+        }
+        for (const station of branch.stations) {
+          expect([...station.center, ...station.direction, station.radius].every(Number.isFinite)).toBe(true);
+          expect(station.radius).toBeGreaterThan(0);
+          expect(Math.hypot(...station.direction)).toBeCloseTo(1, 10);
+        }
+      }
+    }
+  });
+
+  it('matches each retained curved station and radius to its actual rendered wood ring', () => {
+    for (const env of [WET, ARID, WINDY, DIM]) {
+      const tree = growTree(SEED, env, { retainStructure: true });
+      for (const branch of tree.structure!.branches) {
+        for (const [stationIndex, station] of branch.stations.entries()) {
+          const center = [0, 0, 0];
+          for (let side = 0; side < branch.radialSides; side++) {
+            const offset = (branch.firstVertex + stationIndex * branch.radialSides + side) * 3;
+            const point = [tree.positions[offset], tree.positions[offset + 1], tree.positions[offset + 2]];
+            for (let axis = 0; axis < 3; axis++) center[axis] += point[axis] / branch.radialSides;
+            expect(Math.hypot(...point.map((v, axis) => v - station.center[axis]))).toBeCloseTo(station.radius, 6);
+          }
+          for (let axis = 0; axis < 3; axis++) expect(center[axis]).toBeCloseTo(station.center[axis], 6);
+        }
+      }
+    }
+  });
+
+  it('keeps deterministic branch identities and JSON-owned data across variant requests', () => {
+    const a = growTreeVariants(9, WET, 3, { retainStructure: true });
+    const b = growTreeVariants(9, WET, 3, { retainStructure: true });
+    expect(a.map(tree => tree.structure)).toEqual(b.map(tree => tree.structure));
+    expect(a[0].structure).not.toEqual(a[1].structure);
+    expect(JSON.parse(JSON.stringify(a[0].structure))).toEqual(a[0].structure);
+    expect(growTreeVariants(9, WET, 1)[0]).not.toHaveProperty('structure');
+    a[0].structure!.branches[0].stations[0].center[0] += 10;
+    expect(a[0].structure).not.toEqual(b[0].structure);
+    expect(a[0].positions).toEqual(b[0].positions);
+  });
+});
 
 describe('grownTreeMeshSource — determinism', () => {
   it('same (seed, environment) gives a bit-identical tree', () => {

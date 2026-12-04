@@ -16,8 +16,26 @@
  * merged by name with B's indices remapped. No-fallback directive: locales
  * that are not exactly adjacent throw instead of snapping.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 08/11/2026, 11:47:14
+ * Dependents: systems/worldforge/bridge/seamProbe.ts
+ * Imports: 3 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import type { LocalArtifact, TerrainMaterial } from '../artifacts';
 import { childSeedPath } from '../seedPath';
+import { featureIdentityKey } from './featureIdentity';
 
 /** Max bounds mismatch (ft) still considered "exactly adjacent". */
 const ADJACENCY_EPSILON_FT = 1e-3;
@@ -75,13 +93,21 @@ export function stitchLocalsEastWest(a: LocalArtifact, b: LocalArtifact): LocalA
     }
   }
 
-  // Features keep world-feet positions; B's ids shift past A's to stay unique
-  // (delta layer keys off feature id, so collisions would cross-wire edits).
+  // Preserve the established rebase for unowned legacy stitch inputs. Explicit
+  // source owners already make ids unique; rebasing them would change variants
+  // and detach saved edits. This does not enroll old frames into ownership.
   const idBase = a.features.reduce((m, f) => Math.max(m, f.id), -1) + 1;
   const features = [
     ...a.features,
-    ...b.features.map((f) => ({ ...f, id: idBase + f.id })),
+    ...b.features.map((f) => f.ownerKey === undefined ? { ...f, id: idBase + f.id } : f),
   ];
+  const ownedKeys = new Set<string>();
+  for (const feature of features) {
+    if (feature.ownerKey === undefined) continue;
+    const key = featureIdentityKey(feature);
+    if (ownedKeys.has(key)) throw new Error('[stitchLocals] duplicate owned feature identity: ' + key);
+    ownedKeys.add(key);
+  }
 
   return {
     layer: 'local',
@@ -95,6 +121,8 @@ export function stitchLocalsEastWest(a: LocalArtifact, b: LocalArtifact): LocalA
     },
     terrain: { widthCells, heightCells, elevationFt, materialIndex, materials },
     features,
+    ...((a.featureOwners || b.featureOwners)
+      ? { featureOwners: [...new Set([...(a.featureOwners ?? []), ...(b.featureOwners ?? [])])] } : {}),
     // Bare-ground slice: town plans stay per-locale; the stitched artifact is
     // wilderness-only (the seam proof renders no towns).
   };

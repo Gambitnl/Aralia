@@ -43,6 +43,23 @@
  * and INSTANCED, exactly as the preset path is; nothing here runs per frame and
  * nothing here is per-tree.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 08/11/2026, 00:06:17
+ * Dependents: components/DesignPreview/steps/sidebyside/SideBySideTrees.tsx, systems/worldforge/vegetation/grownTreeVariants.ts, systems/worldforge/vegetation/grownTreeWiring.ts
+ * Imports: 3 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import { SeededRandom } from '../../../utils/random/seededRandom';
 import type { TreeEnvironment } from './treeEnvironment';
 import type { TreeGeometryData } from './treeMeshGenerator';
@@ -140,6 +157,18 @@ const MAX_TILT_RAD = 1.85;
 const REFERENCE_HEIGHT_FT = 78;
 /** Height-to-base-radius ratio before the environment thickens the stem. */
 const REFERENCE_SLENDERNESS = 34;
+/**
+ * Extra width at the foot of the TRUNK only (GG-649, Remy 2026-11-06).
+ *
+ * Grown trunks measured 1 : 13 to 1 : 25 (width to height, mean about 1 : 18),
+ * and Remy asked for about 1 : 9, the ratio he picked for the broadleaf. x2 at
+ * the foot gives that. Only the level-0 trunk takes it, eased out by the fork
+ * (see `emitBranch`), so the trunk meets its old top width: the fork, every
+ * limb, the crown and the leaves are unchanged. Raising
+ * `REFERENCE_SLENDERNESS` instead would have thickened every limb as well,
+ * because the pipe model passes radius down the branches.
+ */
+const TRUNK_FOOT_GAIN = 2;
 /** Leaf blade length, in feet, before the environment resizes it. */
 const REFERENCE_LEAF_FT = 0.42;
 /** Blade half-width as a fraction of blade length, before wind and drought. */
@@ -417,21 +446,28 @@ function emitBranch(
   taper: number,
   droopStep: number,
   level: number,
-): { tip: V3; tipDir: V3; ringPoints: { p: V3; d: V3 }[] } {
+  /** Width at the foot over the plain taper, eased out by the fork (trunk only). */
+  footGain = 1,
+): { tip: V3; tipDir: V3; ringPoints: { p: V3; d: V3; r: number }[] } {
+  // A quadratic ease, not a straight taper: a straight line from the wide foot
+  // to the fork drew every trunk as a cone (seen in the 3D world, 2026-11-06).
+  // The ease swells the foot and leaves the upper trunk close to round.
+  const radiusAt = (t: number): number =>
+    radius * (1 + (taper - 1) * t) * (1 + (footGain - 1) * (1 - t) * (1 - t));
   const sides = SIDES_BY_LEVEL[Math.min(level, SIDES_BY_LEVEL.length - 1)];
   const segments = SEGMENTS_BY_LEVEL[Math.min(level, SEGMENTS_BY_LEVEL.length - 1)];
   const segLen = lengthFt / segments;
 
   let p = origin;
   let d = dir;
-  const stations: { p: V3; d: V3; r: number }[] = [{ p, d, r: radius }];
+  const stations: { p: V3; d: V3; r: number }[] = [{ p, d, r: radiusAt(0) }];
   for (let s = 1; s <= segments; s++) {
     p = add(p, mul(d, segLen));
     // Curve toward gravity a little at every station, so the droop reads as a
     // bend and not as a single hinge at the branch collar.
     d = limitTilt(rotateToward(d, DOWN, droopStep / segments));
     const t = s / segments;
-    stations.push({ p, d, r: radius * (1 + (taper - 1) * t) });
+    stations.push({ p, d, r: radiusAt(t) });
   }
 
   const baseVert = sink.pos.length / 3;
@@ -470,7 +506,7 @@ function emitBranch(
   return {
     tip: last.p,
     tipDir: last.d,
-    ringPoints: stations.map((st) => ({ p: st.p, d: st.d })),
+    ringPoints: stations,
   };
 }
 
@@ -522,7 +558,33 @@ export interface TreeMetrics {
   triangles: number;
 }
 
+/** Optional botanical source, in the same unit frame as the rendered mesh.
+ * These are real curved wood stations, not bounds inferred from leaves. Their
+ * radii describe appearance, not certified load capacity or walking support.
+ * Branch IDs are local to this exact generated asset, not world tree IDs. */
+export interface GrownTreeBranch {
+  id: string;
+  parentId: string | null;
+  level: number;
+  isLeader: boolean;
+  firstVertex: number;
+  radialSides: number;
+  stations: { center: [number, number, number]; direction: [number, number, number]; radius: number }[];
+}
+export interface GrownTreeStructure {
+  version: 1;
+  seed: number;
+  environment: TreeEnvironment;
+  heightFt: number;
+  branches: GrownTreeBranch[];
+}
+export interface GrowTreeOptions {
+  /** Fresh canopy surveys can request source geometry. Normal forest assets
+   * avoid retaining this extra hierarchy and keep their existing output. */
+  retainStructure?: boolean;
+}
 export interface GrownTree extends TreeGeometryData {
+  structure?: GrownTreeStructure;
   metrics: TreeMetrics;
   traits: TreeTraits;
   genome: TreeGenome;
@@ -536,6 +598,7 @@ interface GrowState {
   tiltSum: number;
   tiltCount: number;
   terminalIndex: number;
+  branches?: GrownTreeBranch[];
 }
 
 /** Count the terminal branches the recursion will reach, before it runs. */
@@ -552,6 +615,8 @@ function growRecursive(
   lengthFt: number,
   level: number,
   isLeader: boolean,
+  branchId = 'trunk',
+  parentId: string | null = null,
 ): void {
   const t = state.traits;
   // Only part of a branch's droop bends the branch; the rest is spent at the
@@ -562,7 +627,22 @@ function growRecursive(
     ? 0
     : t.droopRad * (1 + level * DROOP_PER_LEVEL) * DROOP_BRANCH_SHARE
       * (isLeader ? LEADER_DROOP_SHARE : 1);
-  const branch = emitBranch(state.sink, origin, dir, radius, lengthFt, t.taper, droop, level);
+  // The trunk alone swells toward the foot (TRUNK_FOOT_GAIN) and meets its old
+  // width at the fork. `radius` itself stays as it was, so the pipe model below
+  // hands the same radius to the fork and the limbs.
+  const footGain = level === 0 ? TRUNK_FOOT_GAIN : 1;
+  const firstVertex = state.sink.pos.length / 3;
+  const branch = emitBranch(
+    state.sink, origin, dir, radius, lengthFt, t.taper, droop, level, footGain,
+  );
+  if (state.branches) {
+    // Capture the actual taper/droop stations before mesh normalization. No
+    // random draws or geometric changes are introduced by this observation.
+    state.branches.push({ id: branchId, parentId, level, isLeader, firstVertex,
+      radialSides: SIDES_BY_LEVEL[Math.min(level, SIDES_BY_LEVEL.length - 1)],
+      stations: branch.ringPoints.map(st => ({ center: [...st.p], direction: [...st.d], radius: st.r })),
+    });
+  }
 
   if (level >= t.branchLevels) {
     // Terminal: hang the leaves and record the droop this branch ended at.
@@ -613,6 +693,7 @@ function growRecursive(
     growRecursive(
       state, branch.tip, childDir, lateralR,
       lengthFor(lateralR) * t.crownSpread * LATERAL_LENGTH_GAIN, level + 1, false,
+      state.branches ? branchId + '.lateral' + i : '', state.branches ? branchId : null,
     );
   }
   // The leader continues, leaning by the genome's own lean at the trunk. It is
@@ -621,7 +702,8 @@ function growRecursive(
   const leaderDir = level === 0
     ? rotateToward(branch.tipDir, [1, 0, 0], t.lean)
     : rotateToward(branch.tipDir, [0, 1, 0], LEADER_UPTURN_RAD);
-  growRecursive(state, branch.tip, leaderDir, leaderR, lengthFor(leaderR), level + 1, true);
+  growRecursive(state, branch.tip, leaderDir, leaderR, lengthFor(leaderR), level + 1, true,
+    state.branches ? branchId + '.leader' : '', state.branches ? branchId : null);
 }
 
 /**
@@ -633,7 +715,7 @@ function growRecursive(
  * erases absolute size on purpose, so absolute differences would be invisible
  * if they were only read off the geometry.
  */
-export function growTree(seed: number, env: TreeEnvironment): GrownTree {
+export function growTree(seed: number, env: TreeEnvironment, options: GrowTreeOptions = {}): GrownTree {
   const genome = drawGenome(seed);
   const traits = traitsFor(genome, env);
 
@@ -648,6 +730,7 @@ export function growTree(seed: number, env: TreeEnvironment): GrownTree {
   const sink: MeshSink = { pos: [], nrm: [], col: [], idx: [] };
   const state: GrowState = {
     sink, traits, leafArea: 0, leafCount: 0, tiltSum: 0, tiltCount: 0, terminalIndex: 0,
+    ...(options.retainStructure ? { branches: [] } : {}),
   };
 
   // Trunk length, so that the LEADER CHAIN sums to the trait height.
@@ -696,7 +779,8 @@ export function growTree(seed: number, env: TreeEnvironment): GrownTree {
 
   const metrics: TreeMetrics = {
     heightFt,
-    trunkRadiusFt: traits.baseRadiusFt,
+    // The drawn foot radius, so the metric matches what the player sees.
+    trunkRadiusFt: traits.baseRadiusFt * TRUNK_FOOT_GAIN,
     crownWidthFt: maxR * 2,
     crownRatio: (maxR * 2) / Math.max(1e-6, heightFt),
     leafAreaFt2: state.leafArea,
@@ -718,7 +802,21 @@ export function growTree(seed: number, env: TreeEnvironment): GrownTree {
   bakeBarkValue({ positions, normals, colors, indices });
   blendCrownNormals({ positions, normals, colors, indices });
 
-  return { positions, normals, colors, indices, metrics, traits, genome };
+  // The instancer scales this unit frame by measured height and the scatter
+  // transform. Apply the identical frame to the retained source, including the
+  // existing mesh-center offset; a trunk is not assumed to sit at local X/Z=0.
+  const structure = state.branches ? {
+    version: 1 as const, seed, environment: { ...env }, heightFt,
+    branches: state.branches.map(branch => ({ ...branch,
+      stations: branch.stations.map(st => ({
+        center: [(st.center[0] - cx) * k, (st.center[1] - minY) * k, (st.center[2] - cz) * k] as V3,
+        direction: [...st.direction] as V3, radius: st.radius * k,
+      })),
+    })),
+  } : undefined;
+  return { positions, normals, colors, indices, metrics, traits, genome,
+    ...(structure ? { structure } : {}),
+  };
 }
 
 /** Bake the standing-wood value gradient into the bark vertices. */
@@ -798,10 +896,11 @@ export function growTreeVariants(
   seed: number,
   env: TreeEnvironment,
   count: number,
+  options: GrowTreeOptions = {},
 ): GrownTree[] {
   const out: GrownTree[] = [];
   for (let v = 0; v < count; v++) {
-    out.push(growTree((seed + v * GROWN_VARIANT_SEED_STRIDE) >>> 0, env));
+    out.push(growTree((seed + v * GROWN_VARIANT_SEED_STRIDE) >>> 0, env, options));
   }
   return out;
 }

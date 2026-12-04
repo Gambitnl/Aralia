@@ -655,3 +655,14 @@ describe('chronicle retention (bounded save growth)', () => {
     expect(JSON.stringify(a)).toBe(JSON.stringify(b));
   });
 });
+
+it('a newborn retains the selected bloodline parent age policy without changing legacy births',()=>{
+ for(const selected of [false,true]){
+  const a=villager({occupantId:1,bornDay:-25*DAYS_PER_YEAR,spouseId:2,...(selected?{agePolicy:'ancestry-lifespan-v1' as const}:{})});
+  const b=villager({occupantId:2,bornDay:-24*DAYS_PER_YEAR,spouseId:1});
+  const next=advanceTownDays(stateOf([a,b]),0,DAYS_PER_YEAR*10,new SeededRandom(5));
+  const births=next.chronicle.events.filter(e=>e.kind==='birth');
+  expect(births.length).toBeGreaterThan(0);
+  for(const birth of births)expect(next.villagers[birth.subjectId].agePolicy).toBe(selected?'ancestry-lifespan-v1':undefined);
+ }
+});

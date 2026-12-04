@@ -439,6 +439,26 @@ export function commuteArrivalDelayAtHour(graph: StreetGraph, occupant: Occupant
   return Math.max(0, depart + routeHours(graph, occupant, leg.from, leg.to) - leg.elapsed);
 }
 
+/** The existing schedule's door-to-door request, without claiming it was walked.
+ * Physical controllers consume every source bend in order. A later clock or
+ * ordinary Wait may start a request, but cannot certify a body passed a corner.
+ * The graph must be the fitted-door graph shared by the street/room handoff. */
+export function townCommuteLegAtClock(graph: StreetGraph, occupant: Occupant, clock: number): {
+  fromPlotId: number; toPlotId: number; legHour: number;
+  departureDelayHours: number; elapsedHours: number; departed: boolean;
+  route: readonly Readonly<Point>[];
+} | null {
+  if (!Number.isFinite(clock)) return null;
+  const hour=Math.floor(clock),leg=recentCommute(occupant,hour,graph);
+  if(!leg)return null;
+  const info=legInfo(graph,occupant,leg.from,leg.to,true);
+  if(!info.route||info.route.length<2)return null;
+  const legHour=wrap24(hour-leg.elapsed),departureDelayHours=legDepartureDelayHours(occupant,legHour);
+  const elapsedHours=leg.elapsed+clock-hour;
+  return {fromPlotId:leg.from,toPlotId:leg.to,legHour,departureDelayHours,elapsedHours,
+    departed:elapsedHours>=departureDelayHours,route:info.route};
+}
+
 // A generated graph and its plot doors are immutable. Scheduled commuters ask
 // for the same directed plot-to-plot paths on every motion tick, so retain those
 // polylines with the graph that owns them. Callers only sample these arrays;

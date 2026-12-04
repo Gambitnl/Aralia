@@ -25,8 +25,8 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 04/11/2026, 21:37:49
- * Dependents: components/World3D/InWorldHUD.tsx, components/World3D/World3DWrapper.tsx, components/World3D/createWorldGenClient.ts, components/World3D/worldGenCore.ts, components/Worldforge/AtlasDemo.tsx, components/Worldforge/LocalMapView.tsx, components/Worldforge/RegionMapView.tsx, components/Worldforge/TownAgentSnapshotView.tsx, components/Worldforge/localDraw.ts, components/Worldforge/regionDraw.ts, devtools/buildingIdentityLab/buildingIdentityLabModel.ts, systems/gameplay/lodging.ts, systems/spells/ai/MaterialTagService.ts, systems/worldforge/adapter/atlasArtifact.ts, systems/worldforge/bridge/dungeonEntrances.ts, systems/worldforge/bridge/farShells.ts, systems/worldforge/bridge/groundAgentMotion.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/groundDeltas.ts, systems/worldforge/bridge/groundHostiles.ts, systems/worldforge/bridge/groundWorldAdapter.ts, systems/worldforge/bridge/legacySubmapBridge.ts, systems/worldforge/bridge/residentDoorRoutes.ts, systems/worldforge/bridge/seamProbe.ts, systems/worldforge/delta/applyDeltas.ts, systems/worldforge/delta/types.ts, systems/worldforge/generate.ts, systems/worldforge/index.ts, systems/worldforge/leaf3d/atlasGroundDrilldown.ts, systems/worldforge/local/generateLocal.ts, systems/worldforge/local/stitchLocalArtifacts.ts, systems/worldforge/provenance/groundProvenance.ts, systems/worldforge/region/generateRegion.ts, systems/worldforge/region/generateRegionV1.ts, systems/worldforge/roster/agentPath.ts, systems/worldforge/roster/employment.ts, systems/worldforge/roster/generateTownRoster.ts, systems/worldforge/roster/institutionWorkplaces.ts, systems/worldforge/roster/ruralHouseholds.ts, systems/worldforge/roster/townSnapshot.ts, systems/worldforge/roster/types.ts, systems/worldforge/town/buildingPlotInput.ts, systems/worldforge/town/canonicalTown.ts, systems/worldforge/town/demoTownPlan.ts, systems/worldforge/town/householdBrief.ts, systems/worldforge/town/ruralHomesteadArtifacts.ts, systems/worldforge/town/townPlanAdapter.ts, systems/worldforge/town/voronoiTownAdapter.ts, systems/worldforge/townsim/keyNpcs.ts, systems/worldforge/townsim/shopLife.ts, systems/worldforge/townsim/townSimRegistration.ts, systems/worldforge/travel/localGroundJourney.ts, systems/worldforge/travel/localTownStreetRoute.ts
+ * Last Sync: 09/11/2026, 09:44:12
+ * Dependents: components/World3D/InWorldHUD.tsx, components/World3D/World3DWrapper.tsx, components/World3D/createWorldGenClient.ts, components/World3D/worldGenCore.ts, components/Worldforge/AtlasDemo.tsx, components/Worldforge/LocalMapView.tsx, components/Worldforge/RegionMapView.tsx, components/Worldforge/TownAgentSnapshotView.tsx, components/Worldforge/localDraw.ts, components/Worldforge/regionDraw.ts, components/Worldforge/surveyBrowsingState.ts, devtools/buildingIdentityLab/buildingIdentityLabModel.ts, services/saveLoad/residentPhysicalCapture.ts, systems/gameplay/lodging.ts, systems/spells/ai/MaterialTagService.ts, systems/world3d/householdGroundApproaches.ts, systems/world3d/localeMapSource.ts, systems/worldforge/adapter/atlasArtifact.ts, systems/worldforge/bridge/dungeonEntrances.ts, systems/worldforge/bridge/farShells.ts, systems/worldforge/bridge/groundAgentMotion.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/groundDeltas.ts, systems/worldforge/bridge/groundHostiles.ts, systems/worldforge/bridge/groundWorldAdapter.ts, systems/worldforge/bridge/legacySubmapBridge.ts, systems/worldforge/bridge/residentDoorRoutes.ts, systems/worldforge/bridge/seamProbe.ts, systems/worldforge/delta/applyDeltas.ts, systems/worldforge/delta/types.ts, systems/worldforge/generate.ts, systems/worldforge/index.ts, systems/worldforge/leaf3d/atlasGroundDrilldown.ts, systems/worldforge/leaf3d/atlasSurveyArtifacts.ts, systems/worldforge/local/generateLocal.ts, systems/worldforge/local/localGeography.ts, systems/worldforge/local/spatialFeatureSource.ts, systems/worldforge/local/stitchLocalArtifacts.ts, systems/worldforge/provenance/groundProvenance.ts, systems/worldforge/region/generateRegion.ts, systems/worldforge/region/generateRegionV1.ts, systems/worldforge/region/regionalGeography.ts, systems/worldforge/roster/agentPath.ts, systems/worldforge/roster/employment.ts, systems/worldforge/roster/generateTownRoster.ts, systems/worldforge/roster/institutionWorkplaces.ts, systems/worldforge/roster/ruralHouseholds.ts, systems/worldforge/roster/townSnapshot.ts, systems/worldforge/roster/types.ts, systems/worldforge/town/buildingPlotInput.ts, systems/worldforge/town/canonicalTown.ts, systems/worldforge/town/canopyTreeSurvey.ts, systems/worldforge/town/demoTownPlan.ts, systems/worldforge/town/householdBrief.ts, systems/worldforge/town/householdBuildingFit.ts, systems/worldforge/town/householdDistrictSites.ts, systems/worldforge/town/marketStallApproach.ts, systems/worldforge/town/observedTownSource.ts, systems/worldforge/town/ruralHomesteadArtifacts.ts, systems/worldforge/town/townBuildingVisit.ts, systems/worldforge/town/townPlanAdapter.ts, systems/worldforge/town/townSurveyMaterial.ts, systems/worldforge/town/townSurveySurface.ts, systems/worldforge/town/voronoiTownAdapter.ts, systems/worldforge/townsim/keyNpcs.ts, systems/worldforge/townsim/shopLife.ts, systems/worldforge/townsim/townSimRegistration.ts, systems/worldforge/travel/localGroundJourney.ts, systems/worldforge/travel/localTownStreetRoute.ts, systems/worldforge/travel/townStreetTerrain.ts
  * Imports: 3 files
  *
  * MULTI-AGENT SAFETY:
@@ -336,6 +336,9 @@ export interface LocalTerrain {
 }
 
 export interface LocalFeature {
+  /** Optional immutable spatial-source owner. Absent on all legacy recipes;
+   * never infer or attach it to an accepted old frame during inspection. */
+  ownerKey?: string;
   /** Stable id within the artifact (delta layer keys off this). */
   id: number;
   /**
@@ -374,6 +377,9 @@ export interface LocalArtifact extends WorldforgeArtifact {
   layer: 'local';
   terrain: LocalTerrain;
   features: LocalFeature[];
+  /** Owners explicitly projected into this view, including empty crops. Only
+   * their version2 edits can cross window paths. Old artifacts omit this. */
+  featureOwners?: readonly string[];
   /** Present when this local area contains (part of) a town. SPEC §6. */
   townPlan?: TownPlan;
 }
@@ -469,6 +475,10 @@ export interface TownPlan {
     architecture?: TownPlotArchitecture;
     /** Canonical row/courtyard/arcade membership from the town block composer. */
     ensemble?: import('./interior/blueprintTypes').BuildingEnsemble;
+    /** Explicit plot-owned household program. Omission preserves legacy input. */
+    householdLayoutRecipe?: 'household-demand-v1' | 'household-demand-v2';
+    /** Explicit design-time current census; no live state, rights or admission. */
+    currentHouseholdProgram?: import('./town/currentHouseholdProgram').CurrentHouseholdProgram;
     /** Population-pass fields (2026-07-07, BGv2 Task 11), carried so the 3D bake
      *  can rebuild the founding household brief for each building. Present only
      *  when the town was generated with a population; absent for unpopulated

@@ -8,6 +8,9 @@ import { rootSeedPath } from '../../seedPath';
 import { generateBuilding } from '../generateBuilding';
 import { briefFromHousehold } from '../../town/householdBrief';
 import { generateHousehold } from '../../town/household';
+import {householdMiddayMealHour} from '../../roster/workHours';
+import {attendanceForVisit} from '../../../economy/businessAttendance';
+import type {TownBuildingVisit} from '../../town/townBuildingVisit';
 import {
   computeOccupancy,
   MAX_COMMON_ROOM_VISITORS,
@@ -38,6 +41,22 @@ function fixture(seed: number, wealth: 'common' | 'wealthy' = 'common') {
 }
 
 describe('computeOccupancy', () => {
+  it('shares lunch at the real home while its separate shop has no keeper or trading hours', () => {
+    const source=Array.from({length:10},(_,seed)=>fixture(seed)).find(f=>f.household.members[0].ageBand==='adult')!;
+    const {plan,household}=source,before=structuredClone(household),meal=householdMiddayMealHour(household.homeId)!;
+    const home=computeOccupancy(plan,household,{worksAtHome:false});
+    const shop=computeOccupancy(plan,household,{worksAtHome:true,workplaceOnly:true});
+    expect(home.stationsByHour[meal].every(station=>station.where==='home'&&station.activity==='meal')).toBe(true);
+    expect(shop.stationsByHour[meal].every(station=>station.where==='out')).toBe(true);
+    const visit={household,occupancy:shop} as TownBuildingVisit;
+    expect(attendanceForVisit(visit,meal)).toMatchObject({open:false});
+    expect(attendanceForVisit(visit,meal-1).open).toBe(true);
+    expect(attendanceForVisit(visit,meal+1).open).toBe(true);
+    expect(attendanceForVisit(visit,meal).hours).toContain(`${String(meal).padStart(2,'0')}:00`);
+    expect(household).toEqual(before);
+    const evening=computeOccupancy(plan,household,{worksAtHome:true,workplaceOnly:true,publicHouseWorkRole:'taverner'});
+    expect(evening.stationsByHour[meal][0]).toMatchObject({where:'home',activity:'work'});
+  });
   it('refuses conflicting or unfurnished explicit meal rooms without changing the household', () => {
     const source=fixture(9, 'wealthy'), household=source.household;
     // Generation caches its plans. Malformed admission fixtures must never
@@ -152,14 +171,19 @@ describe('computeOccupancy', () => {
     for (const memberIndex of servantIndices) {
       for (let hour = 8; hour <= 17; hour++) {
         const st = occ.stationsByHour[hour][memberIndex];
-        expect(st).toMatchObject({ where: 'home', activity: 'chores' });
+        // Servants join this household's lunch, then resume the same service job.
+        expect(st).toMatchObject({ where: 'home', activity: hour === householdMiddayMealHour(household.homeId) ? 'meal' : 'chores' });
         // A real furnishing index, resolving to a real piece on a real floor.
         expect(st.furnishingIndex).toBeTypeOf('number');
         const floor = plan.floors.find((f) => f.level === st.level)!;
         const piece = floor.furnishings[st.furnishingIndex!];
         expect(piece).toBeDefined();
         expect(piece.roomId).toBe(st.roomId);
-        // And it is a working room, not the family's sitting hall.
+        if (st.activity === 'meal') {
+          expect(piece.kind).toBe('table');
+          continue;
+        }
+        // Outside lunch, the same service job still uses a working room.
         const room = floor.rooms.find((r) => r.id === st.roomId)!;
         expect(['kitchen', 'pantry', 'stockroom', 'brewhouse', 'servant-room'])
           .toContain(room.purpose);

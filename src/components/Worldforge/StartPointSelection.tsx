@@ -25,9 +25,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 31/10/2026, 08:33:40
+ * Last Sync: 08/11/2026, 11:15:57
  * Dependents: components/DesignPreview/steps/PreviewStartSelect.tsx, components/screens/AppPhaseContent.tsx
- * Imports: 6 files
+ * Imports: 8 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -175,6 +175,13 @@ const StartPointChooser: React.FC<StartPointSelectionProps & { world: FmgWorldRe
   // it whenever the selection changes (default mount, list/map click, surprise)
   // and on demand via the Highlight button.
   const [pulseToken, setPulseToken] = useState(0);
+  // Focusing is an explicit camera request, separate from choosing or flashing
+  // a town. Only Begin confirms a starting place.
+  const [markerFocusToken, setMarkerFocusToken] = useState<number | null>(null);
+  const focusTown = useCallback(() => {
+    setMarkerFocusToken(token => (token ?? 0) + 1);
+    setPulseToken(token => token + 1);
+  }, []);
   const triggerPulse = useCallback(() => setPulseToken((t) => t + 1), []);
   useEffect(() => {
     if (selectedIndex == null) return;
@@ -360,13 +367,14 @@ const StartPointChooser: React.FC<StartPointSelectionProps & { world: FmgWorldRe
       atlas={world}
       marker={marker}
       pulseToken={pulseToken}
+      markerFocusToken={markerFocusToken}
       width={mapSize.width}
       height={mapSize.height}
       onPickCell={handlePickCell}
       prefsScope={worldSeed}
     />
     // eslint-disable-next-line react-hooks/exhaustive-deps -- markerKey stands in for marker, so a new marker object each render does not rebuild the heavy SVG (C9).
-  ), [world, markerKey, mapSize.width, mapSize.height, handlePickCell, pulseToken, worldSeed]);
+  ), [world, markerKey, mapSize.width, mapSize.height, handlePickCell, pulseToken, markerFocusToken, worldSeed]);
 
   // Back and Surprise me must not squeeze a desktop town confirmation into
   // several lines. Keep secondary controls together and give Begin a full row.
@@ -624,7 +632,7 @@ const StartPointChooser: React.FC<StartPointSelectionProps & { world: FmgWorldRe
         )}
 
         {/* Selected town detail — compact single row so the town LIST above stays
-            the dominant surface (name + region/pop on the left, Highlight on the
+            the dominant surface (name + region/pop on the left, camera controls on the
             right) instead of a tall card eating the panel. */}
         {activeTown && (
           <div
@@ -632,10 +640,10 @@ const StartPointChooser: React.FC<StartPointSelectionProps & { world: FmgWorldRe
             style={{
               order: isCompactLayout ? 3 : undefined, background: '#0f172a', border: '1px solid #1e293b',
               borderRadius: 8, padding: '8px 12px', fontSize: 13, flexShrink: 0,
-              display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10,
+              display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10,
             }}
           >
-            <div style={{ minWidth: 0 }}>
+            <div style={{ minWidth: 0, flex: '1 1 110px' }}>
               <div style={{ fontWeight: 700, fontSize: 15, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                 {activeTown.name}
                 {activeTown.isCapital && <span style={{ color: '#fbbf24', marginLeft: 6, fontSize: 12 }}>★ capital</span>}
@@ -644,6 +652,15 @@ const StartPointChooser: React.FC<StartPointSelectionProps & { world: FmgWorldRe
                 {activeTown.stateName} · {formatPopulation(activeTown.population)} inhabitants{activeTown.isPort ? ' · port' : ''}
               </div>
             </div>
+            <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+              <Button
+                type="button" variant="secondary" size="sm" data-testid="start-focus"
+                onClick={focusTown}
+                title="Center the map on this town without changing your selection"
+                style={{ minHeight: 44, whiteSpace: 'nowrap' }}
+              >
+                ⌖ Focus
+              </Button>
             <Button
               type="button" variant="secondary" size="sm" data-testid="start-highlight"
               onClick={triggerPulse}
@@ -655,6 +672,7 @@ const StartPointChooser: React.FC<StartPointSelectionProps & { world: FmgWorldRe
             >
               ◎ Highlight
             </Button>
+            </div>
           </div>
         )}
 

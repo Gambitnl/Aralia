@@ -1,19 +1,3 @@
-// @dependencies-start
-/**
- * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
- *
- * Last Sync: 12/06/2026, 03:51:17
- * Dependents: systems/worldforge/delta/applyDeltas.ts, systems/worldforge/delta/serialize.ts, systems/worldforge/world/worldStore.ts
- * Imports: 3 files
- *
- * MULTI-AGENT SAFETY:
- * If you modify exports/imports, re-run the sync tool to update this header:
- * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
- * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
- */
-// @dependencies-end
-
 /**
  * @file types.ts - Worldforge delta-layer persistence contracts.
  *
@@ -23,6 +7,23 @@
  * it, so future generators can rebuild the same base and then apply only the
  * recorded changes.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * SHARED UTILITY: Multiple systems rely on these exports.
+ *
+ * Last Sync: 08/11/2026, 11:43:07
+ * Dependents: components/Combat/useSpellGroundEdits.ts, components/World3D/World3DWrapper.tsx, components/World3D/worldGenCore.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/groundDeltas.ts, systems/worldforge/bridge/groundRecord.ts, systems/worldforge/delta/applyDeltas.ts, systems/worldforge/delta/serialize.ts, systems/worldforge/world/worldStore.ts
+ * Imports: 4 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import type { LocalFeature } from '../artifacts';
 import type { SeedPath } from '../seedPath';
 import type { Feet } from '../units';
@@ -38,6 +39,10 @@ import type { GroundShape } from '../terrain/groundShapeProfile';
 
 export const WORLD_DELTA_SCHEMA_VERSION = 1;
 export const WORLD_DELTA_OPERATION_VERSION = 1;
+/** Explicit opt-in for source-owned feature edits. Old readers skip version2
+ * rather than applying its numeric id to an unrelated legacy feature. The
+ * existing version1 writers and all legacy save records remain unchanged. */
+export const OWNED_FEATURE_DELTA_OPERATION_VERSION = 2;
 
 // ---------------------------------------------------------------------------
 // JSON-safe values
@@ -142,6 +147,9 @@ export interface WorldDelta {
   schemaVersion: number;
   opVersion: number;
   artifactSeedPath: SeedPath;
+  /** Version2 feature operations target this declared owner across view paths.
+   * The path above remains original authoring evidence, not a guessed crop. */
+  featureOwnerKey?: string;
   entityKey: string;
   sequence: number;
   operation: WorldDeltaOperation;

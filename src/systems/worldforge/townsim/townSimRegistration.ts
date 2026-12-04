@@ -20,9 +20,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 05/11/2026, 11:29:02
+ * Last Sync: 09/11/2026, 04:40:51
  * Dependents: hooks/actions/handleWorldEvents.ts, state/reducers/worldReducer.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts
- * Imports: 21 files
+ * Imports: 23 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -36,6 +36,8 @@ import { getBridgeAtlas, getBurgNamer, getBurgCultureType } from '../bridge/lega
 import { getCanonicalTownPlan, canonicalTownSeedPath } from '../town/canonicalTown';
 import { toArtifactPlan } from '../town/townPlanAdapter';
 import { generateTownRoster } from '../roster/generateTownRoster';
+import {readObservedTownSourceSync,type TownSourceContent} from '../town/observedTownSource';
+import {prepareHouseholdFoundingOrigin,readHouseholdFoundingOrigin,type PreparedHouseholdTown} from '../town/preparedHouseholdTown';
 import { assignFamilies } from '../roster/family';
 import { makeSeedPath, seedFromPath } from '../seedPath';
 import { DAYS_PER_YEAR } from './constants';
@@ -166,12 +168,38 @@ export function townRosterForBurg(
   worldSeed: number,
   burgId: number,
   layoutRevision: TownLayoutRevision = CURRENT_TOWN_LAYOUT_REVISION,
+  observedTownSource?:unknown,
 ): TownRoster {
   const atlas = getBridgeAtlas(worldSeed);
-  const enginePlan = getCanonicalTownPlan(atlas, worldSeed, burgId, layoutRevision);
-  const { plan } = toArtifactPlan(enginePlan, burgId);
+  const observed=observedTownSource!==undefined?readObservedTownSourceSync(observedTownSource,{worldSeed,burgId,layoutRevision}):undefined;
+  if(observed&&observed.status!=='ready')throw Error('The retained founding town source is unavailable.');
+  // This reads the supplied town plan only. Historical founder identity uses
+  // foundingTownRosterForBurg below; a physical plan can have a different roster.
+  const plan=observed?.status==='ready'?observed.source.adapted.plan:
+    toArtifactPlan(getCanonicalTownPlan(atlas, worldSeed, burgId, layoutRevision),burgId).plan;
   const nameFor = getBurgNamer(worldSeed, burgId);
   return generateTownRoster(plan, canonicalTownSeedPath(worldSeed, burgId), { nameFor });
+}
+
+/** Read the original founding cohort, separately from a later physical plan.
+ * Ordinary towns were founded from the origin-centered normalized adaptation.
+ * Reusing translated physical lots can change bedroom capacity and shift every
+ * later person ID. Explicit household genesis instead owns its recorded plan,
+ * age policy and scope. No living person, source receipt or saved foot changes;
+ * the historical qualifier must still compare people and all physical joins. */
+export function foundingTownRosterForBurg(worldSeed:number,burgId:number,layoutRevision:TownLayoutRevision,
+ town:Pick<TownSimState,'householdFounding'|'observedTownSource'>):TownRoster {
+ const atlas=getBridgeAtlas(worldSeed);
+ const observed=town.observedTownSource!==undefined?readObservedTownSourceSync(town.observedTownSource,{worldSeed,burgId,layoutRevision}):undefined;
+ if(observed&&observed.status!=='ready')throw Error('The retained founding town source is unavailable.');
+ const origin=town.householdFounding===undefined?undefined:
+  readHouseholdFoundingOrigin(town.householdFounding,{worldSeed,burgId,layoutRevision});
+ const normalized=observed?.status==='ready'?observed.source.normalized:
+  getCanonicalTownPlan(atlas,worldSeed,burgId,layoutRevision);
+ const plan=origin?.source.content.adapted.plan??toArtifactPlan(normalized,burgId).plan;
+ return generateTownRoster(plan,canonicalTownSeedPath(worldSeed,burgId),{nameFor:getBurgNamer(worldSeed,burgId),
+  ...(origin?{foundingAgePolicy:origin.agePolicy,
+   ...(origin.kind==='household-founding-v2'?{foundingHouseholdScope:origin.householdScope}:{})}:{})});
 }
 
 /**
@@ -180,19 +208,32 @@ export function townRosterForBurg(
  * arrives with real recent history. Deterministic from (worldSeed, burgId): the
  * per-(burg,day) re-seeding in advanceTown makes the backfill reproducible.
  */
+/** Explicit caller-owned fresh source only; normal/saved callers omit it. */
+export interface FreshHouseholdTownRegistration {
+ householdFounding:{source:PreparedHouseholdTown;base:TownSourceContent;
+  /** Explicit complete urban population before history; omitted = original v1. */
+  householdScope?:'urban-residential-v1'};
+}
 export function buildTownSimStateForBurg(
   worldSeed: number,
   burgId: number,
   currentDay: number,
   layoutRevision: TownLayoutRevision = CURRENT_TOWN_LAYOUT_REVISION,
+  fresh?:FreshHouseholdTownRegistration,
 ): TownSimState {
+  if(fresh!==undefined&&!fresh?.householdFounding)throw Error('An explicit fresh founding source is required.');
+  const householdFounding=fresh?prepareHouseholdFoundingOrigin(fresh.householdFounding.source,
+    fresh.householdFounding.base,currentDay-BACKSTORY_YEARS*DAYS_PER_YEAR,fresh.householdFounding.householdScope):undefined;
+  if(householdFounding)readHouseholdFoundingOrigin(householdFounding,{worldSeed,burgId,layoutRevision});
   const atlas = getBridgeAtlas(worldSeed);
-  const enginePlan = getCanonicalTownPlan(atlas, worldSeed, burgId, layoutRevision);
-  const { plan } = toArtifactPlan(enginePlan, burgId);
+  const plan=householdFounding?.source.content.adapted.plan
+    ??toArtifactPlan(getCanonicalTownPlan(atlas,worldSeed,burgId,layoutRevision),burgId).plan;
 
   const seedPath = canonicalTownSeedPath(worldSeed, burgId);
   const nameFor = getBurgNamer(worldSeed, burgId);
-  const roster = generateTownRoster(plan, seedPath, { nameFor });
+  const roster = generateTownRoster(plan, seedPath, { nameFor,
+    ...(householdFounding?{foundingAgePolicy:householdFounding.agePolicy,
+      ...(householdFounding.kind==='household-founding-v2'?{foundingHouseholdScope:householdFounding.householdScope}:{})}:{}) });
 
   const families = assignFamilies(
     roster.occupants,
@@ -209,7 +250,7 @@ export function buildTownSimStateForBurg(
       `townSimRegistration: cannot resolve biome for burg ${burgId} in world ${worldSeed}`,
     );
   }
-  const buildingEvolution = buildingEvolutionForTown(plan, seedPath, {
+  const buildingEvolution = buildingEvolutionForTown(plan, seedPath, householdFounding?.source.context ?? {
     cultureType: getBurgCultureType(worldSeed, burgId),
     climate: climateForBiomeId(biomeId),
   });
@@ -229,5 +270,6 @@ export function buildTownSimStateForBurg(
   // Shop keepers are seeded from the same roster, so the backfill can already
   // pass, close and reopen shops (NPC lives, shopLife.ts).
   const shops = seedShopsFromRoster(plan, roster, seeded.lastSimDay);
-  return advanceTown({ ...seeded, layoutRevision, shops }, worldSeed, currentDay);
+  return advanceTown({ ...seeded, layoutRevision, shops,
+    ...(householdFounding?{householdFounding}:{}) }, worldSeed, currentDay);
 }

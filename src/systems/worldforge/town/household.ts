@@ -1,19 +1,3 @@
-// @dependencies-start
-/**
- * ARCHITECTURAL ADVISORY:
- * SHARED UTILITY: Multiple systems rely on these exports.
- *
- * Last Sync: 18/07/2026, 19:02:56
- * Dependents: components/DesignPreview/steps/PreviewBlueprint.tsx, components/Worldforge/TownPlanView.tsx, systems/worldforge/bridge/buildingOccupancy.ts, systems/worldforge/interior/occupancy.ts, systems/worldforge/town/householdBrief.ts
- * Imports: 5 files
- *
- * MULTI-AGENT SAFETY:
- * If you modify exports/imports, re-run the sync tool to update this header:
- * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
- * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
- */
-// @dependencies-end
-
 /**
  * @file household.ts — lazy named household for one town building.
  *
@@ -22,6 +6,9 @@
  * eagerly is wasteful. Instead each building's household is generated lazily and
  * deterministically from the town seed + the building's stable `homeId`, so inspecting
  * a house always yields the same family, but unvisited houses cost nothing.
+ * An explicit ancestry-lifespan-v1 request assigns coherent new founding ages
+ * and records its household recipe. Omission preserves the original ages;
+ * this generator never migrates an accepted family or admits a physical source.
  * Wealth is an explicit staffing input: the family stays byte-stable while a
  * wealthy home adds two deterministic, separately named live-in servants.
  *
@@ -29,13 +16,37 @@
  * `TOWNSFOLK_RACES` distribution the roster uses, and occupations come from the
  * economy graph (proprietor/staff/labourer + workplace type) the population pass wires.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
+ *
+ * Last Sync: 09/11/2026, 03:41:09
+ * Dependents: components/DesignPreview/steps/PreviewBlueprint.tsx, components/World3D/ResidentProfile.tsx, components/Worldforge/TownPlanView.tsx, systems/worldforge/bridge/buildingOccupancy.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/shopKeeperOccupancy.ts, systems/worldforge/interior/buildingSource.ts, systems/worldforge/interior/householdLayoutReferences.ts, systems/worldforge/interior/householdLayoutRevision.ts, systems/worldforge/interior/occupancy.ts, systems/worldforge/interior/residentAppearanceReconciliation.ts, systems/worldforge/roster/employment.ts, systems/worldforge/roster/generateTownRoster.ts, systems/worldforge/roster/types.ts, systems/worldforge/town/householdBrief.ts, systems/worldforge/townsim/householdNpc.ts
+ * Imports: 6 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import { rngFromPath, streamPath, type SeedPath } from '../seedPath';
 import type { BuildingType } from './population';
 import type { AgeBand } from '../roster/types';
 import { TOWNSFOLK_RACES } from '../roster/family';
 import type { BriefWealth } from '../interior/blueprintTypes';
+import {lifespanForRace,childbearingWindow,residentAgeBand,residentElderAge} from '../townsim/lifespans';
+
+/** Explicit new source only; omission preserves every historical draw. */
+export type HouseholdAgePolicy='legacy-human'|'ancestry-lifespan-v1';
 
 export interface HouseholdMember {
+  /** A read-only life projection may carry its existing saved household key.
+   * This does not assign a new identity or rewrite the original household. */
+  memberId?: string;
   name: string;
   ageBand: AgeBand;
   age: number;
@@ -55,6 +66,8 @@ export interface HouseholdWork {
 }
 
 export interface Household {
+  /** Founding recipe metadata, not a migration or physical admission seal. */
+  agePolicyRevision?:1;
   homeId: string;
   /** Family surname (the household is "the <surname>s"). */
   surname: string;
@@ -123,7 +136,9 @@ export function generateHousehold(
   dwelling: BuildingType = 'cottage',
   work?: HouseholdWork,
   wealth: BriefWealth = 'common',
+  agePolicy:HouseholdAgePolicy='legacy-human',
 ): Household {
+  if(agePolicy!=='legacy-human'&&agePolicy!=='ancestry-lifespan-v1')throw Error('Unsupported founding household age policy.');
   const rng = rngFromPath(streamPath(townSeed, `home:${homeId}`));
   const surname = pick(rng, SUR_A) + pick(rng, SUR_B);
   const ancestry = pick(rng, TOWNSFOLK_RACES);
@@ -205,5 +220,57 @@ export function generateHousehold(
         ? `${n} lodgers crammed into a tenement${staffing}`
         : `The ${surname}s — ${article} ${trade} household of ${n}${kidCount ? `, ${kidCount} child${kidCount > 1 ? 'ren' : ''}` : ''}${staffing}`;
 
-  return { homeId, surname, dwelling, ancestry, occupation, members, summary };
+  const household:Household={homeId,surname,dwelling,ancestry,occupation,members,summary};
+  if(agePolicy==='ancestry-lifespan-v1')assignFreshHouseholdAges(household,townSeed);
+  return household;
+}
+
+/** Only newly requested households enter this recipe. Names, ancestry, work,
+ * membership and RNG of the retained generator above remain unchanged.
+ * Birth ages for both parents stay inside the existing fertility windows;
+ * this does not invent adoption or alter an accepted family's genealogy. */
+function assignFreshHouseholdAges(household:Household,townSeed:SeedPath):void {
+ const rng=rngFromPath(streamPath(townSeed,`home:${household.homeId}:ancestry-ages:v1`));
+ const parents=household.members.filter(m=>m.role==='head'||m.role==='spouse');
+ const children=household.members.filter(m=>m.role==='child');
+ const draw=(lo:number,hi:number):number=>{
+  lo=Math.ceil(lo);hi=Math.floor(hi);
+  if(!Number.isFinite(lo)||!Number.isFinite(hi)||lo>hi)throw Error('The founding household has no coherent age range.');
+  return lo+Math.floor(rng.next()*(hi-lo+1));
+ };
+ if(children.length){
+  // A mixed-ancestry couple shares one calendar. Restrict the children's
+  // spread to the shorter parent window instead of scaling each family
+  // member independently and accidentally placing a child before a birth.
+  const spread=Math.floor(Math.min(...parents.map(p=>{
+   const w=childbearingWindow(p.race);return w.max-w.min;
+  })));
+  for(const child of children){
+   const adultAt=lifespanForRace(child.race).comingOfAge;
+   const hi=Math.min(adultAt-1,spread,...parents.map(p=>{
+    const life=lifespanForRace(p.race);return life.maxAge-life.comingOfAge-1;
+   }));
+   child.age=draw(Math.min(3,hi),hi);
+  }
+ }
+ const oldest=Math.max(0,...children.map(m=>m.age)),youngest=children.length?Math.min(...children.map(m=>m.age)):0;
+ for(const member of household.members){
+  const life=lifespanForRace(member.race),elderAt=residentElderAge(member.race);
+  if(member.role!=='child'){
+   let lo=member.ageBand==='elder'?elderAt:life.comingOfAge,
+    hi=member.ageBand==='elder'?life.maxAge-1:elderAt-1;
+   if(children.length&&parents.includes(member)){
+    const fertility=childbearingWindow(member.race),minParent=fertility.min+oldest,
+     maxParent=Math.min(life.maxAge-1,fertility.max+youngest);
+    // Chronology takes precedence over a legacy drawn elder label. Explicit
+    // retirement/work status remains independent of a biological age band.
+    if(Math.ceil(Math.max(lo,minParent))<=Math.floor(Math.min(hi,maxParent))){
+     lo=Math.max(lo,minParent);hi=Math.min(hi,maxParent);
+    }else {lo=minParent;hi=maxParent;}
+   }
+   member.age=draw(lo,hi);
+  }
+  member.ageBand=residentAgeBand(member.age,member.race,'ancestry-lifespan-v1');
+ }
+ household.agePolicyRevision=1;
 }

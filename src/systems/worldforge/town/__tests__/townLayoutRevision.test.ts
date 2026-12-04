@@ -8,7 +8,7 @@ import {getBridgeAtlas, getBurgNamer} from '../../bridge/legacySubmapBridge';
 import {canonicalTownSeedPath, getCanonicalTownPlan, getCanonicalTownPersonality} from '../canonicalTown';
 import {toArtifactPlan} from '../townPlanAdapter';
 import {generateTownRoster} from '../../roster/generateTownRoster';
-import {CURRENT_TOWN_LAYOUT_REVISION, requireTownLayoutRevision, type TownLayoutRevision} from '../townLayoutRevision';
+import {CURRENT_TOWN_LAYOUT_REVISION, JOINED_WALL_TOWN_LAYOUT_REVISION, requireTownLayoutRevision, type TownLayoutRevision} from '../townLayoutRevision';
 
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 // Chromium reproduces the retained artifact byte for byte. Node's trigonometry
@@ -26,6 +26,20 @@ let atlas:ReturnType<typeof getBridgeAtlas>;
 beforeAll(()=>{atlas=getBridgeAtlas(seed);},60000);
 
 describe('explicit town layout revision',()=>{
+ it('versions joined wall seams without rerolling town facts or replacing old recipes',()=>{
+  const current=getCanonicalTownPlan(atlas,seed,burgId,2);
+  const candidate=getCanonicalTownPlan(atlas,seed,burgId,JOINED_WALL_TOWN_LAYOUT_REVISION);
+  expect(candidate.walls.runPolicy).toBe('closed-seam-v2');
+  const detached=structuredClone(candidate);
+  delete detached.walls.runPolicy;
+  expect(detached).toEqual(current);
+  expect(toArtifactPlan(candidate,burgId).walls.runPolicy).toBe('closed-seam-v2');
+  for(const revision of [1,2,3,4] as const){
+   expect(getCanonicalTownPlan(atlas,seed,burgId,revision).walls.runPolicy).toBeUndefined();
+  }
+  expect(requireTownLayoutRevision(5)).toBe(JOINED_WALL_TOWN_LAYOUT_REVISION);
+  expect(getCanonicalTownPlan(atlas,seed,burgId)).toBe(current);
+ });
  it('recovers the pre-road-scale Kodok source without changing reader1 or the default',()=>{
   const worldSeed=1793176397587,burg=200,world=getBridgeAtlas(worldSeed);
   const source=getCanonicalTownPlan(world,worldSeed,burg,4),artifact=toArtifactPlan(source,burg).plan;
@@ -111,7 +125,9 @@ describe('explicit town layout revision',()=>{
   // plans; alone it takes 4.6 s against the 5 s default, so it timed out
   // whenever other suites ran beside it.
   },20000);
-  it.each([0,5,'1',null,NaN])('rejects unsupported revision %s instead of silently substituting',value=>{
+  // Revision 5 now has an explicit reader; an unknown future revision must
+  // still refuse rather than select either the legacy or joined-wall recipe.
+  it.each([0,6,'1',null,NaN])('rejects unsupported revision %s instead of silently substituting',value=>{
     expect(()=>requireTownLayoutRevision(value)).toThrow('unsupported layout revision');
     expect(()=>getCanonicalTownPlan(atlas,seed,burgId,value as TownLayoutRevision)).toThrow('unsupported layout revision');
   });

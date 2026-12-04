@@ -8,7 +8,8 @@
  * political.ts and labelsAndGlyphs.ts all sit on top of this one; nothing here
  * imports them back, so the folder stays an acyclic layer.
  *
- * Behavior is unchanged — the function bodies are the original lines verbatim.
+ * Behavior is unchanged. Point lookup delegates to the shared world-cell rule
+ * so map inspection and explicitly owned detail agree on boundary ties.
  * The one edit is that LAND_THRESHOLD is now exported (it was module-private
  * when every consumer lived in one file) so the sibling modules read the same
  * constant instead of redeclaring it.
@@ -19,9 +20,9 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 09/09/2026, 14:39:58
+ * Last Sync: 08/11/2026, 12:24:35
  * Dependents: components/Worldforge/atlasSvg.ts, components/Worldforge/atlasSvg/labelsAndGlyphs.ts, components/Worldforge/atlasSvg/political.ts, components/Worldforge/atlasSvg/water.ts
- * Imports: 1 files
+ * Imports: 2 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -31,6 +32,7 @@
 // @dependencies-end
 
 import type { FmgAtlasResult } from '../../../systems/worldforge/fmg/generateAtlas';
+import {worldCellAtPoint} from '../../../systems/worldforge/provenance/worldCell';
 
 export interface AtlasSvgPolygon { points: string; fill: string }
 export interface AtlasSvgRegion { d: string; fill: string }
@@ -158,18 +160,7 @@ function stitchEdgesToPath(atlas: FmgAtlasResult, edges: Array<[number, number]>
  * Brute force over cell centers (fine at ~10k cells per click).
  */
 export function findCellAtPoint(atlas: FmgAtlasResult, gx: number, gy: number): number {
-  const p = atlas.pack.cells.p;
-  let best = -1;
-  let bestD = Infinity;
-  for (let i = 0; i < p.length; i++) {
-    const c = p[i];
-    if (!c) continue;
-    const dx = c[0] - gx;
-    const dy = c[1] - gy;
-    const d = dx * dx + dy * dy;
-    if (d < bestD) { bestD = d; best = i; }
-  }
-  return best;
+  return worldCellAtPoint(atlas.pack,gx,gy);
 }
 
 export interface CellTraits {

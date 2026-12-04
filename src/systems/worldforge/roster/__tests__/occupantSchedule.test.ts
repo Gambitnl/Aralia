@@ -6,6 +6,10 @@
 import { describe, it, expect } from 'vitest';
 import { occupantLocationAt, occupantDayRoutine } from '../occupantSchedule';
 import type { Occupant } from '../types';
+import {householdMiddayMealHour} from '../workHours';
+import {buildStreetGraph} from '../agentPath';
+import {commuteArrivalDelayAtHour,legDepartureDelayHours,recentCommute,townMotionSnapshotAt} from '../townSnapshot';
+import type {TownPlan} from '../../artifacts';
 
 const worker = (over: Partial<Occupant> = {}): Occupant => ({
   id: 1, name: 'Aldric', ageBand: 'adult', homePlotId: 10, workPlotId: 20, occupation: 'shopkeeper', ...over,
@@ -15,6 +19,43 @@ const resident = (over: Partial<Occupant> = {}): Occupant => ({
 });
 
 describe('occupantLocationAt', () => {
+  it('shares a staggered family lunch without changing identities, jobs or legacy routines', () => {
+    const hours=new Set<number>();
+    for(let home=1;home<=20;home++){
+      const householdMemberId=`b${home}:head`, person=worker({householdMemberId}), before=structuredClone(person);
+      const meal=householdMiddayMealHour(`b${home}`)!;hours.add(meal);
+      expect([12,13]).toContain(meal);
+      expect(occupantLocationAt(person,meal)).toMatchObject({activity:'home',plotId:10});
+      expect(occupantLocationAt(person,meal+1)).toMatchObject({activity:'working',plotId:20});
+      expect(occupantLocationAt({...person,id:99999},meal)).toEqual(occupantLocationAt(person,meal));
+      expect(occupantLocationAt(resident({householdMemberId:`b${home}:child:0`,ageBand:'child',homePlotId:10}),meal)).toMatchObject({activity:'home',plotId:10});
+      expect(person).toEqual(before);
+    }
+    expect([...hours].sort()).toEqual([12,13]);
+    expect(householdMiddayMealHour('')).toBeUndefined();
+    expect(occupantLocationAt(worker(),12).activity).toBe('working');
+    const evening=worker({householdMemberId:'b50:head',publicHouseWorkRole:'taverner'});
+    expect(occupantLocationAt(evening,householdMiddayMealHour('b50')!).activity).toBe('working');
+  });
+
+  it('walks the same proprietor home for lunch and back along measured existing streets', () => {
+    const person=worker({householdMemberId:'b50:head'}),meal=householdMiddayMealHour('b50')!;
+    const plan={plots:[{id:10,footprint:[[0,0],[10,0],[10,10],[0,10]],role:'house'},
+      {id:20,footprint:[[80,0],[90,0],[90,10],[80,10]],role:'market'}],
+      streets:[{id:1,widthFt:12,centerline:[[-10,20],[100,20]]}]} as unknown as TownPlan;
+    const graph=buildStreetGraph(plan),roster={occupants:[person]} as never;
+    for(const [hour,from,to] of [[meal,20,10],[meal+1,10,20]]){
+      expect(recentCommute(person,hour,graph)).toMatchObject({from,to,elapsed:0});
+      const departure=legDepartureDelayHours(person,hour),arrival=commuteArrivalDelayAtHour(graph,person,hour);
+      expect(arrival).toBeGreaterThan(departure);
+      const walking=townMotionSnapshotAt(plan,graph,roster,hour+(departure+arrival)/2,{measuredWalk:true});
+      expect(walking).toHaveLength(1);
+      expect(walking[0]).toMatchObject({occupantId:person.id,plotId:to,moving:true,outdoors:true});
+      const reached=townMotionSnapshotAt(plan,graph,roster,hour+arrival+1/3600,{measuredWalk:true});
+      expect(reached[0]).toMatchObject({occupantId:person.id,plotId:to,moving:false,outdoors:false});
+    }
+    expect(person).toMatchObject({homePlotId:10,workPlotId:20,householdMemberId:'b50:head'});
+  });
   it('keeps a named household breakfast and evening return aligned with its interior', () => {
     const person = worker({householdMemberId:'b91:head'});
     expect(occupantLocationAt(person,7)).toMatchObject({activity:'home',plotId:10});

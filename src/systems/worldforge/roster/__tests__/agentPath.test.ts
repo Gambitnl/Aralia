@@ -46,6 +46,20 @@ const frontagePlan = {
 } as unknown as TownPlan;
 
 describe('buildStreetGraph', () => {
+  it('lets admitted journeys refuse disconnected/no-source streets without changing legacy fallback', () => {
+    const disconnected = buildStreetGraph({burgId: 1, plots: [], streets: [
+      {id: 1, widthFt: 10, centerline: [[0, 0], [20, 0]]},
+      {id: 2, widthFt: 10, centerline: [[100, 0], [120, 0]]},
+    ]} as unknown as TownPlan);
+    const from: Point = [10, 0], to: Point = [110, 0];
+    expect(routeAlongStreets(disconnected, from, to)).toEqual([from, to]);
+    expect(routeAlongStreets(disconnected, from, to, {straightFallback: false})).toEqual([]);
+    const empty = buildStreetGraph({burgId: 1, plots: [], streets: []} as unknown as TownPlan);
+    expect(routeAlongStreets(empty, from, to, {straightFallback: false})).toEqual([]);
+    expect(routeAlongStreets(disconnected, [NaN, 0], to, {straightFallback: false})).toEqual([]);
+    expect(routeAlongStreets(disconnected, [0, 0], [20, 0], {straightFallback: false}))
+      .toEqual(routeAlongStreets(disconnected, [0, 0], [20, 0]));
+  });
   it('uses fitted physical door anchors without changing the source plots or roads', () => {
     const before = JSON.stringify(frontagePlan);
     const doors = new Map<number, Point>([[10, [17, 12]], [20, [83, 11]]]);
@@ -84,6 +98,46 @@ describe('buildStreetGraph', () => {
 });
 
 describe('routeAlongStreets', () => {
+  it('keeps both full doorway approaches and reverses every corner on return', () => {
+    const approaches = new Map<number, Point[]>([
+      [10, [[15, 10], [15, 6], [12, 6], [15, 0]]],
+      [20, [[85, 10], [85, 6], [88, 6], [85, 0]]],
+    ]);
+    const before = JSON.stringify([...approaches]);
+    const graph = buildStreetGraph(frontagePlan, undefined, approaches);
+    const route = routeAlongStreets(graph, [15, 15], [85, 15]);
+    expect(route).toEqual([[15, 10], [15, 6], [12, 6], [15, 0], [85, 0], [88, 6], [85, 6], [85, 10]]);
+    expect(routeAlongStreets(structuredClone(graph), [85, 15], [15, 15])).toEqual([...route].reverse());
+    expect(graph.plotEntrances.get(10)?.connectorLengthFt).toBeCloseTo(pathLength(approaches.get(10)!));
+    approaches.get(10)![1][0] = 999;
+    expect(routeAlongStreets(graph, [15, 15], [85, 15])).toEqual(route);
+    expect(before).not.toEqual(JSON.stringify([...approaches]));
+  });
+
+  it('refuses malformed explicit approaches instead of reverting to a straight connector', () => {
+    for (const points of [[], [[15, 10]], [[15, 11], [15, 0]], [[15, 10], [15, 1]], [[15, 10], [NaN, 6], [15, 0]]]) {
+      expect(() => buildStreetGraph(frontagePlan, undefined, new Map([[10, points as Point[]]]))).toThrow('Invalid door approach');
+    }
+    expect(() => buildStreetGraph(frontagePlan, undefined, new Map([[999, [[0, 0], [1, 1]] as Point[]]]))).toThrow('Unknown door approach');
+    const graph = buildStreetGraph(frontagePlan);
+    for (const corrupt of [null, [], [[15, 10], null, [15, 0]], [[15, 10], [15, 1]], [[15, 10], new Array(2), [15, 0]], Array(3)]) {
+      graph.plotEntrances.get(10)!.approach = corrupt as unknown as Point[];
+      expect(routeAlongStreets(structuredClone(graph), [15, 15], [85, 15])).toEqual([]);
+    }
+  });
+
+  it('never bypasses an explicit approach when its street network is disconnected', () => {
+    const disconnected = {...frontagePlan, streets: [
+      {id: 1, widthFt: 10, centerline: [[0, 0], [20, 0]]},
+      {id: 2, widthFt: 10, centerline: [[80, 0], [100, 0]]},
+    ]} as TownPlan;
+    const old = buildStreetGraph(disconnected);
+    const entrance = old.plotEntrances.get(10)!;
+    const graph = buildStreetGraph(disconnected, undefined, new Map([[10, [entrance.door, [15, 5], entrance.streetPoint]]]));
+    expect(routeAlongStreets(old, [15, 15], [85, 15])).toEqual([[15, 15], [85, 15]]);
+    expect(routeAlongStreets(graph, [15, 15], [85, 15])).toEqual([]);
+  });
+
   it('routes along the streets, not a straight diagonal', () => {
     const from: Point = [0, 100];
     const to: Point = [100, 100];

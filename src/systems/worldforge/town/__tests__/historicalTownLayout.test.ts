@@ -31,6 +31,25 @@ function fixture(){
 }
 
 describe('historical layout qualification',()=>{
+ it('revalidates a recorded source without choosing a different reader or changing the town',()=>{
+  const input=fixture();input.town.layoutRevision=1;
+  delete input.town.villagers[1].householdMemberId;
+  input.candidates=[input.candidates[0]];const before=JSON.stringify(input);
+  expect(qualifyHistoricalTownLayout({...input,verifyRecordedSource:true})).toEqual({status:'qualified',revision:1,observations:1,founders:2});
+  expect(JSON.stringify(input)).toBe(before);
+ });
+ it.each(['unknown','unsupported','wrong-reader','extra-reader','changed-person','changed-foundation'] as const)
+ ('keeps recorded-source verification strict: %s',kind=>{
+  const input=fixture();input.town.layoutRevision=1;
+  if(kind!=='extra-reader')input.candidates=[input.candidates[kind==='wrong-reader'?1:0]];
+  if(kind==='unknown')delete input.town.layoutRevision;
+  if(kind==='unsupported')input.town.layoutRevision=3;
+  if(kind==='changed-person')input.town.villagers[1].name='Different person';
+  if(kind==='changed-foundation')input.candidates[0].buildings[1].plan.widthFt+=1;
+  const before=JSON.stringify(input);
+  expect(qualifyHistoricalTownLayout({...input,verifyRecordedSource:true}).status).toBe('unresolved');
+  expect(JSON.stringify(input)).toBe(before);
+ });
  it.each(['all','some'] as const)('admits absent legacy household links (%s) without inventing them',kind=>{
   const input=fixture();
   delete input.town.villagers[1].householdMemberId;

@@ -3,9 +3,9 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 01/11/2026, 13:07:47
- * Dependents: components/Worldforge/AgentSim3DPreview.tsx, components/Worldforge/AgentSimPreview.tsx, components/Worldforge/LivingWorldPreview.tsx, components/debug/AgentSimDevOverlay.tsx, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/townsim/registerBurgMerchants.ts, systems/worldforge/townsim/townSimRegistration.ts
- * Imports: 8 files
+ * Last Sync: 09/11/2026, 01:39:23
+ * Dependents: components/Worldforge/AgentSim3DPreview.tsx, components/Worldforge/AgentSimPreview.tsx, components/Worldforge/LivingWorldPreview.tsx, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/townsim/registerBurgMerchants.ts, systems/worldforge/townsim/townSimRegistration.ts
+ * Imports: 10 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -18,7 +18,7 @@ import type { TownPlan } from "../artifacts";
 import {appendRuralHouseholds} from './ruralHouseholds';
 import {publicHouseWorkRoleForOwner} from './workHours';
 import { assignEmployment } from './employment';
-import type { HouseholdMember } from '../town/household';
+import type { Household, HouseholdMember } from '../town/household';
 import { blueprintForPlot } from "../interior/generateInterior";
 import type { BlueprintPlan, RoomPurpose } from "../interior/blueprintTypes";
 import {
@@ -64,6 +64,12 @@ import type {
 
 export interface GenerateTownRosterOptions {
   nameFor: (rng: { next(): number }) => string;
+  /** Fitted homes by default; the explicit urban scope below includes all homes. */
+  foundingAgePolicy?:'ancestry-lifespan-v1';
+  /** Explicit new urban genesis: retain every source family, even before its
+   * current home has been resized. This is population input, not a fit claim.
+   * Omission retains the original fitted-home-only policy. */
+  foundingHouseholdScope?:'urban-residential-v1';
 }
 
 // ============================================================================
@@ -109,12 +115,21 @@ export function generateTownRoster(
   seedPath: SeedPath,
   opts: GenerateTownRosterOptions,
 ): TownRoster {
+  if(opts.foundingAgePolicy!==undefined&&opts.foundingAgePolicy!=='ancestry-lifespan-v1')
+    throw Error('Unsupported founding household policy.');
+  if(opts.foundingHouseholdScope!==undefined
+    &&(opts.foundingHouseholdScope!=='urban-residential-v1'||!opts.foundingAgePolicy))
+    throw Error('A complete urban founding scope requires an explicit ancestry age policy.');
+  const completeUrban=opts.foundingHouseholdScope==='urban-residential-v1';
+  const freshHouseholds=new Map<number,Household>();
   const rosterPath = childSeedPath(seedPath, `roster:${plan.burgId}`);
   const houses = plan.plots
-    .filter((plot) => plot.role === "house")
+    .filter((plot) => completeUrban ? plot.pop?.residential === true : plot.role === "house")
     .map((plot) => ({
       plot,
-      capacity: capacityForHouse(plot, seedPath),
+      // A small existing shell is a housing deficit, not permission to omit
+      // half the family. The new complete cohort bypasses the old bedroom cap.
+      capacity: completeUrban ? 0 : capacityForHouse(plot, seedPath),
       centroid: centroidOf(plot),
     }))
     .sort((a, b) => a.plot.id - b.plot.id);
@@ -132,15 +147,25 @@ export function generateTownRoster(
     const householdRng = rngFromPath(
       streamPath(rosterPath, `household:${house.plot.id}`),
     );
-    const householdSize = chooseHouseholdSize(house.capacity, householdRng);
-    const ageBands = chooseAgeBands(householdSize, householdRng);
-
     // Bind as many existing slots as possible to the canonical named household.
     // Any surplus legacy slot remains generic; servants are reconciled below.
     const population = householdPopulationForPlot(house.plot);
+    if(completeUrban&&(!Number.isSafeInteger(population?.occupants)||!(population!.occupants!>0)
+      ||population?.homeId!==`b${house.plot.id}`))
+      throw Error('Complete urban founding requires a positive census and canonical home-to-plot identity.');
     const namedHousehold = population
-      ? householdForPlot(population, householdPopulations, seedPath)
+      ? householdForPlot(population, householdPopulations, seedPath,
+        opts.foundingAgePolicy&&(completeUrban||(house.plot.householdLayoutRecipe==='household-demand-v1'||house.plot.householdLayoutRecipe==='household-demand-v2'))?opts.foundingAgePolicy:'legacy-human')
       : undefined;
+    // A fitted source already sized its home for these people. The explicit
+    // complete urban cohort instead supplies all families BEFORE resizing;
+    // neither path may draw another partial family from the bedroom cap.
+    // Untagged towns keep their original capacity/count/age RNG sequence.
+    const preparedFamily = completeUrban || house.plot.householdLayoutRecipe === 'household-demand-v1' || house.plot.householdLayoutRecipe === 'household-demand-v2';
+    if (preparedFamily && !namedHousehold) throw Error('The prepared home has no founding household.');
+    if(preparedFamily&&opts.foundingAgePolicy)freshHouseholds.set(house.plot.id,namedHousehold!.household);
+    const householdSize = preparedFamily ? namedHousehold!.household.members.length : chooseHouseholdSize(house.capacity, householdRng);
+    const ageBands = preparedFamily ? namedHousehold!.household.members.map(member => member.ageBand) : chooseAgeBands(householdSize, householdRng);
 
     for (const [memberIndex, ageBand] of ageBands.entries()) {
       const namedMember = namedHousehold?.household.members[memberIndex];
@@ -235,6 +260,7 @@ export function generateTownRoster(
       population,
       householdPopulations,
       seedPath,
+      opts.foundingAgePolicy&&(completeUrban||(house.plot.householdLayoutRecipe==='household-demand-v1'||house.plot.householdLayoutRecipe==='household-demand-v2'))?opts.foundingAgePolicy:'legacy-human',
     );
     if (!resolved || resolved.wealth !== "wealthy") continue;
 
@@ -275,6 +301,23 @@ export function generateTownRoster(
   // ids, keepers and servants stay exactly as they were.
   assignEmployment(plan, occupants, namedMembers);
 
+  if(opts.foundingAgePolicy&&!freshHouseholds.size)throw Error(completeUrban
+    ?'Complete urban founding requires populated source households.'
+    :'A fresh founding policy requires fitted household homes.');
+  // Keep every member's exact source through the existing kinship/life seam.
+  // Expected IDs make a missing child or mixed extra worker a refusal rather
+  // than quietly publishing a partial or invented family.
+  for(const [plotId,household]of freshHouseholds){
+    const expectedMemberIds=household.members.map((_,i)=>householdMemberIdentity(household,i));
+    const rows=occupants.filter(o=>o.homePlotId===plotId);
+    if(rows.length!==expectedMemberIds.length||rows.some(o=>!o.householdMemberId||!expectedMemberIds.includes(o.householdMemberId)))
+      throw Error('The fitted founding household is incomplete.');
+    for(const row of rows){
+      const member=household.members[expectedMemberIds.indexOf(row.householdMemberId!)];
+      row.foundingHousehold={homeId:household.homeId,agePolicy:'ancestry-lifespan-v1',
+        member:{...member},expectedMemberIds:[...expectedMemberIds]};
+    }
+  }
   return {
     burgId: plan.burgId,
     // Append only after urban capacity, jobs and servants are finalized. Farm
@@ -317,6 +360,13 @@ export function houseBedroomCount(plan: BlueprintPlan): number {
 }
 
 function capacityForHouse(plot: TownPlot, seedPath: SeedPath): number {
+  // Both explicit construction versions were sized against a named family.
+  // Do not render a briefless v2 house to guess that already known capacity.
+  if (plot.householdLayoutRecipe === 'household-demand-v1' || plot.householdLayoutRecipe === 'household-demand-v2') {
+    if (!plot.pop?.residential || !Number.isSafeInteger(plot.pop.occupants) || !(plot.pop.occupants! > 0))
+      throw Error('The prepared home has no founding household.');
+    return plot.pop.occupants!;
+  }
   // Briefless by design (BGv2 Task 11): the roster runs BEFORE households exist
   // — this bedroom count is an INPUT to sizing the household, so there is no
   // brief to pass yet. The 3D bake (groundChunkLoader) is where the founding

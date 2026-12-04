@@ -10,6 +10,23 @@
  * Pure: no React/DOM. All gameplay-feel numbers live in `roadTunables.ts`.
  * milesPerUnit converts graph units → miles so travel time is realistic.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 08/11/2026, 18:57:53
+ * Dependents: components/MapPane.tsx, systems/worldforge/travel/multiModalAtlasGraph.ts
+ * Imports: 9 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import type { FmgAtlasResult } from '../fmg/generateAtlas';
 import { FEET_PER_FMG_PIXEL } from '../adapter/atlasArtifact';
 import type { TravelGraph } from '../../travel/routePlanning';
@@ -118,6 +135,9 @@ export function buildAtlasTravelGraph(atlas: FmgAtlasResult, opts: AtlasTravelGr
   // Route tiers only matter on foot/hoof — no roads at sea, and flight skips them.
   const tierOf = (c: number): RouteTier | null => (mobility === 'land' ? tiers.get(c) ?? null : null);
   return {
+    // Water and flight may enter sea cells. Keep their established consequence
+    // policy rather than applying the newly qualified land-only risk search.
+    ...(mobility !== 'land' ? { encounterMedium: 'mixed' as const } : {}),
     neighbors: (c) => cells.c?.[c] ?? [],
     position: (c) => {
       const p = cells.p?.[c];

@@ -21,9 +21,9 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 04/11/2026, 21:37:49
- * Dependents: components/Combat/InPlaceCombatScene.tsx, components/DesignPreview/steps/JudgeLandCompare.tsx, components/DesignPreview/steps/PreviewTown3D.tsx, components/DesignPreview/steps/landTerrainJob.ts, components/DesignPreview/steps/landTypeCensus.ts, components/World3D/DungeonEntrances.tsx, components/World3D/FarShells.tsx, components/World3D/GroundAgents.tsx, components/World3D/GroundMovePlane.tsx, components/World3D/GroundProps.tsx, components/World3D/InteriorOccupants.tsx, components/World3D/NearbyBuildingDoor.tsx, components/World3D/NearbyFurnishing.tsx, components/World3D/PartyGroundActors.tsx, components/World3D/PlayerAvatar.tsx, components/World3D/VolumeGroundBubble.tsx, components/World3D/WebGPUProbe.tsx, components/World3D/WebGPUProbeScene.tsx, components/World3D/World3DDemo.tsx, components/World3D/World3DScene.tsx, components/World3D/World3DWrapper.tsx, components/World3D/canopyInterior.ts, components/World3D/combat/InPlaceCombatLayer.tsx, components/World3D/createGroundWorkerChunkLoader.ts, components/World3D/createVolumeBubbleClient.ts, components/World3D/createWorldGenClient.ts, components/World3D/footingMeshWorker.ts, components/World3D/groundChunkWorker.ts, components/World3D/groundFootingRecovery.ts, components/World3D/groundInteriorRoute.ts, components/World3D/groundPlacementInspection.ts, components/World3D/groundResidentInteraction.ts, components/World3D/groundSwimming.ts, components/World3D/groundWaterMovement.ts, components/World3D/hooks/useInPlaceCombatTransition.ts, components/World3D/hooks/useInteriorTransition.ts, components/World3D/hooks/useWorld3DDiscovery.ts, components/World3D/initialTownEntry.ts, components/World3D/partyJourneyArrival.ts, components/World3D/playerCameraFrame.ts, components/World3D/publicBuildingDiscovery.ts, components/World3D/residentDoorUse.ts, components/World3D/residentInteriorMotion.ts, components/World3D/useFootingMeshes.ts, components/World3D/useGroundKeyboardControls.ts, components/World3D/volumeBubbleWorker.ts, components/World3D/water/riverWorldSite.ts, components/World3D/water/worldGroundHook.ts, components/World3D/worldGenCore.ts, components/Worldforge/AgentSim3DPreview.tsx, components/Worldforge/WorldforgeGroundDrilldown.tsx, systems/combat/worldScenario/liveSettlementEncounter.ts, systems/combat/worldScenario/statePatrolWorldEvent.ts, systems/combat/worldScenario/surfaceHostileContinuity.ts, systems/combat/worldScenario/surfaceHostileEncounter.ts, systems/combat/worldScenario/surfaceHostileTemplate.ts, systems/combat/worldScenario/travelAmbushBattlefield.ts, systems/combat/worldScenario/worldBattleScenario.ts, systems/gameplay/lodging.ts, systems/world3d/groundBuildingMotion.ts, systems/world3d/groundSurfaceYM.ts, systems/worldforge/bridge/buildingEntryApproach.ts, systems/worldforge/bridge/dungeonEntrances.ts, systems/worldforge/bridge/groundAgentMotion.ts, systems/worldforge/bridge/groundChunkMesh.ts, systems/worldforge/bridge/groundChunkWorkerCore.ts, systems/worldforge/bridge/groundHostiles.ts, systems/worldforge/bridge/groundProps.ts, systems/worldforge/bridge/groundRibbonBed.ts, systems/worldforge/bridge/groundWaterMovement.ts, systems/worldforge/bridge/groundWaterSurfaceQuery.ts, systems/worldforge/bridge/institutionOccupancy.ts, systems/worldforge/bridge/residentDoorRoutes.ts, systems/worldforge/bridge/streamedSurface.ts, systems/worldforge/bridge/townVegetation.ts, systems/worldforge/dungeon/world/dungeonEntryRuntime.ts, systems/worldforge/props/exteriorPropRevision.ts, systems/worldforge/props/freshPropClearance.ts, systems/worldforge/props/propGenerationSource.ts, systems/worldforge/props/propLandUse.ts, systems/worldforge/props/prospectivePropPlacement.ts, systems/worldforge/provenance/groundProvenance.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts, systems/worldforge/travel/localGroundJourney.ts, types/combat/actors.ts
- * Imports: 83 files
+ * Last Sync: 09/11/2026, 17:11:05
+ * Dependents: components/Combat/InPlaceCombatScene.tsx, components/DesignPreview/steps/JudgeLandCompare.tsx, components/DesignPreview/steps/PreviewTown3D.tsx, components/DesignPreview/steps/landTerrainJob.ts, components/DesignPreview/steps/landTypeCensus.ts, components/World3D/DungeonEntrances.tsx, components/World3D/FarShells.tsx, components/World3D/GroundAgents.tsx, components/World3D/GroundFurnishingContext.ts, components/World3D/GroundMovePlane.tsx, components/World3D/GroundProps.tsx, components/World3D/InteriorOccupants.tsx, components/World3D/NearbyBuildingDoor.tsx, components/World3D/NearbyFurnishing.tsx, components/World3D/PartyGroundActors.tsx, components/World3D/PlayerAvatar.tsx, components/World3D/VolumeGroundBubble.tsx, components/World3D/WebGPUProbe.tsx, components/World3D/WebGPUProbeScene.tsx, components/World3D/World3DDemo.tsx, components/World3D/World3DScene.tsx, components/World3D/World3DWrapper.tsx, components/World3D/buildingEntranceAdmission.ts, components/World3D/canopyInterior.ts, components/World3D/combat/InPlaceCombatLayer.tsx, components/World3D/createGroundWorkerChunkLoader.ts, components/World3D/createVolumeBubbleClient.ts, components/World3D/createWorldGenClient.ts, components/World3D/crowdGroundMotion.ts, components/World3D/footingMeshWorker.ts, components/World3D/groundChunkWorker.ts, components/World3D/groundFootingRecovery.ts, components/World3D/groundPlacementInspection.ts, components/World3D/groundResidentInteraction.ts, components/World3D/groundSwimming.ts, components/World3D/groundWaterMovement.ts, components/World3D/hooks/useInPlaceCombatTransition.ts, components/World3D/hooks/useInteriorTransition.ts, components/World3D/hooks/useWorld3DDiscovery.ts, components/World3D/initialTownEntry.ts, components/World3D/measureEntranceResidents.ts, components/World3D/partyJourneyArrival.ts, components/World3D/physicalMerchantAccess.ts, components/World3D/playerCameraFrame.ts, components/World3D/publicBuildingDiscovery.ts, components/World3D/residentAgePolicyAdmission.ts, components/World3D/residentDoorApproach.ts, components/World3D/residentDoorUse.ts, components/World3D/residentInteriorMotion.ts, components/World3D/residentMarketDetour.ts, components/World3D/residentMovementEvidence.ts, components/World3D/residentStreetAccess.ts, components/World3D/residentStreetMotion.ts, components/World3D/residentStreetPlacement.ts, components/World3D/residentStreetProgress.ts, components/World3D/residentWorldOwner.ts, components/World3D/retainedRoofSource.ts, components/World3D/roofHistoryAdmission.ts, components/World3D/staffWorkplaceAdmission.ts, components/World3D/useBuildingEntranceReview.ts, components/World3D/useFootingMeshes.ts, components/World3D/useGroundKeyboardControls.ts, components/World3D/useResidentMarketLife.ts, components/World3D/volumeBubbleWorker.ts, components/World3D/water/riverWorldSite.ts, components/World3D/water/worldGroundHook.ts, components/World3D/worldGenCore.ts, components/Worldforge/AgentSim3DPreview.tsx, components/Worldforge/WorldforgeGroundDrilldown.tsx, devtools/excavatedHome/ExcavatedVolumeReview.tsx, systems/combat/worldScenario/liveSettlementEncounter.ts, systems/combat/worldScenario/statePatrolWorldEvent.ts, systems/combat/worldScenario/surfaceHostileContinuity.ts, systems/combat/worldScenario/surfaceHostileEncounter.ts, systems/combat/worldScenario/surfaceHostileTemplate.ts, systems/combat/worldScenario/travelAmbushBattlefield.ts, systems/combat/worldScenario/worldBattleScenario.ts, systems/gameplay/lodging.ts, systems/world3d/bridgePublicConnections.ts, systems/world3d/buildingReplacementClearance.ts, systems/world3d/excavatedGroundObservation.ts, systems/world3d/excavatedHomeSites.ts, systems/world3d/excavatedWalkingSurfaces.ts, systems/world3d/excavatedWorldConflicts.ts, systems/world3d/freshCellarGround.ts, systems/world3d/freshExcavationWorld.ts, systems/world3d/freshHouseholdWorld.ts, systems/world3d/groundBuildingMotion.ts, systems/world3d/groundInteriorRoute.ts, systems/world3d/groundSurfaceYM.ts, systems/world3d/householdGroundApproaches.ts, systems/world3d/linedCellarVolume.ts, systems/world3d/localeMapSource.ts, systems/world3d/roadStoneProposal.ts, systems/worldforge/bridge/buildingEntryApproach.ts, systems/worldforge/bridge/dungeonEntrances.ts, systems/worldforge/bridge/groundAgentMotion.ts, systems/worldforge/bridge/groundChunkMesh.ts, systems/worldforge/bridge/groundChunkWorkerCore.ts, systems/worldforge/bridge/groundHostiles.ts, systems/worldforge/bridge/groundProps.ts, systems/worldforge/bridge/groundRibbonBed.ts, systems/worldforge/bridge/groundWaterMovement.ts, systems/worldforge/bridge/groundWaterSurfaceQuery.ts, systems/worldforge/bridge/institutionOccupancy.ts, systems/worldforge/bridge/residentDoorRoutes.ts, systems/worldforge/bridge/staffOccupancy.ts, systems/worldforge/bridge/streamedSurface.ts, systems/worldforge/bridge/townVegetation.ts, systems/worldforge/dungeon/world/dungeonEntryRuntime.ts, systems/worldforge/props/exteriorPropRevision.ts, systems/worldforge/props/freshPropClearance.ts, systems/worldforge/props/propGenerationSource.ts, systems/worldforge/props/propLandUse.ts, systems/worldforge/props/prospectivePropPlacement.ts, systems/worldforge/provenance/groundProvenance.ts, systems/worldforge/town/canopyTreeSurvey.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts, systems/worldforge/town/townSurveySurface.ts, systems/worldforge/travel/localGroundJourney.ts, types/combat/actors.ts
+ * Imports: 90 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -39,7 +39,9 @@ import type {
   LodTier,
   BuildingOccupantRender,
 } from "../../world3d/types";
+import type { SiteRoofPolicy } from '../../world3d/siteRoofPolicy';
 import { buildGroundChunkMesh } from "./groundChunkMesh";
+import { bridgeApproachFootprint } from '../../world3d/bridgeApproachProfile';
 import {
   WORLD3D_CONFIG,
   heightToMeters,
@@ -76,6 +78,8 @@ import {
 } from "../town/canonicalTown";
 import { CURRENT_TOWN_LAYOUT_REVISION, type TownLayoutRevision } from "../town/townLayoutRevision";
 import { buildingPlanSignature, type BuildingSourcesByBurg } from '../interior/buildingSource';
+import {readPreparedHouseholdTown,readFreshCurrentHouseholdLife} from '../town/preparedHouseholdTown';
+import {residentSourceDigest} from '../../../components/World3D/residentSourceDigest';
 import { BUILDING_LABEL } from "../town/buildingStyle";
 import { occupancyScheduleForPlot } from "./buildingOccupancy";
 import {
@@ -102,6 +106,8 @@ import {
   type RiverChannelSection,
 } from "../region/riverChannel";
 import type { TownPlan } from "../artifacts";
+import {wallGateRuns, type WallRunPolicy} from './wallGateRuns';
+import { featureIdentityKey } from "../local/featureIdentity";
 import {
   buildInterior,
   DOOR_LEAF_COLOR,
@@ -120,7 +126,7 @@ import {
   sitePartLocalOffset,
 } from "./sitePartTransform";
 import { generateTownRoster } from "../roster/generateTownRoster";
-import { residentAliveAt, householdResidentAliveAt, type TownLifeRegistry } from "../roster/agentLife";
+import { residentAliveAt, householdResidentAliveAt, livingRosterAt, type TownLifeRegistry } from "../roster/agentLife";
 import {
   occupantLocationAt,
   type ActivityKind,
@@ -133,6 +139,7 @@ import type { HouseholdMember } from "../town/household";
 import { institutionPlotForRole } from "../townsim/keyNpcs";
 import { institutionWorkplaceRoster } from "../roster/institutionWorkplaces";
 import { institutionDutyStation, institutionOccupancyBuildings } from "./institutionOccupancy";
+import { staffOccupancyBuildings } from "./staffOccupancy";
 import { addBuildingEntryApproaches } from "./buildingEntryApproach";
 import { groundWaterMovementAt } from "./groundWaterMovement";
 import { generateBody } from "../body/generateBody";
@@ -405,6 +412,8 @@ export interface GroundWaterBody {
 /** A dock pier / bridge span deck (convex quad), ground meters. */
 export interface GroundDeck {
   cornersM: Array<{ x: number; z: number }>;
+  /** Explicit bank-connected construction; never inferred for an established deck. */
+  approachProfile?: import('../../world3d/bridgeApproachProfile').BridgeApproachProfile;
   /** Deck-top Y in world meters, just above the adjacent water (carve pass). */
   topY: number;
   /**
@@ -479,6 +488,8 @@ const ACTIVITY_LABEL: Record<ActivityKind, string> = {
 
 /** An artifact feature in ground meters (world space, origin = artifact NW). */
 export interface GroundFeature {
+  /** Carried only for explicitly owned sources; old ground shapes stay exact. */
+  ownerKey?: string;
   id: number;
   kind: string;
   xM: number;
@@ -712,6 +723,8 @@ export interface GroundWorld {
     wallDepthM: number;
     /** L4 interior: walls + furnishings as site-local boxes (seamless). */
     parts: SitePart[];
+    /** Explicit new excavated sites use their interior parts and rock cover. */
+    roofPolicy?: SiteRoofPolicy;
     /** Solved roof group, site-local meters (BGv2 Task 5); undefined until a
      *  style resolves. When set, the renderer skips the legacy roof prism. */
     solvedRoof?: {
@@ -2021,6 +2034,20 @@ function anchorLatitudeDeg(seed: number, cellId: number): number | null {
 }
 
 export interface MakeGroundWorldOptions {
+  /** Detached fresh qualification only. The Local and ordinary physical
+   * builders use the same prepared plot data. Never combine this with saved
+   * people, goods, observed foundations, history or world edits. It is not an
+   * observed source or permission to adopt a changed town into a campaign. */
+  preparedHouseholdTown?: import('../town/preparedHouseholdTown').PreparedHouseholdTown;
+  /** Explicit detached post-history qualification. The complete assembled
+   * source and its original fresh census must agree; saved world inputs remain
+   * refused. This supplies current people, never authorizes source admission. */
+  freshCurrentHouseholdLife?: {use:'fresh-current-household-life-v1';state:import('../townsim/types').TownSimState};
+  /** Exact base town facts used by this generation, before deltas/history.
+   * Detached metadata travels beside GroundWorld: adding it to the physical
+   * payload would invalidate existing resident source hashes without moving
+   * a single wall. This callback grants no save or arrival authority. */
+  onTownSource?: (source: import('../town/observedTownSource').TownSourceContent) => void;
   /** In-game hour 0–23: working adults stand at their work plot during
    * business hours (8–18), at home otherwise. Default noon. */
   hour?: number;
@@ -2037,6 +2064,18 @@ export interface MakeGroundWorldOptions {
   propGenerationRevision?: PropGenerationRevision;
   propSources?: PropWindowSources;
   townLife?: TownLifeRegistry;
+  /** Source-qualified staff room projection. Absent preserves the established
+   * saved resident fingerprint. Live adoption must first admit a source
+   * transition retaining accepted feet; this is not a clock or attendance flag. */
+  staffOccupancyRevision?: 1;
+  /** Explicit ancestry-aware age candidate. Omission reproduces historical
+   * human-band rosters/stations exactly; this option never admits a source or
+   * edits the campaign. Its changed bodies/routes need separate qualification. */
+  residentAgePolicyRevision?: 1;
+  /** Compatibility-only history projection. Revision 1 reproduces the old
+   * endpoint trim so an exact saved source can be qualified before repair.
+   * Omission uses corrected geometry; this input never admits a live source. */
+  roofHistoryRevision?: import('./buildingHistoryParts').RoofHistoryProjectionRevision;
   day?: number;
   /**
    * Staged 3D world entry (Stage A): skip the WAVE-1 props pass so terrain +
@@ -2133,6 +2172,36 @@ export function makeGroundWorld(
   region?: RegionArtifact,
   opts: MakeGroundWorldOptions = {},
 ): GroundWorld {
+  const preparing = opts.preparedHouseholdTown;
+  const requestedLife=opts.freshCurrentHouseholdLife;
+  let currentLife:ReturnType<typeof readFreshCurrentHouseholdLife>|undefined;
+  if(requestedLife&&!preparing)throw Error('Fresh current life requires its complete household source.');
+  if (preparing) {
+    const saved = [opts.townLife,opts.buildingSources,opts.buildingEventLogs,opts.worldBusinesses,opts.generatedNpcs];
+    if (preparing.kind !== 'fresh-household-town-v1' || preparing.content.worldSeed !== seed
+      || saved.some(value => value && Object.keys(value).length > 0) || opts.deltas?.length)
+      throw Error('Fresh household preparation cannot replace retained world state.');
+    if (local.townPlan?.burgId !== preparing.content.burgId
+      || residentSourceDigest(local.townPlan) !== residentSourceDigest(preparing.content.adapted.plan)
+      || region?.townSites?.filter(t => t.burgId === preparing.content.burgId).length !== 1)
+      throw Error('The fresh household Local and Ground sources disagree.');
+    const hasCurrentPrograms=preparing.content.adapted.plan.plots.some(p=>p.currentHouseholdProgram!==undefined);
+    if(hasCurrentPrograms||requestedLife){
+      if(!requestedLife||requestedLife.use!=='fresh-current-household-life-v1')
+        throw Error('A current household source requires its matching fresh life.');
+      currentLife=readFreshCurrentHouseholdLife(preparing,requestedLife.state);
+      if(opts.day!==undefined&&opts.day!==currentLife.state.lastSimDay
+        ||opts.residentAgePolicyRevision!==undefined&&opts.residentAgePolicyRevision!==1)
+        throw Error('The fresh current household clock or age policy differs.');
+      const state=currentLife.state;
+      // Reuse normal complete-population occupancy with a detached, checked
+      // life projection. External saved-world inputs were refused above.
+      opts={...opts,day:state.lastSimDay,residentAgePolicyRevision:1,
+        townLife:{[state.burgId]:{canonicalPopulation:true,layoutRevision:state.layoutRevision,
+          villagers:state.villagers,shops:state.shops,residentAgePolicyRevision:1}},
+        buildingEventLogs:{[state.burgId]:state.buildingEvents??{}}};
+    }
+  }
   // Validate before building anything. Missing provenance keeps the established
   // height-node recipe; retained profiles explicitly preserve the older mask.
   const foundationGrid = terrainSourceFoundationGrid(region?.terrainSourceRevision);
@@ -2154,7 +2223,11 @@ export function makeGroundWorld(
     opts,
     wd.gridSize.cols,
     wd.gridSize.rows,
+    currentLife?.base,
   );
+  if (preparing && preparing.plans.some(plan => !townContent.buildings.some(building =>
+    building.id === `wf-plot-${preparing.content.burgId}-${plan.plotId}` && building.blueprintSignature === plan.planSignature)))
+    throw Error('The physical window did not build every prepared household.');
   dropInlandSeaAprons(
     townContent.planWaterBodies,
     local.terrain.elevationFt,
@@ -2227,6 +2300,7 @@ export function makeGroundWorld(
 
   const features: GroundFeature[] = local.features.map((f) => ({
     id: f.id,
+    ...(f.ownerKey !== undefined ? { ownerKey: f.ownerKey } : {}),
     kind: f.kind,
     xM: (f.x - local.bounds.x) * FEET_TO_METERS,
     zM: (f.y - local.bounds.y) * FEET_TO_METERS,
@@ -3380,67 +3454,17 @@ function boundRegionRiverDepthM(body: GroundWaterBody, rivers: readonly GroundPo
  * instead of clipping solid stone) and road gatehouses (streets enter through
  * an opening instead of dead-ending into the rampart). The ring is densified so
  * a gate landing mid-segment (the common case — the ring is a sparse scaled
- * footprint) still carves a clean gap, and runs wrap across the closing seam so
- * a gate ON the seam still breaks cleanly.
+ * footprint) still carves a clean gap. The source policy selects whether an
+ * ungated closing seam stays joined; old sources retain their original runs.
  */
 function splitWallRingAtGates(
   ring: Array<{ x: number; z: number }>,
   gates: Array<{ x: number; z: number; gapHalfM: number }>,
+  policy: WallRunPolicy = 'legacy-v1',
 ): Array<Array<{ x: number; z: number }>> {
-  if (ring.length < 3) return [ring];
-  const gated = (p: { x: number; z: number }): boolean => {
-    for (const g of gates) {
-      const dx = p.x - g.x;
-      const dz = p.z - g.z;
-      if (dx * dx + dz * dz <= g.gapHalfM * g.gapHalfM) return true;
-    }
-    return false;
-  };
-
-  // Densify the closed loop: emit each edge subdivided into steps small relative
-  // to the SMALLEST gate gap so every gated/ungated boundary is resolved finely.
-  const minGapHalf = gates.reduce((m, g) => Math.min(m, g.gapHalfM), Infinity);
-  const step = Math.max(0.5, minGapHalf / 4);
-  const dense: Array<{ x: number; z: number }> = [];
-  const flags: boolean[] = [];
-  for (let i = 0; i < ring.length; i++) {
-    const a = ring[i];
-    const b = ring[(i + 1) % ring.length];
-    const segLen = Math.hypot(b.x - a.x, b.z - a.z) || 1;
-    const n = Math.max(1, Math.ceil(segLen / step));
-    for (let k = 0; k < n; k++) {
-      const t = k / n;
-      const p = { x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t };
-      dense.push(p);
-      flags.push(gated(p));
-    }
-  }
-
-  // No gate actually touches the densified ring → keep it closed.
-  if (!flags.some(Boolean)) {
-    const closed = ring.slice();
-    closed.push(ring[0]);
-    return [closed];
-  }
-
-  // Walk the closed loop once, starting at the first ungated sample, collecting
-  // maximal runs of ungated points. Starting on an ungated point guarantees runs
-  // that straddle the original closing seam are not split there.
-  const N = dense.length;
-  let start = flags.findIndex((f) => !f);
-  if (start < 0) return []; // wholly gated — emit no wall
-  const runs: Array<Array<{ x: number; z: number }>> = [];
-  let current: Array<{ x: number; z: number }> = [];
-  for (let s = 0; s <= N; s++) {
-    const idx = (start + s) % N;
-    if (s < N && !flags[idx]) {
-      current.push(dense[idx]);
-    } else {
-      if (current.length >= 2) runs.push(current);
-      current = [];
-    }
-  }
-  return runs;
+  // One tested implementation retains the original traversal as an explicit
+  // policy. Only a source carrying the new policy may join the unwanted seam.
+  return wallGateRuns(ring, gates, policy);
 }
 
 /** Yaw of the wall at the ring point nearest to `p` (segment direction). */
@@ -3679,6 +3703,7 @@ export function canonicalTownWaterAndDecks(
   site: RegionTownSite,
   bounds: { x: number; y: number },
   layoutRevision: TownLayoutRevision = CURRENT_TOWN_LAYOUT_REVISION,
+  observedTownSource?: unknown,
 ): {
   waterBodies: GroundWaterBody[];
   decks: GroundDeck[];
@@ -3689,8 +3714,9 @@ export function canonicalTownWaterAndDecks(
    * churchyard and its forecourt share one plane. */
   gradePads: Array<{ pointsM: Array<{ x: number; z: number }>; maxGradeDeg?: number }>;
 } {
+  if(observedTownSource!==undefined)canonicalArtifactTownForSite(worldSeed,site,layoutRevision,{observedTownSource});
   const townAtlas = getBridgeAtlas(worldSeed);
-  const enginePlan = getCanonicalTownPlan(townAtlas, worldSeed, site.burgId, layoutRevision);
+  const enginePlan = getCanonicalTownPlan(townAtlas, worldSeed, site.burgId, layoutRevision,observedTownSource);
   const spanFt = townSpanFtForBurg(townAtlas, site.burgId);
   const placeScale = spanFt / CANON_TOWN_SPAN;
   const placeDx = site.envelope.x + site.envelope.width / 2;
@@ -3811,6 +3837,7 @@ function groundTowns(
   opts: MakeGroundWorldOptions = {},
   gridCols = 0,
   gridRows = 0,
+  freshCurrentBase?:import('../town/observedTownSource').TownSourceContent,
 ): {
   towns: GroundWorld["towns"];
   buildings: GroundWorld["buildings"];
@@ -3871,8 +3898,24 @@ function groundTowns(
     // prior default behavior until admission is integrated; this worker does
     // not resolve or persist a missing save revision.
     const layoutRevision = opts.townLife?.[t.burgId]?.layoutRevision;
-    const adapted = canonicalArtifactTownForSite(worldSeed, t, layoutRevision,
-      opts.propGenerationRevision === 2 ? {retainPropParcels: true} : {});
+    const preparedValue = opts.preparedHouseholdTown?.content.burgId === t.burgId ? opts.preparedHouseholdTown : undefined;
+    const currentBase=freshCurrentBase?.burgId===t.burgId?freshCurrentBase:undefined;
+    const originalAdapted = currentBase?.adapted ?? canonicalArtifactTownForSite(worldSeed, t, layoutRevision,
+      {...(opts.propGenerationRevision === 2 || preparedValue ? {retainPropParcels: true} : {}),
+        observedTownSource:opts.townLife?.[t.burgId]?.observedTownSource});
+    const prepared = preparedValue ? readPreparedHouseholdTown(preparedValue, currentBase ?? {
+      worldSeed,burgId:t.burgId,layoutRevision:layoutRevision ?? CURRENT_TOWN_LAYOUT_REVISION,site:t,
+      normalized:getCanonicalTownPlan(getBridgeAtlas(worldSeed),worldSeed,t.burgId,layoutRevision),adapted:originalAdapted,
+    }) : undefined;
+    const adapted = prepared?.content.adapted ?? originalAdapted;
+    if (opts.onTownSource) {
+      // The adapter just read this same cached normalized plan. Copy both now,
+      // before downstream edits, so capture cannot rerun a runtime-sensitive
+      // layout or mutate the actual town, its Region site or generator cache.
+      opts.onTownSource(structuredClone(prepared ? prepared.content : {worldSeed,burgId:t.burgId,
+        layoutRevision:layoutRevision ?? CURRENT_TOWN_LAYOUT_REVISION,site:opts.townLife?.[t.burgId]?.observedTownSource?.site??t,
+        normalized:getCanonicalTownPlan(getBridgeAtlas(worldSeed),worldSeed,t.burgId,layoutRevision,opts.townLife?.[t.burgId]?.observedTownSource),adapted}));
+    }
     const burgName = adapted.plan.identity?.name ?? `Burg ${t.burgId}`;
     towns.push({ burgId: t.burgId, name: burgName, xM, zM, halfM });
 
@@ -3889,7 +3932,7 @@ function groundTowns(
     // via `canonicalArtifactTownForSite`, so plot IDs never diverge.
     // Town water (filled surfaces) + dock/bridge decks from the SAME canonical
     // plan/water — surface/top Y filled by the terrain-carve pass below.
-    const wd = canonicalTownWaterAndDecks(worldSeed, t, local.bounds, layoutRevision);
+    const wd = canonicalTownWaterAndDecks(worldSeed, t, local.bounds, layoutRevision,opts.townLife?.[t.burgId]?.observedTownSource);
     planWaterBodies.push(...wd.waterBodies);
     planDecks.push(...wd.decks);
     planPlazas.push(...wd.plazas);
@@ -3966,7 +4009,7 @@ function groundTowns(
           colorHex: adapted.family.wallTint,
         });
       } else {
-        for (const run of splitWallRingAtGates(ringM, allGates)) {
+        for (const run of splitWallRingAtGates(ringM, allGates, adapted.walls.runPolicy)) {
           if (run.length >= 2)
             planWalls.push({
               points: run,
@@ -4014,7 +4057,7 @@ function groundTowns(
         planWalls.push({ points: [...ringM, ringM[0]], widthM: 1.2, colorHex: adapted.family.wallTint });
         continue;
       }
-      for (const run of splitWallRingAtGates(ringM, openings)) {
+      for (const run of splitWallRingAtGates(ringM, openings, adapted.walls.runPolicy)) {
         if (run.length >= 2) planWalls.push({ points: run, widthM: 1.2, colorHex: adapted.family.wallTint });
       }
       for (const gate of gatesM) {
@@ -4094,7 +4137,17 @@ function groundTowns(
       const source = opts.buildingSources?.[t.burgId]?.[plotId];
       return source ? {worldSeed, burgId: t.burgId, source} : undefined;
     };
-    const roster = generateTownRoster(plan, townSeed, { nameFor });
+    const generatedRoster = generateTownRoster(plan, townSeed, { nameFor });
+    const canonicalLife=opts.townLife?.[t.burgId];
+    // A code update cannot silently change the world's retained body/schedule
+    // fingerprint. Only an explicit candidate asks for the corrected policy.
+    const ageBandPolicy = (opts.residentAgePolicyRevision ?? canonicalLife?.residentAgePolicyRevision) === 1 ? 'ancestry' as const : 'legacy-human' as const;
+    // The normal committed town owns its people, not a new generator's array
+    // indices or extra children. Sparse legacy life overlays remain filters;
+    // only an explicit complete snapshot replaces the visual population.
+    const roster = canonicalLife?.canonicalPopulation
+      ?livingRosterAt({burgId:t.burgId,villagers:canonicalLife.villagers},generatedRoster,opts.day??0,ageBandPolicy)
+      :generatedRoster;
     const householdNames = new Map<number, string[]>();
     if (opts.townLife?.[t.burgId]) {
       const populations = householdPopulationsForPlan(plan);
@@ -4186,6 +4239,10 @@ function groundTowns(
       if (!keeper) continue;
       keeper.workPlotId = takeover.plotId;
       keeper.occupation = shopFounders.get(takeover.plotId)!.founder.occupation;
+      // A saved adult successor keeps their own family role and home. Carry
+      // the real business's qualified evening duty too; a child/kin tag is
+      // not a reason to leave their public-house counter unattended at supper.
+      keeper.publicHouseWorkRole = shopFounders.get(takeover.plotId)!.founder.publicHouseWorkRole;
       delete keeper.retired;
     }
 
@@ -4248,6 +4305,9 @@ function groundTowns(
     // public station before deriving a civic destination; the current holder
     // comes from saved succession, never another founding proximity draw.
     const institutionPlans = new Map<number, ReturnType<typeof blueprintForPlot>>();
+    // Staff destinations use these same fitted/retained plans as the shell and
+    // household packets. Employment never grants a freshly generated room.
+    const workplacePlans = new Map<number, ReturnType<typeof blueprintForPlot>>();
     const dutyPlot = institutionPlotForRole(plan, 'priest');
     const life = opts.townLife?.[t.burgId];
     if (dutyPlot && life && Object.values(life.villagers).some(person => person.role === 'priest')) {
@@ -4389,6 +4449,10 @@ function groundTowns(
       // Occupancy and 3D projection below receive this same object, so neither
       // consumer rebuilds household/style/history digest keys for a memo hit.
       const blueprint = blueprintForPlot(plotInput, townSeed);
+      const expectedPrepared = prepared?.plans.find(plan => plan.plotId === p.id);
+      if (expectedPrepared && buildingPlanSignature(blueprint) !== expectedPrepared.planSignature)
+        throw Error('The physical household program differs from its complete fresh fit.');
+      workplacePlans.set(p.id, blueprint);
       // Name civic landmarks from the exact fitted (or retained) interior use.
       // A broad civic plot may contain a library or school. These existing
       // nameplates and door labels grant no entry, service or NPC meeting;
@@ -4414,6 +4478,7 @@ function groundTowns(
             townSeed,
             townSeed,
             blueprint,
+            {life:opts.townLife?.[t.burgId],day:opts.day??0,ageBandPolicy},
           )
         : undefined;
       // Per-member render packets: reuse the EXACT body pipeline the old inline
@@ -4440,6 +4505,14 @@ function groundTowns(
       }
       const occupantsRender: BuildingOccupantRender[] | undefined = schedule
         ? scheduleRows.filter(o => {
+            if(canonicalLife?.canonicalPopulation&&!o.visitor){
+              const member=outsideKeeperRow?.row===o?outsideKeeperRow.home.member:schedule.household.members[o.memberIndex];
+              const key=outsideKeeperRow?.row===o?outsideKeeperRow.home.householdMemberId
+                :member?householdMemberIdentity(schedule.household,o.memberIndex):undefined;
+              // A source-only family slot is not an extra saved resident.
+              // Unknown/unkeyed records do not gain a synthetic live body.
+              if(!key||!rosterByHouseholdMember.has(key))return false;
+            }
             if (outsideKeeperRow?.row === o) return true; // the sim's current keeper is alive
             const member = schedule.household.members[o.memberIndex];
             return !member || householdResidentAliveAt(opts.townLife?.[t.burgId],
@@ -4463,7 +4536,7 @@ function groundTowns(
               name: plotInput.retainedSource ? (member?.name ?? o.name) : (rosterMember?.name ?? member?.name ?? o.name),
               // AgeBand-typed for generateBody: mirror the old inline bake
               // (member.ageBand, 'adult' when a member slot is missing).
-              ageBand: member?.ageBand ?? "adult",
+              ageBand: rosterMember?.ageBand ?? member?.ageBand ?? "adult",
               homePlotId: p.id,
               occupation: o.occupation,
             };
@@ -4472,7 +4545,7 @@ function groundTowns(
               id: occLike.id,
               name: occLike.name,
               ...(householdMemberId ? { householdMemberId } : {}),
-              ageBand: o.ageBand,
+              ageBand: rosterMember?.ageBand ?? o.ageBand,
               // Ancestry group — the entity renderer turns it into a real body
               ...(member?.race ? { race: member.race } : {}),
               body: bodyPlanToOccupantBody(
@@ -4538,6 +4611,7 @@ function groundTowns(
         false,
         false,
         blueprint,
+        opts.roofHistoryRevision,
       );
       // Interior envelope in PLAN FEET (blueprint frame): the frame occupant
       // stations resolve in. envelope.wallWidthM equals blueprint.widthFt times
@@ -4551,7 +4625,7 @@ function groundTowns(
         xM,
         zM,
         cornersM,
-        ...(opts.propGenerationRevision === 2 && adapted.propParcels?.some(parcel=>parcel.plotId===p.id)
+        ...((opts.propGenerationRevision === 2 || prepared) && adapted.propParcels?.some(parcel=>parcel.plotId===p.id)
           ? {propParcelM: adapted.propParcels.find(parcel=>parcel.plotId===p.id)!.polygon.map(([x,y])=>({
               x:(x-local.bounds.x)*FEET_TO_METERS,z:(y-local.bounds.y)*FEET_TO_METERS,
             }))} : {}),
@@ -4601,7 +4675,9 @@ function groundTowns(
     // Fitting can offset a leaf or shrink its shell relative to the plot. Route
     // to that rendered leaf without moving the town's source roads or walls.
     const civicBuildings = institutionOccupancyBuildings(t.burgId, roster, buildings.slice(townBuildingStart), institutionPlans);
-    const routed = residentDoorRoutes(plan, t.burgId, civicBuildings, roster, local.bounds);
+    const staffedBuildings = (opts.staffOccupancyRevision ?? opts.townLife?.[t.burgId]?.staffOccupancyRevision) === 1
+      ? staffOccupancyBuildings(t.burgId, roster, civicBuildings, workplacePlans) : civicBuildings;
+    const routed = residentDoorRoutes(plan, t.burgId, staffedBuildings, roster, local.bounds);
     buildings.splice(townBuildingStart, routed.buildings.length, ...routed.buildings);
     townPlans.push({burgId: t.burgId, plan, streetGraph: routed.streetGraph});
   }
@@ -4701,6 +4777,7 @@ export function buildGroundVegetation(
   ground: GroundWorld,
   cx: number,
   cy: number,
+  treeSourceKey?: string,
 ): {
   trees: VegetationScatter;
   bushes: VegetationScatter;
@@ -4709,6 +4786,11 @@ export function buildGroundVegetation(
   const S = WORLD3D_CONFIG.CHUNK_WORLD_SIZE;
   const minX = cx * S;
   const minZ = cy * S;
+  if (treeSourceKey !== undefined && (typeof treeSourceKey !== 'string' || !treeSourceKey.trim()))
+    throw new Error('Tree source key must be a nonempty string');
+  // Carry declared identity after the same keep-out filters as drawing. Existing
+  // callers omit it and retain the original payload and cache key.
+  const tRefs: import('../../world3d/types').VegetationSourceRef[] = [];
   const tPos: number[] = [];
   const tScl: number[] = [];
   const tRot: number[] = [];
@@ -4817,6 +4899,7 @@ export function buildGroundVegetation(
       uCol.push(uc[0], uc[1], uc[2]);
     } else if (isTree) {
       tPos.push(f.xM - minX, surfaceY, f.zM - minZ);
+      if (treeSourceKey !== undefined) tRefs.push({ sourceKey: treeSourceKey, featureKey: featureIdentityKey(f) });
       /* A planted tree is a narrower size band than a wild one. An orchard of
        * mixed saplings and giants is not an orchard, and the whole read of the
        * rows depends on the trees matching each other. */
@@ -4859,7 +4942,8 @@ export function buildGroundVegetation(
         : {}),
       // `gv2` marks the biome channel: a key minted before it existed means a
       // payload without one, and must not be reused as if it had one.
-      cacheKey: `ground-tree|gv2|${treeBiome ?? "none"}|${cx}|${cy}|${tPos.length}`,
+      ...(treeSourceKey !== undefined ? { sourceRefs: tRefs } : {}),
+      cacheKey: `ground-tree|gv2|${treeBiome ?? "none"}|${cx}|${cy}|${tPos.length}${treeSourceKey !== undefined ? '|source:' + JSON.stringify(tRefs) : ''}`,
     },
     bushes: {
       positions: new Float32Array(bPos),
@@ -5254,7 +5338,10 @@ export function sampleGroundChunk(
       }),
     ],
     decks: ground.decks.flatMap((d) => {
-      const clipped = clipPolygonToChunk(d.cornersM, cx, cy);
+      // A constructed approach may enter a neighboring chunk before the span.
+      // Keep its source frame intact and clip the finished construction there.
+      const footprint = d.approachProfile ? bridgeApproachFootprint(d.approachProfile) : d.cornersM;
+      const clipped = clipPolygonToChunk(footprint, cx, cy);
       // Carry the deck kind (TG5) and any per-deck tint through so the
       // geometry can color each deck (ford wet/dry strips, stone jitter).
       return clipped.length >= 3
@@ -5266,6 +5353,7 @@ export function sampleGroundChunk(
               ...(d.kind === 'bridge' ? { sourcePoints: d.cornersM.map((p) => pseudoGrid(p.x, p.z)) } : {}),
               topY: d.topY,
               kind: d.kind,
+              ...(d.approachProfile ? { approachProfile: d.approachProfile } : {}),
               detail: d.detail,
               color: d.color,
             },
@@ -5348,6 +5436,7 @@ export function sampleGroundChunk(
           // Solved roof (BGv2 Task 5): present only when the plan resolved a
           // style; when set, the renderer draws it and skips the legacy prism.
           solvedRoof: b.solvedRoof,
+          ...(b.roofPolicy ? { roofPolicy: b.roofPolicy } : {}),
           // Living-interiors live clock: carry the baked schedule + occupant
           // packets + plan-feet frame through to the render side (undefined for
           // unpopulated plots).
@@ -5935,12 +6024,12 @@ export function createGroundChunkLoader(
   local: LocalArtifact,
   seed: number,
   region?: RegionArtifact,
-  opts: MakeGroundWorldOptions = {},
+  opts: MakeGroundWorldOptions & { treeSourceKey?: string } = {},
 ) {
   const ground = makeGroundWorld(local, seed, region, opts);
   return {
     ground,
-    loader: buildGroundLoaderFromWorld(ground),
+    loader: buildGroundLoaderFromWorld(ground, opts),
   };
 }
 
@@ -5956,7 +6045,12 @@ export function createGroundChunkLoader(
  */
 export function buildGroundLoaderFromWorld(
   ground: GroundWorld,
+  options: { treeSourceKey?: string } = {},
 ): (cx: number, cy: number, lod?: LodTier) => Promise<ChunkMeshBundle> {
+  const treeSourceKey = options.treeSourceKey;
+  if (treeSourceKey !== undefined && (typeof treeSourceKey !== 'string' || !treeSourceKey.trim()))
+    throw new Error('Tree source key must be a nonempty string');
+  // Snapshot the declaration once; changing caller options cannot relabel a source.
   // Inline and worker APIs share the same pure mesh assembly and samplers.
   // Calling the leaf directly avoids importing the worker wrapper back here.
   // Honors the requested LOD tier's resolution (W3D-G10 / T7): distant chunks
@@ -5970,6 +6064,7 @@ export function buildGroundLoaderFromWorld(
       cx,
       cy,
       resolution: resolutionForLod(lod),
+      ...(treeSourceKey !== undefined ? { treeSourceKey } : {}),
     }, { sampleGroundChunk, buildGroundVegetation });
 }
 
@@ -6270,7 +6365,7 @@ function projectWorldforgeTargetableObjects(
       tiles,
     );
     if (!position) continue;
-    const sourceId = `feature:${feature.id}`;
+    const sourceId = featureIdentityKey(feature);
     objects.push({
       id: `worldforge-${sourceId}`,
       name: facts.name,

@@ -3,9 +3,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 05/07/2026, 10:13:14
+ * Last Sync: 08/11/2026, 18:57:37
  * Dependents: components/Worldforge/AtlasDemo.tsx
- * Imports: 3 files
+ * Imports: 10 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -15,19 +15,32 @@
 // @dependencies-end
 
 import React, { useRef, useEffect, useState } from "react";
+import {elevationCurveFt, WATER_LEVEL} from "../../systems/worldforge/local/generateLocal";
 import { ZoomIn, ZoomOut, Maximize, ArrowLeft } from "lucide-react";
-import { drawRegion, computeRegionFitView } from "./regionDraw";
+import {regionalAreaAt,regionalPointFacts,type RegionalGeography} from '../../systems/worldforge/region/regionalGeography';
+import { drawRegion, drawRegionalAtlasLabels, computeRegionFitView } from "./regionDraw";
 import type { RegionArtifact } from "../../systems/worldforge/artifacts";
 import { drawOverlay, type OverlayMarker } from "./overlay";
 // GG-378: shared button style and control roles.
 import { BTN_FOCUS_VISIBLE } from "../../styles/buttonStyles";
+import { readMapViewport, rememberMapViewport, type MapViewportMemory } from './mapViewportMemory';
+import SurveyBoundary from './SurveyBoundary';
+import {localSurveyRefusal, localSurveyWindow, type SurveyBoundaryPoints} from '../../systems/worldforge/local/localSurveyWindow';
+import {getCleanNumber} from './atlasDraw';
 
 
 export interface RegionMapViewProps {
+  geography?: RegionalGeography;
+  /** Canonical atlas-cell boundary in global feet; other visible land is context. */
+  parentCellBoundary?: SurveyBoundaryPoints;
+  /** Host-owned browsing context retained while a child Local is open. */
+  viewMemory?: MapViewportMemory<RegionView>;
   region: RegionArtifact;
   width?: number;
   height?: number;
   onAscend: () => void;
+  /** Reopen the retained inspected child, without generating or traveling. */
+  onRevisitLocal?: () => void;
   markers?: OverlayMarker[];
   /**
    * Click-to-descend into the L2 LOCAL layer (zoom chain step 3). Called
@@ -54,7 +67,8 @@ interface RegionView {
 const CACHE_MAX_SIDE = 2048;
 
 interface RegionCacheView {
-  seedPath: string;
+  geography?: RegionalGeography;
+  artifact: RegionArtifact;
   biomeColor?: string;
 }
 
@@ -64,16 +78,20 @@ interface RegionCacheView {
  * changing the desktop placement.
  */
 export const regionMapInfoChipClassName =
-  "absolute top-40 left-2 right-2 z-10 bg-gray-900/80 backdrop-blur-md px-3 py-2 rounded-lg border border-gray-800 pointer-events-none select-none font-mono sm:top-4 sm:left-4 sm:right-auto";
+  "absolute top-40 left-2 right-2 z-10 bg-gray-900/80 backdrop-blur-md px-3 py-2 rounded-lg border border-gray-800 pointer-events-none select-none font-mono sm:top-20 sm:left-4 sm:right-auto";
 
 const RegionMapView: React.FC<RegionMapViewProps> = ({
   region,
+  geography,
   width = 960,
   height = 540,
   onAscend,
+  onRevisitLocal,
   markers = [],
   onDescend,
   biomeColor,
+  viewMemory,
+  parentCellBoundary,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -84,11 +102,25 @@ const RegionMapView: React.FC<RegionMapViewProps> = ({
   // fitted view (WF-G4) — the old `scale: 1` initial state meant the first
   // paint rendered the region at 1 px per FOOT before the reset effect ran.
   const [view, setView] = useState<RegionView>(() =>
-    computeRegionFitView(region.bounds, width, height)
+    readMapViewport(viewMemory, width, height) ?? computeRegionFitView(region.bounds, width, height)
   );
 
   // Track hover coordinates for NPC tooltips
   const [hoverPos, setHoverPos] = useState<{ x?: number; y?: number }>({});
+  const preview = onDescend && hoverPos.x != null && hoverPos.y != null ? {
+    bounds: localSurveyWindow(region.bounds.x + (hoverPos.x - view.offsetX) / view.scale, region.bounds.y + (hoverPos.y - view.offsetY) / view.scale),
+    refusal: localSurveyRefusal(region.bounds, region.bounds.x + (hoverPos.x - view.offsetX) / view.scale, region.bounds.y + (hoverPos.y - view.offsetY) / view.scale, parentCellBoundary),
+  } : undefined;
+
+  const hoverFeet=hoverPos.x!=null&&hoverPos.y!=null?{
+    x:region.bounds.x+(hoverPos.x-view.offsetX)/view.scale,
+    y:region.bounds.y+(hoverPos.y-view.offsetY)/view.scale}:undefined;
+  const inspectedArea=geography&&hoverFeet?regionalAreaAt(geography,hoverFeet.x,hoverFeet.y):undefined;
+  const inspectedTerrain=hoverFeet?regionalPointFacts(region,hoverFeet.x,hoverFeet.y):null;
+  // Translate only the displayed datum; terrain samples and accepted feet stay intact.
+  const relativeElevationFt=inspectedTerrain?Math.round(inspectedTerrain.elevationFt-elevationCurveFt(WATER_LEVEL)):null;
+  const elevationDescription=relativeElevationFt===null?'':relativeElevationFt===0?'At sea level':
+    `${Math.abs(relativeElevationFt).toLocaleString()} ft ${relativeElevationFt<0?'below':'above'} sea level`;
 
   const isDraggingRef = useRef(false);
   const lastPointerPos = useRef({ x: 0, y: 0 });
@@ -97,6 +129,9 @@ const RegionMapView: React.FC<RegionMapViewProps> = ({
   const initialScaleRef = useRef(1);
 
   const viewRef = useRef(view);
+  // The same feet convention as Local: this ruler follows map zoom, while
+  // north stays up independently of the party's ground-camera heading.
+  const scaleFeet=getCleanNumber(100/view.scale);
   useEffect(() => {
     viewRef.current = view;
   }, [view]);
@@ -109,8 +144,14 @@ const RegionMapView: React.FC<RegionMapViewProps> = ({
   };
 
   useEffect(() => {
-    resetView();
-  }, [region, width, height]);
+    const fitted = computeRegionFitView(region.bounds, width, height);
+    initialScaleRef.current = fitted.scale;
+    setView(readMapViewport(viewMemory, width, height) ?? fitted);
+  }, [region, width, height, viewMemory]);
+
+  useEffect(() => {
+    rememberMapViewport(viewMemory, view, width, height);
+  }, [viewMemory, view, width, height]);
 
   // Pointer drag panning (+ click detection for descend)
   const pointerDownPos = useRef<{ x: number; y: number } | null>(null);
@@ -257,8 +298,11 @@ const RegionMapView: React.FC<RegionMapViewProps> = ({
     const cacheValid =
       cacheCanvasRef.current &&
       cacheViewRef.current &&
-      cacheViewRef.current.seedPath === region.seedPath &&
-      cacheViewRef.current.biomeColor === biomeColor;
+      // Region paths name the atlas cell, not its exact survey window or
+      // delivered terrain. A fresh artifact must supply its own raster.
+      cacheViewRef.current.artifact === region &&
+      cacheViewRef.current.biomeColor === biomeColor &&
+      cacheViewRef.current.geography === geography;
 
     if (!cacheValid) {
       if (!cacheCanvasRef.current) {
@@ -278,8 +322,9 @@ const RegionMapView: React.FC<RegionMapViewProps> = ({
           offsetX: 0,
           offsetY: 0,
           biomeColor,
+          geography,
         });
-        cacheViewRef.current = { seedPath: region.seedPath, biomeColor };
+        cacheViewRef.current = { artifact: region, biomeColor, geography };
       }
     }
 
@@ -296,6 +341,8 @@ const RegionMapView: React.FC<RegionMapViewProps> = ({
       );
     }
 
+    // Names stay crisp and reveal more route detail as the camera approaches.
+    if(geography)drawRegionalAtlasLabels(ctx,region,view.scale,view.offsetX,view.offsetY,width,height,geography);
     // Render live markers overlay above cached region heightfield
     if (markers.length > 0) {
       drawOverlay(
@@ -311,7 +358,7 @@ const RegionMapView: React.FC<RegionMapViewProps> = ({
         region.bounds
       );
     }
-  }, [region, view, width, height, markers, hoverPos, biomeColor]);
+  }, [region, view, width, height, markers, hoverPos, biomeColor, geography]);
 
   const zoomAtCenter = (zoomIn: boolean) => {
     const cx = width / 2;
@@ -356,16 +403,42 @@ const RegionMapView: React.FC<RegionMapViewProps> = ({
         className="cursor-grab active:cursor-grabbing block"
       />
 
+      {/* The host retains this exact child. This deliberate map action is
+          separate from selecting a new Local or reviewing a physical walk. */}
+      {onRevisitLocal&&<button type="button" onClick={onRevisitLocal}
+        className={BTN_FOCUS_VISIBLE+' absolute bottom-16 left-4 z-20 min-h-11 max-w-[calc(100%-6rem)] rounded-lg border border-indigo-400/40 bg-gray-950/95 px-3 py-2 text-xs font-semibold text-indigo-100 hover:bg-indigo-950'}
+        title="Reopen the exact Local area you inspected. Your party does not move.">Reopen inspected Local</button>}
+
       {/* Floating Info Overlay (Left) */}
+      <SurveyBoundary boundary={parentCellBoundary} bounds={region.bounds} view={view} width={width} height={height} preview={preview}/>
       <div className={regionMapInfoChipClassName}>
+        <div className="mb-2 text-xs font-semibold text-gray-100">↑ N · North is up</div>
         <div className="text-xs text-gray-400">
           Region Size: <span className="text-white font-bold">{Math.round(region.bounds.width).toLocaleString()} × {Math.round(region.bounds.height).toLocaleString()} ft</span>
         </div>
         <div className="text-[10px] text-gray-400 mt-0.5">
-          Resolution: {region.heightfield.resolutionFt} ft | Grid: {region.heightfield.width}×{region.heightfield.height}
+          {geography?'Regional atlas · finer terrain areas':`Terrain survey · ${region.heightfield.resolutionFt} ft samples`}
+        </div>
+        {parentCellBoundary && <div className="mt-1 text-[10px] text-amber-100">Dashed line: world-cell boundary; terrain beyond is context.</div>}
+        {preview && <div className={`mt-1 max-w-72 text-[10px] ${preview.refusal ? 'text-red-300' : 'text-amber-100'}`}>
+          {preview.refusal ?? 'Preview: 3,000 × 3,000 ft Local area'}
+        </div>}
+        <div data-testid="region-map-scale" aria-label={`Map distance: ${scaleFeet.toLocaleString()} feet`} className="mt-2 text-gray-100" style={{width:scaleFeet*view.scale}}>
+          <div className="h-2 border-x border-b border-gray-100"/>
+          <div className="mt-1 flex justify-between gap-4 text-[10px]"><span>0</span><span>{scaleFeet.toLocaleString()} ft</span></div>
         </div>
       </div>
 
+      {/* A retained-child button needs its own row below the phone detail card. */}
+      {geography&&<div className={`absolute ${onRevisitLocal?'bottom-32':'bottom-20'} left-4 right-20 z-10 max-w-60 sm:bottom-auto sm:left-auto sm:right-4 sm:top-20 rounded-lg border border-slate-700 bg-slate-950/90 p-3 text-xs text-slate-200 pointer-events-none`} data-testid="region-geography-detail">
+        <div className="font-semibold text-amber-100">{inspectedTerrain?.water?'Water':inspectedArea?.biomeName??'Regional geography'}</div>
+        {inspectedArea&&<div className="mt-1 text-slate-400">{inspectedArea.burgName??'Terrain area'} · world cell {inspectedArea.parentCellId}</div>}
+        {!!inspectedArea?.landscapes?.length&&<div className="mt-1 text-emerald-100">{inspectedArea.landscapes.map(place=>place.name).join(' · ')}</div>}
+        {inspectedArea?.terrainSetting&&<div className="mt-1">Surrounding country: {inspectedArea.terrainSetting.heightClass}<span className="hidden sm:inline">{inspectedArea.terrainSetting.landforms.length>0?` · ${inspectedArea.terrainSetting.landforms.join(', ')}`:''}</span></div>}
+        {inspectedTerrain&&!inspectedTerrain.water&&<div className="mt-1">Terrain: {elevationDescription}</div>}
+        {inspectedArea&&<div className="mt-1">{[inspectedArea.roadIds.length?'Mapped road':null,inspectedArea.riverIds.length?'River course':null].filter(Boolean).join(' · ')||'No mapped road or river in this area'}</div>}
+        <div className="mt-2 text-[10px] leading-relaxed text-slate-400">Blue: water · tan: roads · white dots: towns<br/>Contours: terrain relief · symbols: habitat<br/>Hover to inspect; click to view a Local area.</div>
+      </div>}
       <div className="absolute bottom-4 left-4 z-10 bg-gray-900/80 backdrop-blur-md px-3 py-1.5 rounded-lg border border-gray-800 text-[10px] text-gray-400 font-mono select-none">
         Press <span className="text-indigo-400 font-bold bg-gray-950 px-1 py-0.5 rounded border border-gray-800">ESC</span> or zoom out past floor to ascend
       </div>

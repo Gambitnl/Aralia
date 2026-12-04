@@ -102,6 +102,9 @@ export const SPECIES_PRESET: Record<TreeSpecies, string> = {
  * palm at the distances the world draws one, and is honest about being an
  * approximation rather than pretending a palm asset exists.
  */
+/** Broadleaf trunk thickness against the Oak Medium preset (GG-649, Remy picked x3). */
+const BROADLEAF_TRUNK_MULT = 3;
+
 const SPECIES_TWEAK: Partial<Record<TreeSpecies, (p: Record<string, any>) => void>> = {
   palm: (p) => {
     if (p.branch) {
@@ -113,6 +116,17 @@ const SPECIES_TWEAK: Partial<Record<TreeSpecies, (p: Record<string, any>) => voi
   },
   scrub: (p) => {
     if (p.branch) p.branch.levels = Math.min(p.branch.levels ?? 2, 2);
+  },
+  // GG-649, Remy's pick on the five-look-calls sheet (2026-11-05): the trunk
+  // was 35 cm across on a 7 m tree (1 : 20) and read as a pole. x3 gives about
+  // 74 cm (1 : 9). ez-tree multiplies a child's radius by its parent's, so
+  // radius[0] x3 alone would thicken every limb as well; radius[1] / 3 holds
+  // the limbs, twigs and crown exactly where they were. Only the trunk changes.
+  broadleaf: (p) => {
+    const r = p.branch?.radius as Record<string, number> | undefined;
+    if (!r || typeof r['0'] !== 'number' || typeof r['1'] !== 'number') return;
+    r['0'] *= BROADLEAF_TRUNK_MULT;
+    r['1'] /= BROADLEAF_TRUNK_MULT;
   },
 };
 

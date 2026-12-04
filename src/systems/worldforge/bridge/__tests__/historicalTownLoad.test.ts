@@ -78,6 +78,24 @@ beforeAll(()=>{
 },120000);
 
 describe('independent historical-town load producer and existing site joins',()=>{
+ it('returns only exact missing founder keys after qualifying a known legacy source',()=>{
+  const {state,founder,memberId}=legacyRecordedFounder();state.townSim[188].layoutRevision=1;
+  const before=JSON.stringify(state),result=prepareHistoricalTownLoad(state);
+  expect(result.status,JSON.stringify(result)).toBe('qualified');
+  expect(result).toMatchObject({status:'qualified',revision:1,
+   founderHouseholdLinks:[{occupantId:founder.id,memberId,name:founder.name}]});
+  expect(JSON.stringify(state)).toBe(before);
+ },120000);
+ it('keeps an unresolved proprietor refusal when every saved founder is legacy-unlinked',()=>{
+  const state=structuredClone(baseline);state.townSim[188].layoutRevision=1;
+  for(const person of Object.values(state.townSim[188].villagers))delete person.householdMemberId;
+  const before=JSON.stringify(state),result=prepareHistoricalTownLoad(state);
+  // This fixture's workplace projection cannot resolve every old proprietor
+  // without its links. A metadata repair must not hide that separate conflict.
+  expect(result).toMatchObject({status:'unresolved',message:expect.stringContaining('a saved proprietor no longer matches the workplace roster')});
+  expect(result).not.toHaveProperty('founderHouseholdLinks');
+  expect(JSON.stringify(state)).toBe(before);
+ },120000);
  function returnedParty(){
   const state=structuredClone(baseline),c=structuredClone(COMPANIONS.elara_vance),feet=state.playerGroundPos!;
   c.inParty=true;const position={xM:feet.xM+0.1,zM:feet.zM,yM:groundSurfaceY(ground,feet.xM+0.1,feet.zM)},arrival=state.gameTime.getTime()-1000;
@@ -230,4 +248,42 @@ it('checks a recorded village population even without a merchant or observed int
   Object.values(state.townSim[188].villagers)[0].name='Different founder';const before=JSON.stringify(state);
   expect(prepareHistoricalTownArrival(state,{cellId:1506,anchor:{cellId:1506,centerPx:[376.7,199.25]}})).toMatchObject({status:'unresolved'});
   expect(JSON.stringify(state)).toBe(before);
+},120000);
+
+it('preserves canonical founders when a later physical observation has a different roster frame',async()=>{
+ const {getBridgeAtlas}=await import('../legacySubmapBridge');
+ const {getCanonicalTownPlan,canonicalArtifactTownForSiteFromAtlas}=await import('../../town/canonicalTown');
+ const {captureObservedTownSource,townSourceSignature}=await import('../../town/observedTownSource');
+ const seed=1794172100857,burgId=782,cellId=4368,layoutRevision=2 as const;
+ const gameTime=new Date('0351-01-01T12:34:42.000Z');
+ const life=buildTownSimStateForBurg(seed,burgId,0,layoutRevision),townLife={[burgId]:life};
+ const merchants=computeBurgMerchants(seed,burgId,2,{}, {},life);
+ const frame=getWorldforgeLocalForCell(seed,cellId,{centerPx:[396.16,353.07],townLayouts:townLife,terrainRevision:2});
+ const atlas=getBridgeAtlas(seed),site=frame.region!.townSites.find(site=>site.burgId===burgId)!;
+ const normalized=getCanonicalTownPlan(atlas,seed,burgId,layoutRevision);
+ const adapted=canonicalArtifactTownForSiteFromAtlas(atlas,seed,site,layoutRevision);
+ // The source seal is a fixture, not a native admission. This regression owns
+ // founding identity only; the normal worker still checks physical support.
+ const physicalSource={version:1 as const,worldSeed:seed,burgId,cellId,tileX:cellId,tileY:0,
+  layoutRevision,terrainRevision:2 as const,artifactSeedPath:'fixture-laundon-source',originFeet:{x:3897700,y:3473600},
+  extentMetersX:914.4,extentMetersZ:914.4,signature:'a'.repeat(64)};
+ life.observedTownSource=await captureObservedTownSource({worldSeed:seed,burgId,layoutRevision,site,normalized,adapted},
+  '0351-01-01T07:00:35.000Z',{physicalSource,normalizedSignature:await townSourceSignature(normalized),adaptedSignature:await townSourceSignature(adapted)});
+ const original=townRosterForBurg(seed,burgId,layoutRevision),physical=townRosterForBurg(seed,burgId,layoutRevision,life.observedTownSource);
+ expect(original.occupants).toHaveLength(90);expect(physical.occupants).toHaveLength(91);
+ expect(original.occupants.find(p=>p.id===19)?.name).toBe('Cale Whitewick');
+ expect(physical.occupants.find(p=>p.id===19)?.name).toBe('Ivo Marshbourne');
+ const actual=makeGroundWorld(frame.local,seed,frame.region,{hour:12,day:0,skipProps:true,anchorCellId:cellId,townLife});
+ const state=createMockGameState({worldSeed:seed,gameTime,worldforgeTerrainRevision:2,townSim:townLife,
+  currentLocationId:'cell_'+cellId,playerCell:{cellId,localeCoords:null},entry3DAnchor:{cellId,centerPx:[396.16,353.07]},
+  playerGroundPos:{tileX:cellId,tileY:0,xM:461.04,zM:456.72,yM:groundSurfaceY(actual,461.04,456.72),yawRad:0},
+  party:[createMockPlayerCharacter({id:'hero'})],worldBusinesses:Object.fromEntries(merchants.businesses.map(b=>[b.id,b])),
+  generatedNpcs:Object.fromEntries(merchants.npcs.map(n=>[n.id,n])),atlasGroundAddress:null});
+ const before=JSON.stringify(state),result=prepareHistoricalTownLoad(state);
+ expect(result,JSON.stringify(result)).toMatchObject({status:'qualified',revision:2,founders:90});
+ expect(JSON.stringify(state)).toBe(before);
+ // A different saved person remains a refusal, even when geometry is valid.
+ state.townSim[burgId].villagers[19].name='Different saved person';const changed=JSON.stringify(state);
+ expect(prepareHistoricalTownLoad(state)).toMatchObject({status:'unresolved'});
+ expect(JSON.stringify(state)).toBe(changed);
 },120000);

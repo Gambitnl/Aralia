@@ -16,9 +16,9 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 28/10/2026, 19:47:45
- * Dependents: components/Worldforge/LivingWorldPreview.tsx, components/debug/TownHistoryDevOverlay.tsx, systems/worldforge/roster/agentLife.ts, systems/worldforge/townsim/townSimRegistration.ts, systems/worldforge/townsim/townSimRegistry.ts
- * Imports: 14 files
+ * Last Sync: 09/11/2026, 04:40:51
+ * Dependents: components/Worldforge/LivingWorldPreview.tsx, components/debug/TownHistoryDevOverlay.tsx, systems/worldforge/bridge/buildingOccupancy.ts, systems/worldforge/roster/agentLife.ts, systems/worldforge/townsim/townSimRegistration.ts, systems/worldforge/townsim/townSimRegistry.ts
+ * Imports: 16 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -30,6 +30,7 @@
 import { SeededRandom } from '../../../utils/random/seededRandom';
 import type { TownRoster } from '../roster/types';
 import type { FamilyTies } from '../roster/family';
+import {readHouseholdFoundingOrigin} from '../town/preparedHouseholdTown';
 import {
   DAYS_PER_YEAR,
   ANNUAL_BIRTH_CHANCE,
@@ -76,7 +77,7 @@ import type {
 } from './types';
 
 /** Integer age in years on the given gameDay. */
-export function ageOf(v: LivingVillager, day: number): number {
+export function ageOf(v: Pick<LivingVillager, 'bornDay'>, day: number): number {
   return Math.floor((day - v.bornDay) / DAYS_PER_YEAR);
 }
 
@@ -109,9 +110,13 @@ export function initTownSimState(
   let maxId = 0;
   for (const occ of roster.occupants) {
     const ties = families.get(occ.id);
+    const founding=occ.foundingHousehold;
+    if(founding&&(ties?.age!==founding.member.age||ties.race!==founding.member.race))
+      throw Error('The founding household and registered family facts disagree.');
     const age = ties?.age ?? 30;
     villagers[occ.id] = {
       occupantId: occ.id,
+      ...(founding?{agePolicy:founding.agePolicy}:{}),
       ...(occ.householdMemberId ? { householdMemberId: occ.householdMemberId } : {}),
       name: occ.name,
       race: ties?.race ?? 'Human',
@@ -658,10 +663,30 @@ export function rollTownDay(
       // so the child inherits v's race AND family surname.
       const bloodline = v.occupantId < spouse.occupantId ? v.race : spouse.race;
       const childName = newbornName(rng, bloodline, v.name);
+      let householdMemberId:string|undefined;
+      const inheritedPolicy=(v.occupantId<spouse.occupantId?v:spouse).agePolicy;
+      if(inheritedPolicy==='ancestry-lifespan-v1'&&next.householdFounding){
+        if(next.layoutRevision===undefined)throw Error('The founding source layout is missing.');
+        const origin=readHouseholdFoundingOrigin(next.householdFounding,
+          {worldSeed:opts?.worldSeed??next.householdFounding.source.content.worldSeed,
+            burgId:next.burgId,layoutRevision:next.layoutRevision});
+        const home=origin.source.content.adapted.plan.plots.find(p=>p.id===v.homePlotId&&p.pop?.residential)?.pop?.homeId;
+        if(!home)throw Error('The newborn founding home identity is unavailable.');
+        // The monotonically allocated life ID cannot collide with a founding
+        // child-slot ordinal. Keep this birth identity after later home moves.
+        householdMemberId=home+':child:'+childId;
+        if(Object.values(next.villagers).some(person=>person.householdMemberId===householdMemberId))
+          throw Error('The newborn founding member identity already exists.');
+      }
       const newborn: LivingVillager = {
         occupantId: childId,
+        ...(householdMemberId?{householdMemberId}:{}),
         name: childName,
         race: bloodline,
+        // The existing bloodline parent also owns the child's new source
+        // policy. Older parents omit it and retain historical birth output.
+        ...((v.occupantId<spouse.occupantId?v:spouse).agePolicy
+          ?{agePolicy:(v.occupantId<spouse.occupantId?v:spouse).agePolicy}:{}),
         bornDay: day,
         parentIds: [v.occupantId, spouse.occupantId].sort((a, b) => a - b),
         childIds: [],

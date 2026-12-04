@@ -15,6 +15,7 @@ import {
   discoveredSiteBelongsToWorld,
   normalizeAtlasGroundPosition,
   normalizeDiscoveredHiddenSite,
+  normalizeDiscoveredHiddenSites,
 } from '../atlasGroundContinuity';
 
 // ============================================================================
@@ -32,6 +33,16 @@ const address: AtlasGroundAddress = {
   focus: { kind: 'site', id: 8, xFt: 1200, yFt: 2300 },
   returnTier: 'local',
 };
+
+describe('legacy discovered-place save continuity', () => {
+  it('keeps same local IDs from different cells without rewriting either record', () => {
+    const cave = {id:'hp:3',cellId:5681,name:'Cave',kind:'cave',offsetX:-0.05};
+    const shrine = {id:'hp:3',cellId:5751,name:'Shrine',kind:'shrine',offsetX:0.04};
+    const saved = JSON.parse(JSON.stringify([cave,shrine,{...shrine}]));
+    expect(normalizeDiscoveredHiddenSites(saved)).toEqual([cave,shrine]);
+    expect(saved).toEqual([cave,shrine,shrine]);
+  });
+});
 
 describe('Atlas ground current-position continuity', () => {
   it('restores interior and combat round trips only from the exact same Local', () => {

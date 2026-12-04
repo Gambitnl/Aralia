@@ -23,6 +23,8 @@ import {
   atlasDemoBreadcrumbClassName,
   atlasDemoBreadcrumbHintClassName,
   atlasDemoBreadcrumbIdentityClassName,
+  atlasDemoBreadcrumbPlacementClassName,
+  atlasDemoOptionsSectionClassName,
   measureAtlasDemoMapSize,
 } from '../AtlasDemo';
 import { atlasHiddenSiteForAddress } from '../../../systems/worldforge/leaf3d/atlasGroundContinuity';
@@ -58,6 +60,22 @@ describe('AtlasDemo breadcrumb layout', () => {
     expect(atlasDemoBreadcrumbClassName).toContain('sm:left-auto');
     expect(atlasDemoBreadcrumbIdentityClassName).toContain('flex-wrap');
     expect(atlasDemoBreadcrumbHintClassName).toContain('items-start');
+  });
+
+  it('offsets Options and Hierarchy away from Atlas map projection, zoom, and menu buttons', () => {
+    const atlasOptions = atlasDemoOptionsSectionClassName('atlas');
+    expect(atlasOptions).toContain('left-36');
+    expect(atlasOptions).toContain('sm:left-48');
+
+    const regionOptions = atlasDemoOptionsSectionClassName('region');
+    expect(regionOptions).toContain('sm:left-3');
+
+    const atlasCrumb = atlasDemoBreadcrumbPlacementClassName('atlas', true);
+    expect(atlasCrumb).toContain('sm:right-28');
+    expect(atlasCrumb).toContain('max-sm:left-28');
+
+    const regionCrumb = atlasDemoBreadcrumbPlacementClassName('region', true);
+    expect(regionCrumb).not.toContain('sm:right-28');
   });
 
   it('keeps canonical town identity continuous while current-tier state advances to Ground', () => {

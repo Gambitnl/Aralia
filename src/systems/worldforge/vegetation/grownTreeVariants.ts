@@ -20,6 +20,22 @@
  * ============================================================================
  */
 
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * SHARED UTILITY: Multiple systems rely on these exports.
+ *
+ * Last Sync: 08/11/2026, 13:49:41
+ * Dependents: components/World3D/vegetation/VegetationTreeField.tsx, components/World3D/water/canopyHeightField.ts, systems/worldforge/town/canopyTreeSurvey.ts, systems/worldforge/vegetation/grownTreeWiring.ts, systems/worldforge/vegetation/treeBatching.ts, systems/worldforge/vegetation/treeInstancePartition.ts
+ * Imports: 3 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import { growTreeVariants, type GrownTree } from './grownTreeMeshSource';
 import { environmentForBiome } from './treeEnvironment';
 import type { TreeGeometryData } from './treeMeshGenerator';
@@ -128,4 +144,23 @@ export function grownTreeHeightM(biome: string, variant: number): number {
  */
 export function clearGrownTreeCache(): void {
   CACHE.clear();
+}
+
+/** Request the real wood hierarchy for a canopy survey without changing normal
+ * forest assets. Every request must reproduce the current mesh buffers exactly;
+ * an older/mutated cached asset refuses instead of receiving a guessed source.
+ * Regrowth is opt-in work, not another forest asset cache or per-frame path.
+ * This is botanical geometry, never a structural load rating or walk surface. */
+export function grownTreeStructureFor(biome: string, variant: number): import('./grownTreeMeshSource').GrownTreeStructure {
+  if (!Number.isInteger(variant) || variant < 0 || variant >= GROWN_VARIANTS_PER_BIOME)
+    throw new RangeError('Canopy source requires an exact grown-tree variant');
+  const current = grownTreeFor(biome,variant);
+  const candidate = growTreeVariants(biomeSeed(biome), environmentForBiome(biome), variant+1, {retainStructure:true})[variant];
+  for (const key of ['positions','normals','colors','indices'] as const) {
+    const a=current[key],b=candidate[key];
+    if(a.length!==b.length || a.some((value,j)=>!Object.is(value,b[j])))
+      throw new Error('Canopy botanical source differs from the rendered asset');
+  }
+  if(!candidate.structure)throw new Error('Grown tree did not retain its wood hierarchy');
+  return structuredClone(candidate.structure);
 }

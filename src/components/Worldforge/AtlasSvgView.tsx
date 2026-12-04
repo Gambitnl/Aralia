@@ -3,9 +3,9 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 27/10/2026, 14:37:32
+ * Last Sync: 08/11/2026, 00:39:46
  * Dependents: components/DesignPreview/steps/PreviewStartSelect.tsx, components/DesignPreview/steps/PreviewWorldforge.tsx, components/MapPane.tsx, components/Worldforge/AtlasDemo.tsx, components/Worldforge/SpawnPreview.tsx, components/Worldforge/StartPointSelection.tsx
- * Imports: 15 files
+ * Imports: 17 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -15,6 +15,7 @@
 // @dependencies-end
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { readMapViewport, rememberMapViewport, type MapViewportMemory } from './mapViewportMemory';
 import type { FmgAtlasResult } from '../../systems/worldforge/fmg/generateAtlas';
 import { buildAtlasSvgModel, declutterLabels, findCellAtPoint, cellTraits, cellPolygonPoints, buildProvisionRingPath, forestGlyphRampOpacity, reliefGlyphRampOpacity, type CellTraits, type BurgTier, type AtlasLegendEntry, type AtlasSvgModel } from './atlasSvg';
 import {
@@ -65,6 +66,8 @@ const INFO_VERBOSITY_OPTIONS: Array<{ id: InfoVerbosity; label: string }> = [
 ];
 
 export interface AtlasSvgViewProps {
+  /** Optional host-owned view retained while inspecting deeper map tiers. */
+  viewMemory?: MapViewportMemory<{ k: number; x: number; y: number }>;
   atlas: FmgAtlasResult;
   width?: number;
   height?: number;
@@ -76,6 +79,9 @@ export interface AtlasSvgViewProps {
    * switching markers stops the old one and starts a fresh one at the new spot.
    */
   pulseToken?: number | null;
+  /** Explicit camera-only request to bring the current marker into view.
+   * Selection and highlight pulses alone keep the player's browsing camera. */
+  markerFocusToken?: number | null;
   /** Discovered-place pins, in graph coords (SP4 atlas pins). */
   markers?: Array<{ x: number; y: number; label?: string }>;
   /** View a learned general area without picking a cell or committing travel. */
@@ -389,7 +395,7 @@ const LAYER_CHOICE_MARK_STYLE: React.CSSProperties = {
   background: 'rgba(15,23,42,0.9)',
 };
 
-const AtlasSvgView: React.FC<AtlasSvgViewProps> = ({ atlas, width = 960, height = 540, marker = null, markers = [], areaFocus = null, pulseToken = null, onPickCell, travelActive = false, reviewedDestination = null, travelActionLabel, planRoute, planMultiModalRoute, ferryFareForRoute, faintPathForRoute, forestNameForRoute, passNameForRoute, transportLabel = 'on foot', provisionRings = [], provisionLineForMinutes, prefsScope, fitMode = 'contain', dungeonSites, preparedModel }) => {
+const AtlasSvgView: React.FC<AtlasSvgViewProps> = ({ atlas, width = 960, height = 540, marker = null, markers = [], areaFocus = null, pulseToken = null, markerFocusToken = null, onPickCell, travelActive = false, reviewedDestination = null, travelActionLabel, planRoute, planMultiModalRoute, ferryFareForRoute, faintPathForRoute, forestNameForRoute, passNameForRoute, transportLabel = 'on foot', provisionRings = [], provisionLineForMinutes, prefsScope, fitMode = 'contain', dungeonSites, preparedModel, viewMemory }) => {
   // MapPane supplies the worker-built model. The fallback preserves every
   // existing caller that owns an already-generated atlas outside that route.
   const model = useMemo(
@@ -568,7 +574,7 @@ const AtlasSvgView: React.FC<AtlasSvgViewProps> = ({ atlas, width = 960, height 
       y: (height - model.height * k) / 2,
     };
   }, [fitMode, height, model.height, model.width, width]);
-  const [view, setView] = useState(fitView);
+  const [view, setView] = useState(() => readMapViewport(viewMemory, width, height) ?? fitView());
   const viewRef = useRef(view);
   const drag = useRef<{ x: number; y: number; startX: number; startY: number; scaleX: number; scaleY: number; pointerId: number } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -592,7 +598,7 @@ const AtlasSvgView: React.FC<AtlasSvgViewProps> = ({ atlas, width = 960, height 
   // which grows/shrinks the toolbar and therefore the measured map area — no
   // longer snaps the player back out to the fully zoomed-out world. Cleared when
   // the world itself changes (below), so a brand-new atlas still fits fresh.
-  const hasUserAdjustedRef = useRef(false);
+  const hasUserAdjustedRef = useRef(!!readMapViewport(viewMemory, width, height));
   useEffect(() => () => {
     if (panFrameRef.current != null) window.cancelAnimationFrame(panFrameRef.current);
   }, []);
@@ -628,7 +634,14 @@ const AtlasSvgView: React.FC<AtlasSvgViewProps> = ({ atlas, width = 960, height 
   }, []);
 
   // A genuinely different world should fit fresh, so forget any prior manual zoom.
-  useEffect(() => { hasUserAdjustedRef.current = false; }, [atlas]);
+  useEffect(() => {
+    const retained = readMapViewport(viewMemory, width, height);
+    hasUserAdjustedRef.current = !!retained;
+    if (retained) setView(retained);
+  }, [atlas, viewMemory]);
+  useEffect(() => {
+    rememberMapViewport(viewMemory, view, width, height);
+  }, [viewMemory, view, width, height]);
   useEffect(() => { viewRef.current = view; }, [view]);
 
   // ========================================================================
@@ -1011,6 +1024,17 @@ const AtlasSvgView: React.FC<AtlasSvgViewProps> = ({ atlas, width = 960, height 
     const i = findCellAtPoint(atlas, marker.x, marker.y);
     setHoveredCell(i >= 0 ? i : null);
   }, [marker, view.k, width, height, model.width, atlas]);
+
+  // A start-town Focus button reuses Find Me's exact marker camera. Consume
+  // each request once so layout changes, highlight pulses and ordinary town
+  // selection cannot snap the camera back. This never calls onPickCell.
+  const appliedMarkerFocus = useRef<number | null>(null);
+  useEffect(() => {
+    if (markerFocusToken == null || appliedMarkerFocus.current === markerFocusToken || !marker) return;
+    appliedMarkerFocus.current = markerFocusToken;
+    centerOnPlayer();
+    setProjection('map');
+  }, [markerFocusToken, marker, centerOnPlayer]);
 
   // One-shot "open centered on the player's cell" (the 3D HUD "Cell Map"
   // button). Consumed once at mount so a normal map open still uses fit-view;
@@ -1914,7 +1938,7 @@ const AtlasSvgView: React.FC<AtlasSvgViewProps> = ({ atlas, width = 960, height 
               background: '#b3892f', border: 'none', borderRadius: 4,
               color: '#1c1409', fontWeight: 700, fontSize: 12,
             }}
-          >{travelActive ? (travelActionLabel ?? 'Travel here →') : 'Go here →'}</button>
+          >{travelActive ? (travelActionLabel ?? 'Travel here →') : 'Inspect area →'}</button>
         ) : null}
       </div>
     ) : null}

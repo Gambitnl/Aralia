@@ -1,10 +1,29 @@
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 08/11/2026, 01:53:15
+ * Dependents: components/MapPane.tsx
+ * Imports: 5 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { pointInPolygon, polygonBounds, type Pt } from '../../systems/worldforge/submap/submapEngine';
 import type { AtlasNeighbourhood } from '../../systems/worldforge/submap/neighbourhood';
 import { useDrillLayers } from './useDrillLayers';
 import DrillLayerPanel from './DrillLayerPanel';
+import {readMapViewport, rememberMapViewport, type MapViewportMemory} from './mapViewportMemory';
 
 export interface NeighbourhoodSvgViewProps {
+  /** Parent-owned camera retained while a deeper map is inspected. */
+  viewMemory?: MapViewportMemory<{x: number; y: number; k: number}>;
   neighbourhood: AtlasNeighbourhood;
   width?: number;
   height?: number;
@@ -35,7 +54,7 @@ const centroid = (pts: Pt[]): Pt => {
  * deeper; click a neighbour to recenter the neighbourhood on it.
  */
 const NeighbourhoodSvgView: React.FC<NeighbourhoodSvgViewProps> = ({
-  neighbourhood, width = 900, height = 560, playerCellId = null, playerCellIndex = null, prefsScope, onPickCell, onPickNeighbour,
+  neighbourhood, width = 900, height = 560, playerCellId = null, playerCellIndex = null, prefsScope, onPickCell, onPickNeighbour, viewMemory,
 }) => {
   const { layers, toggle } = useDrillLayers(prefsScope);
   const bounds = useMemo(() => {
@@ -68,7 +87,9 @@ const NeighbourhoodSvgView: React.FC<NeighbourhoodSvgViewProps> = ({
         [gx, gy] = centroid(c.polygon);
       }
       const label = c.explored ? (c.burgName ?? '') : (c.burgName ?? c.biome ?? 'Unknown');
-      return { cellId: c.cellId, gx, gy, label, isBurg, isPlayer, isFocus: c.isFocus, explored: c.explored };
+      const burgSiteIndex = isBurg && c.model?.burgCellIndex != null
+        ? c.model.cells[c.model.burgCellIndex]?.siteIndex : undefined;
+      return { cellId: c.cellId, gx, gy, label, isBurg, burgSiteIndex, isPlayer, isFocus: c.isFocus, explored: c.explored };
     });
   }, [neighbourhood, playerCellId, playerCellIndex]);
 
@@ -83,8 +104,9 @@ const NeighbourhoodSvgView: React.FC<NeighbourhoodSvgViewProps> = ({
     return { polygon: cell.polygon, gx, gy };
   }, [neighbourhood, playerCellIndex]);
 
-  const [view, setView] = useState(fit);
-  useEffect(() => setView(fit), [fit]);
+  const [view, setView] = useState(() => readMapViewport(viewMemory, width, height) ?? fit);
+  useEffect(() => setView(readMapViewport(viewMemory, width, height) ?? fit), [fit, viewMemory, width, height]);
+  useEffect(() => { rememberMapViewport(viewMemory, view, width, height); }, [viewMemory, view, width, height]);
   const drag = useRef<{ x: number; y: number } | null>(null);
   const downPos = useRef<{ x: number; y: number } | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -203,7 +225,28 @@ const NeighbourhoodSvgView: React.FC<NeighbourhoodSvgViewProps> = ({
         const sy = a.gy * view.k + view.y;
         const labelDy = a.isBurg ? -9 : 0;
         return (
-          <g key={`anchor${a.cellId}`} style={{ pointerEvents: 'none' }} data-testid={a.isPlayer ? 'nbh-you-are-here' : undefined}>
+          <g key={`anchor${a.cellId}`}
+            style={{ pointerEvents: a.isBurg ? 'auto' : 'none', cursor: a.isBurg ? 'pointer' : undefined }}
+            role={a.isBurg ? 'button' : undefined}
+            tabIndex={a.isBurg ? 0 : undefined}
+            aria-label={a.isBurg ? `Inspect ${a.label}` : undefined}
+            onClick={a.isBurg ? (event) => {
+              // The visible name may extend over another subcell. Its source
+              // settlement owns the pick; dragging the map still cannot select it.
+              event.stopPropagation();
+              const start = downPos.current;
+              if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return;
+              if (a.isFocus && a.burgSiteIndex != null) onPickCell?.(a.burgSiteIndex);
+              else if (!a.isFocus) onPickNeighbour?.(a.cellId);
+            } : undefined}
+            onKeyDown={a.isBurg ? (event) => {
+              if (event.key !== 'Enter' && event.key !== ' ') return;
+              event.preventDefault();
+              event.stopPropagation();
+              if (a.isFocus && a.burgSiteIndex != null) onPickCell?.(a.burgSiteIndex);
+              else if (!a.isFocus) onPickNeighbour?.(a.cellId);
+            } : undefined}
+            data-testid={a.isPlayer ? 'nbh-you-are-here' : undefined}>
             {a.isBurg && (
               <>
                 {/* Settlement marker: white-ringed ochre disc pinned at the burg. */}

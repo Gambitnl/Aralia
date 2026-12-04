@@ -19,9 +19,9 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 31/10/2026, 21:11:55
- * Dependents: components/Worldforge/LivingWorldPreview.tsx, components/debug/TownHistoryDevOverlay.tsx, state/reducers/townReducer.ts, systems/intrigue/RumorMillSystem.ts, systems/worldforge/roster/agentDeepening.ts, systems/worldforge/roster/agentLife.ts, systems/worldforge/townsim/buildingHistoryCompaction.ts, systems/worldforge/townsim/chronicle.ts, systems/worldforge/townsim/chronicleForLocation.ts, systems/worldforge/townsim/graveyard.ts, systems/worldforge/townsim/inheritance.ts, systems/worldforge/townsim/keyNpcs.ts, systems/worldforge/townsim/townNews.ts, systems/worldforge/townsim/townSim.ts, systems/worldforge/townsim/townSimRegistration.ts, systems/worldforge/townsim/townSimRegistry.ts, systems/worldforge/townsim/townSituation.ts, utils/world/chronicleNewsToRumors.ts
- * Imports: 4 files
+ * Last Sync: 09/11/2026, 04:40:51
+ * Dependents: components/Worldforge/LivingWorldPreview.tsx, components/debug/TownHistoryDevOverlay.tsx, state/reducers/townReducer.ts, systems/intrigue/RumorMillSystem.ts, systems/social/npcLifeReactions.ts, systems/worldforge/roster/agentDeepening.ts, systems/worldforge/roster/agentLife.ts, systems/worldforge/town/historicalTownLayout.ts, systems/worldforge/townsim/buildingHistoryCompaction.ts, systems/worldforge/townsim/chronicle.ts, systems/worldforge/townsim/chronicleForLocation.ts, systems/worldforge/townsim/graveyard.ts, systems/worldforge/townsim/inheritance.ts, systems/worldforge/townsim/keyNpcs.ts, systems/worldforge/townsim/residentPhysicalState.ts, systems/worldforge/townsim/shopLife.ts, systems/worldforge/townsim/townNews.ts, systems/worldforge/townsim/townSim.ts, systems/worldforge/townsim/townSimRegistration.ts, systems/worldforge/townsim/townSimRegistry.ts, systems/worldforge/townsim/townSituation.ts, systems/worldforge/townsim/villagerMood.ts, utils/world/chronicleNewsToRumors.ts
+ * Imports: 7 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -34,6 +34,9 @@ import type { BuildingEvent, BuildingEventLogsByPlot } from '../interior/bluepri
 import type { ObservedBuildingSource } from '../interior/buildingSource';
 import type { PlannedBuildingExtension } from '../interior/buildingExtensions';
 import type { TownLayoutRevision } from '../town/townLayoutRevision';
+import type {ObservedTownSource} from '../town/observedTownSource';
+import type {HouseholdFoundingOrigin} from '../town/preparedHouseholdTown';
+import type { ResidentPhysicalState } from './residentPhysicalState';
 
 /** Re-exported here so town-sim callers need one contract surface for persisted state. */
 export type TownBuildingEvent = BuildingEvent;
@@ -106,6 +109,9 @@ export type InstitutionRole =
 
 /** A tracked person in the living-world sim (alive or, once dead, retained for genealogy). */
 export interface LivingVillager {
+  /** Requested founding source follows this person through moves and reloads.
+   * Omission retains the town's historical life-stage reader. */
+  agePolicy?:'ancestry-lifespan-v1';
   occupantId: number;
   /** Stable household provenance; older saves retain their original numeric id. */
   householdMemberId?: string;
@@ -209,6 +215,12 @@ export interface TownSimState {
    * Missing in older saves means unresolved, not revision 1 or today's layout.
    * Admission and intentional relayout must preserve people and site joins. */
   layoutRevision?: TownLayoutRevision;
+  /** Exact first town supplied by the mounted physical producer. Old saves
+   * omit it; normal source-qualified capture must never invent their past. */
+  observedTownSource?: ObservedTownSource;
+  /** Chosen NEW genesis input, retained before history. This is not the
+   * mounted/current town source or permission to replace an old campaign. */
+  householdFounding?:HouseholdFoundingOrigin;
   /** Keyed by occupantId. Includes the dead (diedDay set) for genealogy. */
   villagers: Record<number, LivingVillager>;
   chronicle: TownChronicle;
@@ -224,6 +236,16 @@ export interface TownSimState {
   /** Exact first physically observed source. Old saves omit it; recording is
    * not a claim to recover historical originals or an automatic migration. */
   buildingSources?: Record<number, ObservedBuildingSource>;
+  /** Observed physical feet/refusals, separate from scheduled destinations.
+   * Old saves omit this. Source mismatch needs deliberate compatibility;
+   * it must never silently replace these people with schedule projections. */
+  residentPhysicalState?: ResidentPhysicalState;
+  /** Admitted source-station recipe. Missing preserves the original waiting
+   * projection; only the qualified resident source transaction may set it. */
+  staffOccupancyRevision?: 1;
+  /** Admitted ancestry-aware schedule/body projection. Omission preserves the
+   * historical source; only its complete measured source transaction sets it. */
+  residentAgePolicyRevision?: 1;
   /**
    * Prevalidated future additions keyed by canonical plot id. Registration
    * derives these from the real lot and district roof grammar; old saves may

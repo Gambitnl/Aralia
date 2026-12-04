@@ -28,8 +28,8 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 02/11/2026, 18:02:39
- * Dependents: components/DesignPreview/steps/JudgeLandCompare.tsx, components/DesignPreview/steps/PreviewStartSelect.tsx, components/DesignPreview/steps/PreviewTown3D.tsx, components/DesignPreview/steps/landTerrainJob.ts, components/DesignPreview/steps/landTypeCensus.ts, components/DesignPreview/steps/sidebyside/sideBySideTerrainJob.ts, components/MapPane.tsx, components/World3D/WebGPUProbe.tsx, components/World3D/World3DDemo.tsx, components/World3D/World3DWrapper.tsx, components/World3D/worldGenCore.ts, components/Worldforge/AtlasDemo.tsx, components/Worldforge/SpawnPreview.tsx, components/Worldforge/responsiveAtlasCore.ts, components/Worldforge/responsiveAtlasPreparation.ts, components/Worldforge/useOffThreadBridgeAtlas.ts, hooks/useTownCrierAnnouncements.ts, hooks/useTownSimRegistration.ts, hooks/useVoyageArrival.ts, systems/companions/companionWorldActivitySource.ts, systems/gameplay/lodging.ts, systems/religion/worldforgeTemple.ts, systems/social/npcInstitutionStatements.ts, systems/spells/ai/MaterialTagService.ts, systems/travel/learnedLibraryDestinations.ts, systems/travel/npcLocalDirections.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/settlementDefense.ts, systems/worldforge/chronicle/worldChronicle.ts, systems/worldforge/dungeon/world/chronicle.ts, systems/worldforge/dungeon/world/deriveIdentity.ts, systems/worldforge/dungeon/world/dungeonSites.ts, systems/worldforge/dungeon/world/raidPressure.ts, systems/worldforge/dungeon/world/rumors.ts, systems/worldforge/forests/forestKindForCell.ts, systems/worldforge/interior/libraryCollection.ts, systems/worldforge/leaf3d/atlasGroundRestore.ts, systems/worldforge/local/biomeForCell.ts, systems/worldforge/local/burgProximity.ts, systems/worldforge/local/resolveSpawn.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts, systems/worldforge/town/townBuildingVisit.ts, systems/worldforge/town/townMapPosition.ts, systems/worldforge/townsim/buildingHistoryCompaction.ts, systems/worldforge/townsim/chronicleForLocation.ts, systems/worldforge/townsim/registerBurgMerchants.ts, systems/worldforge/townsim/townSimRegistration.ts, systems/worldforge/travel/localGroundJourney.ts
+ * Last Sync: 08/11/2026, 09:35:45
+ * Dependents: components/DesignPreview/steps/JudgeLandCompare.tsx, components/DesignPreview/steps/PreviewStartSelect.tsx, components/DesignPreview/steps/PreviewTown3D.tsx, components/DesignPreview/steps/landTerrainJob.ts, components/DesignPreview/steps/landTypeCensus.ts, components/DesignPreview/steps/sidebyside/sideBySideTerrainJob.ts, components/MapPane.tsx, components/World3D/WebGPUProbe.tsx, components/World3D/World3DDemo.tsx, components/World3D/World3DWrapper.tsx, components/World3D/worldGenCore.ts, components/Worldforge/AtlasDemo.tsx, components/Worldforge/SpawnPreview.tsx, components/Worldforge/responsiveAtlasCore.ts, components/Worldforge/responsiveAtlasPreparation.ts, components/Worldforge/useOffThreadBridgeAtlas.ts, hooks/useTownCrierAnnouncements.ts, hooks/useTownSimRegistration.ts, hooks/useVoyageArrival.ts, systems/companions/companionWorldActivitySource.ts, systems/gameplay/lodging.ts, systems/religion/worldforgeTemple.ts, systems/social/npcInstitutionStatements.ts, systems/spells/ai/MaterialTagService.ts, systems/travel/learnedLibraryDestinations.ts, systems/travel/npcLocalDirections.ts, systems/world3d/freshExcavationWorld.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/settlementDefense.ts, systems/worldforge/chronicle/worldChronicle.ts, systems/worldforge/dungeon/world/chronicle.ts, systems/worldforge/dungeon/world/deriveIdentity.ts, systems/worldforge/dungeon/world/dungeonSites.ts, systems/worldforge/dungeon/world/raidPressure.ts, systems/worldforge/dungeon/world/rumors.ts, systems/worldforge/forests/forestKindForCell.ts, systems/worldforge/interior/libraryCollection.ts, systems/worldforge/leaf3d/atlasGroundRestore.ts, systems/worldforge/leaf3d/atlasSurveyArtifacts.ts, systems/worldforge/local/biomeForCell.ts, systems/worldforge/local/burgProximity.ts, systems/worldforge/local/resolveSpawn.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts, systems/worldforge/town/townBuildingVisit.ts, systems/worldforge/town/townMapPosition.ts, systems/worldforge/townsim/buildingHistoryCompaction.ts, systems/worldforge/townsim/chronicleForLocation.ts, systems/worldforge/townsim/registerBurgMerchants.ts, systems/worldforge/townsim/townSimRegistration.ts, systems/worldforge/travel/localGroundJourney.ts
  * Imports: 14 files
  *
  * MULTI-AGENT SAFETY:
@@ -484,7 +484,11 @@ export function getWorldforgeLocalForCell(
 ): BridgeLocalResult {
   const atlas = getBridgeAtlas(worldSeed);
 
-  const centerTag = opts.centerPx ? `@${Math.round(opts.centerPx[0])},${Math.round(opts.centerPx[1])}` : '';
+  // A map pixel spans 3 km. Rounding this lookup key made nearby requested
+  // frames borrow the first cached Region/Local, with a different cold reload.
+  // Keep exact request identity; generators, source paths and saved bounds
+  // retain their existing recipes and spatial sampling rules.
+  const centerTag = opts.centerPx ? `@${JSON.stringify(opts.centerPx)}` : '';
   // Terrain is a separate saved source identity (ADR0013/0015). A town
   // layout must not silently select another generation system.
   const terrainTag = terrainSourceCacheTag(opts.terrainRevision);
@@ -515,8 +519,20 @@ export function getWorldforgeLocalForCell(
     opts.townLayouts?.[site.burgId]?.layoutRevision ?? CURRENT_TOWN_LAYOUT_REVISION]);
   const layoutTag = selections.some(([, revision]) => revision !== CURRENT_TOWN_LAYOUT_REVISION)
     ? '/layouts:' + JSON.stringify(selections) : '';
-  const localKey = `${regionKey}/local:${Math.round(center.x)}-${Math.round(center.y)}${layoutTag}`;
+  const observedSelections=(region.townSites??[]).filter(site=>opts.townLayouts?.[site.burgId]?.observedTownSource!==undefined)
+    .map(site=>[site.burgId,opts.townLayouts![site.burgId].observedTownSource?.signature]);
+  const observedTag=observedSelections.length?'/observed:'+JSON.stringify(observedSelections):'';
+  const localKey = `${regionKey}/local:${Math.round(center.x)}-${Math.round(center.y)}${layoutTag}${observedTag}`;
   let local = localCache.get(localKey);
+  if(local){
+    const site=canonicalTownSiteForLocal(region,local),selection=site?opts.townLayouts?.[site.burgId]:undefined;
+    if(site&&selection?.observedTownSource!==undefined){
+      // A matching seal in the key is not validation: someone may have changed
+      // the record without changing its seal. Recheck before reusing a raster.
+      canonicalArtifactTownForSiteFromAtlas(atlas,worldSeed,site,selection.layoutRevision,
+        {observedTownSource:selection.observedTownSource});
+    }
+  }
   if (!local) {
     const generatedLocal = generateLocal(region, center, region.seedPath, { biomeId });
     const townSite = canonicalTownSiteForLocal(region, generatedLocal);
@@ -531,6 +547,7 @@ export function getWorldforgeLocalForCell(
             worldSeed,
             townSite,
             opts.townLayouts?.[townSite.burgId]?.layoutRevision,
+            {observedTownSource:opts.townLayouts?.[townSite.burgId]?.observedTownSource},
           ).plan,
         }
       : generatedLocal;

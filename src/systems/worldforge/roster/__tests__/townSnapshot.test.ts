@@ -4,7 +4,7 @@
  * at those same doors, and activities continue to match the schedule.
  */
 import { describe, it, expect } from 'vitest';
-import { townSnapshotAt, activityTallyAt, townMotionSnapshotAt, commuteArrivalDelayAtHour, legDepartureDelayHours, workplaceWaitingSpotFor } from '../townSnapshot';
+import { townSnapshotAt, activityTallyAt, townMotionSnapshotAt, commuteArrivalDelayAtHour, legDepartureDelayHours, workplaceWaitingSpotFor, townCommuteLegAtClock } from '../townSnapshot';
 import { occupantLocationAt } from '../occupantSchedule';
 import { buildStreetGraph, frontDoorForPlot } from '../agentPath';
 import type { TownPlan } from '../../artifacts';
@@ -233,6 +233,31 @@ describe('activityTallyAt', () => {
 
 
 describe('source household commute timing', () => {
+  it('retains every fitted-door route point after a clock jump without certifying physical arrival',()=>{
+    const graph=buildStreetGraph(plan);
+    const person={...roster.occupants[0],householdMemberId:'b10:head'};
+    const before=JSON.stringify(person),wait=legDepartureDelayHours(person,8);
+    const early=townCommuteLegAtClock(graph,person,8+Math.max(0,wait-1/3600))!;
+    const late=townCommuteLegAtClock(graph,person,9.5)!;
+    expect(early).toMatchObject({fromPlotId:10,toPlotId:20,legHour:8,departureDelayHours:wait});
+    expect(late).toMatchObject({fromPlotId:10,toPlotId:20,legHour:8,departed:true});
+    expect(early.route).toEqual(late.route);
+    expect(late.route[0]).toEqual(frontDoorForPlot(graph,10));
+    expect(late.route.at(-1)).toEqual(frontDoorForPlot(graph,20));
+    expect(late).not.toHaveProperty('arrived');
+    expect(JSON.stringify(person)).toBe(before);
+    expect(townCommuteLegAtClock(graph,person,NaN)).toBeNull();
+  });
+
+  it('uses the same delayed departure gate as the existing sampled street body',()=>{
+    const graph=buildStreetGraph(plan),person={...roster.occupants[0],householdMemberId:'b10:head'};
+    const wait=legDepartureDelayHours(person,18);
+    expect(townCommuteLegAtClock(graph,person,18+wait+1/3600)).toMatchObject({
+      fromPlotId:20,toPlotId:10,legHour:18,departed:true,
+    });
+    if(wait>1/3600)expect(townCommuteLegAtClock(graph,person,18+wait-1/3600)?.departed).toBe(false);
+  });
+
   it('walks the real street distance and hands the body over only after arrival', () => {
     const graph = buildStreetGraph(plan);
     const person = {...roster.occupants[0], householdMemberId:'b10:head'};

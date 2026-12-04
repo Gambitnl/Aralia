@@ -13,7 +13,7 @@
  * (see the plan constraint: "keep all extra slots min === max"), not the
  * {min:0,max:1} the spec sketch names.
  *
- * Sharing rules (the spec's, exactly):
+ * Original sharing rules (retained when bedroomGroups is omitted):
  *   - head + spouse share bedroom 1.
  *   - children share 2 per room, grouped in tag order.
  *   - elders and kin get single rooms.
@@ -21,6 +21,8 @@
  *     positions when the placement consumes bedrooms).
  *   - servants get NO bedroom — they share one `servant-room` groundExtra slot
  *     emitted when any servant slots exist.
+ * A complete current-resident bedroomGroups list replaces these role rules,
+ * including staff accommodation, without changing identities or access rights.
  */
 
 // @dependencies-start
@@ -28,8 +30,8 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 29/10/2026, 23:21:08
- * Dependents: systems/worldforge/interior/generateBuilding.ts, systems/worldforge/interior/program.ts
+ * Last Sync: 09/11/2026, 05:25:57
+ * Dependents: systems/worldforge/interior/excavatedHome.ts, systems/worldforge/interior/generateBuilding.ts, systems/worldforge/interior/program.ts
  * Imports: 3 files
  *
  * MULTI-AGENT SAFETY:
@@ -93,13 +95,36 @@ export function programForBrief(type: BuildingType, brief: HouseholdBrief): Brie
     groundExtra.push(fixedSlot('counting-room'));
   }
 
-  // --- Servants share ONE room (a ground slot, never a bedroom). ---
-  if (residentSlots.some((s) => s.role === 'servant')) {
+  // --- Original staff accommodation; explicit current groups already include it. ---
+  if (brief.bedroomGroups === undefined && residentSlots.some((s) => s.role === 'servant')) {
     groundExtra.push(fixedSlot('servant-room'));
   }
 
   // --- Bedrooms, in assignment priority order. ---
   const bedrooms: BedroomAssignment[] = [];
+
+  // Current relationships can differ from founding roles. An explicit program
+  // includes staff as well: never add a second staff room or silently fill a
+  // missing resident from the old role-based recipe.
+  if (brief.bedroomGroups !== undefined) {
+    const expected = new Set(residentSlots.map(slot => slot.tag));
+    const assigned = new Set<string>();
+    if (expected.size !== residentSlots.length) throw new Error('Current bedrooms require unique resident tags.');
+    if (residentSlots.some(slot => !slot.tag || slot.tag.includes(',')))
+      throw new Error('Current bedrooms require unambiguous resident tags.');
+    for (const group of brief.bedroomGroups) {
+      if (!Array.isArray(group) || group.length < 1 || group.length > 2)
+        throw new Error('Current bedrooms require one or two residents per room.');
+      for (const tag of group) {
+        if (!expected.has(tag) || assigned.has(tag))
+          throw new Error('Current bedrooms repeat or invent a resident.');
+        assigned.add(tag);
+      }
+      bedrooms.push({slotTags: [...group]});
+    }
+    if (assigned.size !== expected.size) throw new Error('Current bedrooms omit a resident.');
+    return {groundExtra, tradeDemands, bedrooms};
+  }
 
   // 1. head + spouse share bedroom 1 (either alone if the other is absent).
   const couple = residentSlots.filter((s) => s.role === 'head' || s.role === 'spouse').map((s) => s.tag);

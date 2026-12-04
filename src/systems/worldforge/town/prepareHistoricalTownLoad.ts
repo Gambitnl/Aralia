@@ -1,4 +1,5 @@
-/** Reconstruct an unversioned played town before loading it into a newer game.
+/** Reconstruct a played town's source before loading missing source or founder
+ * identity metadata into a newer game.
  * The world-gen worker calls this before any scene mounts. Both generators are
  * tried independently; retained observations cannot validate themselves.
  *
@@ -31,7 +32,7 @@ import {makeGroundWorld,groundSurfaceY,type GroundWorld} from '../bridge/groundC
 import {siteOrientationFromQuad,siteDoorKey} from '../bridge/sitePartTransform';
 import {inspectGroundWater} from '../bridge/groundWaterSurfaceQuery';
 import {restoreAtlasGroundDrilldown} from '../leaf3d/atlasGroundRestore';
-import {townRosterForBurg} from '../townsim/townSimRegistration';
+import {foundingTownRosterForBurg} from '../townsim/townSimRegistration';
 import {blueprintForPlot} from '../interior/generateInterior';
 import {buildingPlanSignature} from '../interior/buildingSource';
 import {buildingPlotInput} from './buildingPlotInput';
@@ -132,7 +133,7 @@ function prepareForTerrainSource(state:GameState,terrainRevision:TerrainSourceRe
         .map(([id,t])=>[id,t.buildingSources??{}]))}:{}),
     });
   for(const revision of HISTORICAL_TOWN_LAYOUT_REVISIONS){
-    if(!arrival&&town.layoutRevision!==undefined&&town.layoutRevision!==revision)continue;
+    if(town.layoutRevision!==undefined&&town.layoutRevision!==revision)continue;
     let frame:SourceFrame;
     if(state.atlasGroundAddress){
       const restored=restoreAtlasGroundDrilldown(state.atlasGroundAddress,state.worldSeed,lifeFor(revision),terrainRevision);
@@ -160,16 +161,16 @@ function prepareForTerrainSource(state:GameState,terrainRevision:TerrainSourceRe
         ...siteOrientationFromQuad(building.cornersM)}};
     }
     candidates.push({revision,worldSeed:state.worldSeed,burgId,cellId,plotIds:artifact.plots.map(p=>p.id),
-      foundingRoster:townRosterForBurg(state.worldSeed,burgId,revision),buildings});
+      foundingRoster:foundingTownRosterForBurg(state.worldSeed,burgId,revision,town),buildings});
   }
   // A pre-capture exterior save can identify its layout by the complete saved
   // founding population. It still must pass all business, knowledge and exact
   // dry-footing checks below; this does not invent an observed building plan.
-  // The qualification helper expects an unversioned input. A temporary view
-  // lets it verify a known layout without deleting or replacing saved metadata;
-  // the candidate loop above remains constrained to that exact known reader.
+  // A recorded source is revalidated against its own reader. An unversioned
+  // save still compares every retained reader and must have a unique match.
+  // Keep the recorded metadata visible to the gate; never simulate its absence.
   const result=qualifyHistoricalTownLayout({worldSeed:state.worldSeed,cellId,gameTime:state.gameTime,
-    town:{...town,layoutRevision:undefined},candidates,
+    town,candidates,verifyRecordedSource:town.layoutRevision!==undefined,
     allowUnobservedExterior:observations.length===0});
   if(result.status!=='qualified')return refuse(`its historical layout is unresolved (${result.reason}).`);
   if(town.layoutRevision!==undefined&&town.layoutRevision!==result.revision)return refuse('the recorded town source no longer agrees.');
@@ -180,8 +181,15 @@ function prepareForTerrainSource(state:GameState,terrainRevision:TerrainSourceRe
   if(joinError)return refuse(joinError);
   if(arrival)return {status:'qualified',receipt:{worldSeed:origin.worldSeed,cellId,burgId,revision:result.revision,
     terrainRevision,signature:historicalTownArrivalSignature(origin,burgId)}};
+  // The complete source and all saved joins have passed. Supply only absent
+  // founder keys so ordinary load can retain their exact identities before a
+  // mounted resident owner captures positions. Births and current homes stay put.
+  const founderHouseholdLinks=roster.occupants.flatMap(person=>person.householdMemberId!==undefined
+    &&town.villagers[person.id].householdMemberId===undefined
+    ?[{occupantId:person.id,memberId:person.householdMemberId,name:person.name}]:[]);
   return {status:'qualified',burgId,revision:result.revision,terrainRevision,observations:result.observations,
-    founders:result.founders,surfaceY:groundSurfaceY(ground,feet!.xM,feet!.zM)};
+    founders:result.founders,surfaceY:groundSurfaceY(ground,feet!.xM,feet!.zM),
+    ...(founderHouseholdLinks.length?{founderHouseholdLinks}:{})};
 }
 
 /** Reusable join checks over the independently selected/current replay. This

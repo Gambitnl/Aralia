@@ -22,13 +22,18 @@ describe('town selected building identity',()=>{
   const {plan,artifact}=fixture(),target=artifact.plots[artifact.plots.length-1];
   expect(target).toBeDefined();
   const before=JSON.stringify({plan,artifact});
-  const {getByTestId}=render(<TownPlanView plan={plan} artifactPlan={artifact} selectedPlotId={target.id}/>);
+  const {getByTestId}=render(<TownPlanView plan={plan} artifactPlan={artifact} selectedPlotId={target.id} selectedPlotLabel="The Crimson Bear · inn"/>);
   expect(getByTestId('town-selected-highlight').getAttribute('d')).toBe(polygon(target.footprint));
+  const destination=getByTestId('town-selected-destination');
+  expect(destination.getAttribute('aria-label')).toBe('Selected destination: The Crimson Bear · inn');
+  expect(destination.textContent).toContain('The Crimson Bear · inn');
+  expect(destination.getAttribute('pointer-events')).toBe('none');
   expect(JSON.stringify({plan,artifact})).toBe(before);
  });
  it('does not substitute another building when the selected source no longer exists',()=>{
   const {plan,artifact}=fixture();
-  const {queryByTestId}=render(<TownPlanView plan={plan} artifactPlan={artifact} selectedPlotId={-100}/>);
+  const {queryByTestId}=render(<TownPlanView plan={plan} artifactPlan={artifact} selectedPlotId={-100} selectedPlotLabel="Missing source"/>);
   expect(queryByTestId('town-selected-highlight')).toBeNull();
+  expect(queryByTestId('town-selected-destination')).toBeNull();
  });
 });

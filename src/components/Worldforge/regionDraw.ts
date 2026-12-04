@@ -1,19 +1,3 @@
-// @dependencies-start
-/**
- * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
- *
- * Last Sync: 12/06/2026, 09:51:50
- * Dependents: components/Worldforge/LocalMapView.tsx, components/Worldforge/RegionMapView.tsx
- * Imports: 2 files
- *
- * MULTI-AGENT SAFETY:
- * If you modify exports/imports, re-run the sync tool to update this header:
- * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
- * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
- */
-// @dependencies-end
-
 /**
  * This file contains the pure drawing function that renders the refined L1 region map
  * from a RegionArtifact onto a 2D canvas context.
@@ -32,6 +16,29 @@
  * Depends on: generateRegion.ts (supplies the RegionArtifact data prop).
  */
 
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 08/11/2026, 19:15:14
+ * Dependents: components/World3D/LocaleMovePane.tsx, components/Worldforge/LocalMapView.tsx, components/Worldforge/RegionMapView.tsx
+ * Imports: 8 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
+import {regionalPointFacts,type RegionalGeography} from '../../systems/worldforge/region/regionalGeography';
+import {cellGlyphs,glyphPath} from './forestGlyphs';
+import {reliefBandForHeight,reliefGlyphPath,reliefInk} from './mountainGlyphs';
+import {clipPolylineToPolygon,clipPolygon,polygonCentroid,type Pt} from '../../systems/worldforge/submap/submapEngine';
+import {elevationCurveFt as regionalElevation} from '../../systems/worldforge/local/generateLocal';
+import {buildSurveyContours} from '../../systems/worldforge/region/surveyContours';
+import {fnv1a} from '../../systems/worldforge/seedPath';
 import type { RegionArtifact } from "../../systems/worldforge/artifacts";
 
 // ============================================================================
@@ -41,6 +48,8 @@ import type { RegionArtifact } from "../../systems/worldforge/artifacts";
 // ============================================================================
 
 export interface RegionDrawOptions {
+  /** Parent-owned subdivision is a cartographic companion, never a terrain replacement. */
+  geography?: RegionalGeography;
   /** Optional custom canvas width, falls back to ctx.canvas.width. */
   width?: number;
   /** Optional custom canvas height, falls back to ctx.canvas.height. */
@@ -109,6 +118,125 @@ export function computeRegionFitView(
 // ============================================================================
 // The main rendering function that draws the L1 region layers in order.
 // ============================================================================
+
+/** The atlas's polygon and symbol language over the existing measured source.
+ * Water cells and contour intersections read that source verbatim. Habitat
+ * stamps are map symbols, not new plants, discoveries or ground objects. */
+function drawRegionalAtlasTerrain(ctx:CanvasRenderingContext2D,region:RegionArtifact,map:RegionalGeography,
+  scale:number,offsetX:number,offsetY:number) {
+  const {bounds:b,heightfield:h}=region;
+  const tx=(x:number)=>(x-b.x)*scale+offsetX,ty=(y:number)=>(y-b.y)*scale+offsetY;
+  ctx.save();
+  ctx.beginPath();ctx.rect(tx(b.x),ty(b.y),b.width*scale,b.height*scale);ctx.clip();
+  for(const area of map.areas) {
+    ctx.beginPath();area.visiblePolygon.forEach(([x,y],i)=>i?ctx.lineTo(tx(x),ty(y)):ctx.moveTo(tx(x),ty(y)));ctx.closePath();
+    ctx.fillStyle=area.color;ctx.fill();
+    ctx.strokeStyle='rgba(54,66,40,0.16)';ctx.lineWidth=.7;ctx.stroke();
+  }
+  // Keep the real coast/lake mask. Finer polygons must never straighten an
+  // accepted shore or paint generated land across measured water.
+  ctx.fillStyle='#466eab';
+  for(let r=0;r<h.height;r++)for(let c=0;c<h.width;c++)if(h.samples[r*h.width+c]<REGION_WATER_LEVEL)
+    ctx.fillRect(tx(b.x+c*h.resolutionFt),ty(b.y+r*h.resolutionFt),h.resolutionFt*scale+.5,h.resolutionFt*scale+.5);
+
+  // Absolute contour levels replace the former per-window color stretch.
+  // The small triangles only interpolate existing samples; they add no relief.
+  let min=Infinity,max=-Infinity;
+  for(const sample of h.samples)if(sample>=.2){const ft=regionalElevation(sample);min=Math.min(min,ft);max=Math.max(max,ft);}
+  const interval=Math.max(100,Math.ceil((max-min)/1600)*100);
+  ctx.strokeStyle='rgba(69,67,39,0.24)';ctx.lineWidth=.75;
+  const contours=buildSurveyContours({columns:h.width,rows:h.height,x:b.x,y:b.y,
+    spacingXFt:h.resolutionFt,spacingYFt:h.resolutionFt,
+    sampleFt:(column,row)=>{const height=h.samples[row*h.width+column];return height<REGION_WATER_LEVEL?null:regionalElevation(height);},
+  },interval,4);
+  for(const contour of contours){ctx.beginPath();for(const [a,b]of contour.segments){
+    ctx.moveTo(tx(a[0]),ty(a[1]));ctx.lineTo(tx(b[0]),ty(b[1]));
+  }ctx.stroke();}
+  // Reuse the very same atlas glyph paths and biome vocabulary. Anchors are
+  // hashed from whole area identity, so overlapping windows do not shuffle them.
+  if(typeof Path2D!=='undefined')for(const area of map.areas) {
+    const symbolId=fnv1a(area.id);
+    for(const glyph of cellGlyphs(symbolId,area.polygon,area.biomeId,map.biomes,null)) {
+      const facts=regionalPointFacts(region,glyph.x,glyph.y);
+      if(!facts||facts.water)continue;
+      if(region.townSites.some(t=>glyph.x>=t.envelope.x&&glyph.x<=t.envelope.x+t.envelope.width&&glyph.y>=t.envelope.y&&glyph.y<=t.envelope.y+t.envelope.height))continue;
+      const size=100*scale*glyph.s;
+      const band=reliefBandForHeight(facts.height*100);
+      if(band){ctx.strokeStyle=reliefInk(band);ctx.lineWidth=1;ctx.stroke(new Path2D(reliefGlyphPath(band,tx(glyph.x),ty(glyph.y),size*1.4,facts.height>=.8)));}
+      const path=new Path2D(glyphPath(glyph.g,tx(glyph.x),ty(glyph.y),size));
+      ctx.fillStyle='#2f5233';ctx.strokeStyle='#2b3d2e';ctx.lineWidth=.7;ctx.fill(path);ctx.stroke(path);
+    }
+  }
+  ctx.restore();
+}
+
+/** Labels are live screen-space ink so closer zoom reveals route/landmark
+ * attributes without enlarging blurry text baked into the terrain cache. */
+export function drawRegionalAtlasLabels(ctx:CanvasRenderingContext2D,region:RegionArtifact,
+  scale:number,offsetX:number,offsetY:number,width:number,height:number,geography?:RegionalGeography) {
+  const tx=(x:number)=>(x-region.bounds.x)*scale+offsetX,ty=(y:number)=>(y-region.bounds.y)*scale+offsetY;
+  // Town identity has first claim on its space. Route labels try their actual
+  // visible runs and refuse a crowded position rather than piling onto town.
+  const occupied:Array<{x:number;y:number;width:number;height:number}>=[];
+  const label=(text:string,x:number,y:number,strong=false)=>{
+    const px=tx(x),py=ty(y);if(px<40||px>width-40||py<60||py>height-45)return false;
+    ctx.font=`${strong?'bold ':''}${strong?14:11}px Georgia, serif`;
+    const box={x:px-ctx.measureText(text).width/2-8,y:py-28,width:ctx.measureText(text).width+16,height:28};
+    if(!strong&&occupied.some(other=>box.x<other.x+other.width&&box.x+box.width>other.x&&box.y<other.y+other.height&&box.y+box.height>other.y))return false;
+    occupied.push(box);
+    ctx.textAlign='center';ctx.textBaseline='bottom';ctx.lineJoin='round';ctx.lineWidth=3;
+    ctx.strokeStyle='rgba(248,244,224,0.94)';ctx.strokeText(text,px,py-7);ctx.fillStyle='#253127';ctx.fillText(text,px,py-7);
+    return true;
+  };
+  const labelLine=(text:string,line:Pt[])=>{
+    const left=region.bounds.x+(40-offsetX)/scale,top=region.bounds.y+(80-offsetY)/scale;
+    const right=region.bounds.x+(width-40-offsetX)/scale,bottom=region.bounds.y+(height-45-offsetY)/scale;
+    const crop:Pt[]=[[left,top],[right,top],[right,bottom],[left,bottom]];
+    const runs=clipPolylineToPolygon(line,crop).map(points=>({points,length:points.slice(1).reduce((sum,b,i)=>sum+Math.hypot(b[0]-points[i][0],b[1]-points[i][1]),0)})).sort((a,b)=>b.length-a.length);
+    ctx.font='11px Georgia, serif';
+    for(const run of runs)for(const t of [.5,.25,.75]){
+      if(run.length*scale<ctx.measureText(text).width+24)continue;
+      let distance=run.length*t;
+      for(let i=1;i<run.points.length;i++){
+        const a=run.points[i-1],b=run.points[i],length=Math.hypot(b[0]-a[0],b[1]-a[1]);
+        if(distance>length){distance-=length;continue;}
+        const fraction=length?distance/length:0;
+        if(label(text,a[0]+fraction*(b[0]-a[0]),a[1]+fraction*(b[1]-a[1])))return;
+        break;
+      }
+    }
+  };
+  ctx.save();
+  for(const town of region.townSites)if(town.identity?.name)label(town.identity.name,
+    town.envelope.x+town.envelope.width/2,town.envelope.y+town.envelope.height/2,true);
+  if(scale*3000>=150) {
+    // At closer scale, name only landscapes that already own these atlas
+    // cells. Pick an actual visible piece, once per source, rather than
+    // repeating a world-sized label in every finer Voronoi polygon.
+    const crop:Pt[]=[
+      [region.bounds.x+(40-offsetX)/scale,region.bounds.y+(80-offsetY)/scale],
+      [region.bounds.x+(width-40-offsetX)/scale,region.bounds.y+(80-offsetY)/scale],
+      [region.bounds.x+(width-40-offsetX)/scale,region.bounds.y+(height-45-offsetY)/scale],
+      [region.bounds.x+(40-offsetX)/scale,region.bounds.y+(height-45-offsetY)/scale],
+    ];
+    const landscapes=new Map<string,{name:string;polygon:Pt[];area:number}>();
+    for(const area of geography?.areas??[]) {
+      const polygon=clipPolygon(area.visiblePolygon,crop);if(polygon.length<3)continue;
+      const origin=polygon[0];
+      const size=Math.abs(polygon.reduce((sum,p,i)=>{const q=polygon[(i+1)%polygon.length];
+        return sum+(p[0]-origin[0])*(q[1]-origin[1])-(q[0]-origin[0])*(p[1]-origin[1]);},0))/2;
+      for(const landscape of area.landscapes??[]){const key=landscape.kind+':'+landscape.sourceId;
+        if(size>(landscapes.get(key)?.area??0))landscapes.set(key,{name:landscape.name,polygon,area:size});}
+    }
+    for(const landscape of landscapes.values()){
+      const center=polygonCentroid(landscape.polygon);label(landscape.name,center[0],center[1]);
+    }
+    for(const road of region.roads)labelLine(road.kind==='highway'?'High road':road.kind==='trail'||road.kind==='path'?'Trail':'Road',road.centerline);
+    for(const river of region.rivers)labelLine('River',river.centerline);
+    for(const marker of region.markers??[])label(marker.type,marker.x,marker.y);
+  }
+  ctx.restore();
+}
 
 export function drawRegion(
   ctx: CanvasRenderingContext2D,
@@ -192,6 +320,10 @@ export function drawRegion(
   // --------------------------------------------------------------------------
   // Layer 1: Heightfield Grid with NW Slope Shading
   // --------------------------------------------------------------------------
+  if(options.geography) {
+    drawRegionalAtlasTerrain(ctx,region,options.geography,scale,offsetX,offsetY);
+  } else {
+  // Legacy callers retain their original raster and original source evidence.
   // Find local min and max height values to stretch color values. LAND
   // samples only â€” letting water depths into the range compressed land
   // contrast on coastal regions (atlas-coherence pass, 2026-06-11).
@@ -326,6 +458,7 @@ export function drawRegion(
     }
   }
 
+  }
   // --------------------------------------------------------------------------
   // Layer 2: River Banks â€” the atlas's river style (#3d6fa8 over a darker
   // casing) so waterways keep their identity across the descend.
@@ -404,9 +537,9 @@ export function drawRegion(
     const eh = env.height * scale;
 
     // Envelope: built-up footprint
-    ctx.fillStyle = "rgba(196, 92, 60, 0.30)";
+    ctx.fillStyle = options.geography ? 'rgba(190,166,120,0.22)' : "rgba(196, 92, 60, 0.30)";
     ctx.fillRect(ex, ey, ew, eh);
-    ctx.strokeStyle = "#b91c1c";
+    ctx.strokeStyle = options.geography ? 'rgba(91,72,44,0.45)' : "#b91c1c";
     ctx.lineWidth = Math.max(1, Math.min(2.5, ew * 0.04));
     ctx.strokeRect(ex, ey, ew, eh);
 

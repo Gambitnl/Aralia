@@ -12,8 +12,8 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 01/11/2026, 06:15:15
- * Dependents: systems/worldforge/town/ruralHomesteads.ts
+ * Last Sync: 07/11/2026, 05:16:09
+ * Dependents: systems/worldforge/town/marketStallApproach.ts, systems/worldforge/town/ruralHomesteads.ts
  * Imports: 1 files
  *
  * MULTI-AGENT SAFETY:
@@ -60,11 +60,22 @@ const finite=(p:Pt)=>p.every(Number.isFinite);
 /** Undefined means this bounded search found no admitted connection; it does
  * not establish global unreachability or authorize a smaller clearance. */
 export function findRuralApproach(request:RuralApproachSearch):RuralApproachResult|undefined{
+  const steps=ruralApproachSteps(request);
+  for(;;){const next=steps.next();if(next.done)return next.value;}
+}
+
+/** The same search, resumable before each source/clearance operation. Live
+ * preparation must budget these steps rather than drain the batch facade in
+ * a render callback. One cold physical probe may still exceed a time slice. */
+export function* ruralApproachSteps(request:RuralApproachSearch):Generator<void,RuralApproachResult|undefined,void>{
   const {start,step,pointClear,segmentClear}=request;
   const limit=Math.min(8000,request.maxExpanded??3000);
   if(!finite(start)||!Number.isFinite(step)||step<=0||!Number.isInteger(limit)||limit<1){request.onRefusal?.('invalid-request');return;}
-  if(!pointClear(start)){request.onRefusal?.('blocked-start');return;}
-  const targets=request.targets.map((point,index)=>({point,index})).filter(t=>finite(t.point)&&(request.targetClear??pointClear)(t.point));
+  yield;if(!pointClear(start)){request.onRefusal?.('blocked-start');return;}
+  const targets:Array<{point:Pt;index:number}>=[];
+  for(let index=0;index<request.targets.length;index++){
+    yield;const point=request.targets[index];if(finite(point)&&(request.targetClear??pointClear)(point))targets.push({point,index});
+  }
   // A source street may have blocked seed projections but a clear junction
   // elsewhere. Let its connector prove that junction without admitting the seeds.
   if(!targets.length&&(!request.connect||!request.targets.some(finite))){request.onRefusal?.('no-admitted-target');return;}
@@ -77,6 +88,7 @@ export function findRuralApproach(request:RuralApproachSearch):RuralApproachResu
   push(heap,{x:0,y:0,point:[...start],g:0,h:heuristic(start),serial:serial++});best.set('0:0',0);
   const directions=[[-1,0],[0,-1],[1,0],[0,1],[-1,-1],[1,-1],[1,1],[-1,1]] as const;
   while(heap.length&&expanded<limit){
+    yield;
     const node=pop(heap),key=node.x+':'+node.y;
     if(node.g!==best.get(key))continue;
     expanded++;
@@ -89,6 +101,7 @@ export function findRuralApproach(request:RuralApproachSearch):RuralApproachResu
     const sightLine=expanded===1;
     const goalChoices=extra?[extra,...targets]:sightLine?[...targets].sort((a,b)=>distance(node.point,a.point)-distance(node.point,b.point)):targets;
     for(const target of goalChoices){
+      yield;
       if((target!==extra&&!sightLine&&distance(node.point,target.point)>step*1.5)||!segmentClear(node.point,target.point))continue;
       const points:Pt[]=[];for(let current:Node|undefined=node;current;current=current.parent)points.push([...current.point]);
       points.reverse();if(distance(points[points.length-1],target.point)>1e-8)points.push([...target.point]);
@@ -96,18 +109,19 @@ export function findRuralApproach(request:RuralApproachSearch):RuralApproachResu
       // independently admitted. Never smooth through a corner or private yard.
       const smooth:Pt[]=[points[0]];let i=0;
       while(i<points.length-1){let next=i+1;
-        for(let j=Math.min(points.length-1,i+64);j>i+1;j--)if(segmentClear(points[i],points[j])){next=j;break;}
+        for(let j=Math.min(points.length-1,i+64);j>i+1;j--){yield;if(segmentClear(points[i],points[j])){next=j;break;}}
         smooth.push(points[next]);i=next;
       }
       return {points:smooth,targetIndex:target.index,expanded};
     }
     for(const [dx,dy]of directions){
+      yield;
       const x=node.x+dx,y=node.y+dy,nextKey=x+':'+y,g=node.g+Math.hypot(dx,dy)*step;
       if(g>=(best.get(nextKey)??Infinity))continue;
       const point:Pt=[start[0]+x*step,start[1]+y*step];
       if(!finite(point))continue;
       let clear=pointCache.get(nextKey);if(clear===undefined){clear=pointClear(point);pointCache.set(nextKey,clear);}
-      if(!clear||!segmentClear(node.point,point))continue;
+      if(!clear)continue;yield;if(!segmentClear(node.point,point))continue;
       best.set(nextKey,g);push(heap,{x,y,point,g,h:heuristic(point),serial:serial++,parent:node});
     }
   }

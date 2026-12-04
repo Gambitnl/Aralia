@@ -58,6 +58,8 @@ export type AtlasGroundFocusAddress =
  * object graphs are reconstructed from the same canonical pipeline after load.
  */
 export interface AtlasGroundAddress {
+  /** Optional additive source anchor. Absent addresses retain cell-center generation. */
+  regionAnchorBurgId?: number;
   schemaVersion: typeof ATLAS_GROUND_ADDRESS_SCHEMA_VERSION;
   worldSeed: number;
   atlasCellId: number;
@@ -93,6 +95,8 @@ export interface AtlasGroundReturnTarget {
  * App component memory owns it, so save/reload support remains Wave 2 work.
  */
 export interface AtlasGroundDrilldown {
+  /** Explicit source-town survey; absence preserves the historical cell-center path. */
+  regionAnchorBurgId?: number;
   worldSeed: number;
   atlasCellId: number;
   regionSeedPath: string;
@@ -134,6 +138,7 @@ export function atlasGroundAddressFromDrilldown(
 
   return {
     schemaVersion: ATLAS_GROUND_ADDRESS_SCHEMA_VERSION,
+    ...(drilldown.regionAnchorBurgId !== undefined ? { regionAnchorBurgId: drilldown.regionAnchorBurgId } : {}),
     worldSeed: drilldown.worldSeed,
     atlasCellId: drilldown.atlasCellId,
     regionSeedPath: drilldown.regionSeedPath,
@@ -183,6 +188,8 @@ export function normalizeAtlasGroundAddress(input: unknown): AtlasGroundAddress 
 
   if (
     candidate.schemaVersion !== ATLAS_GROUND_ADDRESS_SCHEMA_VERSION ||
+    (candidate.regionAnchorBurgId !== undefined &&
+      (!Number.isSafeInteger(candidate.regionAnchorBurgId) || candidate.regionAnchorBurgId <= 0)) ||
     typeof candidate.worldSeed !== 'number' ||
     !Number.isSafeInteger(candidate.worldSeed) ||
     typeof candidate.atlasCellId !== 'number' ||
@@ -204,6 +211,7 @@ export function normalizeAtlasGroundAddress(input: unknown): AtlasGroundAddress 
   // saves, including accidental artifact graphs, are not retained in state.
   return {
     schemaVersion: ATLAS_GROUND_ADDRESS_SCHEMA_VERSION,
+    ...(candidate.regionAnchorBurgId !== undefined ? { regionAnchorBurgId: candidate.regionAnchorBurgId } : {}),
     worldSeed: candidate.worldSeed,
     atlasCellId: candidate.atlasCellId,
     regionSeedPath: candidate.regionSeedPath,
@@ -311,6 +319,7 @@ export function groundFocusesForLocal(local: LocalArtifact): GroundFocus[] {
 // Rejecting foreign focuses protects the core promise that descent stays inside
 // the exact Local artifact currently visible in the cartographic hierarchy.
 export function buildAtlasGroundDrilldown(input: {
+  regionAnchorBurgId?: number;
   worldSeed: number;
   atlasCellId: number;
   region: RegionArtifact;
@@ -324,6 +333,7 @@ export function buildAtlasGroundDrilldown(input: {
   }
   return {
     worldSeed,
+    ...(input.regionAnchorBurgId !== undefined ? { regionAnchorBurgId: input.regionAnchorBurgId } : {}),
     atlasCellId,
     regionSeedPath: region.seedPath,
     localSeedPath: local.seedPath,

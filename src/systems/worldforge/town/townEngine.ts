@@ -21,8 +21,8 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 02/11/2026, 23:06:19
- * Dependents: components/DesignPreview/steps/PreviewTown3D.tsx, components/DesignPreview/steps/Town3DScene.tsx, components/DesignPreview/steps/townMesh.ts, components/MapPane.tsx, components/Worldforge/TownPlanView.tsx, devtools/buildingIdentityLab/buildingIdentityLabModel.ts, systems/worldforge/bridge/buildingOccupancy.ts, systems/worldforge/town/architectureDistricts.ts, systems/worldforge/town/buildingEnsembles.ts, systems/worldforge/town/canonicalTown.ts, systems/worldforge/town/cultureStructures.ts, systems/worldforge/town/demoTownPlan.ts, systems/worldforge/town/householdBrief.ts, systems/worldforge/town/laneVillage.ts, systems/worldforge/town/population.ts, systems/worldforge/town/ruralHomesteadArtifacts.ts, systems/worldforge/town/ruralHomesteads.ts, systems/worldforge/town/stripFields.ts, systems/worldforge/town/townDiagnostics.ts, systems/worldforge/town/townLots.ts, systems/worldforge/town/townPlanAdapter.ts, systems/worldforge/town/townSuburbs.ts, systems/worldforge/town/voronoiTownAdapter.ts
+ * Last Sync: 09/11/2026, 01:39:23
+ * Dependents: components/DesignPreview/steps/PreviewTown3D.tsx, components/DesignPreview/steps/Town3DScene.tsx, components/DesignPreview/steps/townMesh.ts, components/MapPane.tsx, components/Worldforge/TownPlanView.tsx, devtools/buildingIdentityLab/buildingIdentityLabModel.ts, systems/worldforge/bridge/buildingOccupancy.ts, systems/worldforge/town/architectureDistricts.ts, systems/worldforge/town/buildingEnsembles.ts, systems/worldforge/town/canonicalTown.ts, systems/worldforge/town/cultureStructures.ts, systems/worldforge/town/demoTownPlan.ts, systems/worldforge/town/householdBrief.ts, systems/worldforge/town/householdDistrictSites.ts, systems/worldforge/town/laneVillage.ts, systems/worldforge/town/observedTownSource.ts, systems/worldforge/town/population.ts, systems/worldforge/town/ruralHomesteadArtifacts.ts, systems/worldforge/town/ruralHomesteads.ts, systems/worldforge/town/stripFields.ts, systems/worldforge/town/townDiagnostics.ts, systems/worldforge/town/townLots.ts, systems/worldforge/town/townPlanAdapter.ts, systems/worldforge/town/townSuburbs.ts, systems/worldforge/town/voronoiTownAdapter.ts
  * Imports: 17 files
  *
  * MULTI-AGENT SAFETY:
@@ -106,6 +106,11 @@ export interface BuildingPlot {
   architectureKey?: string;
   /** Block-level row/courtyard/arcade instruction authored after plot filtering. */
   ensemble?: import('../interior/blueprintTypes').BuildingEnsemble;
+  /** Explicit fresh household recipe; retained town observations carry this
+   * choice with the actual plot instead of relying on a newer default. */
+  householdLayoutRecipe?: 'household-demand-v1' | 'household-demand-v2';
+  /** Current fresh sleeping program retained with this exact home through JSON. */
+  currentHouseholdProgram?: import('./currentHouseholdProgram').CurrentHouseholdProgram;
   /** Social class of the ward this plot sits in (set before classification). */
   district?: import('./population').WardWealth;
   /** For a HOME: the `homeId` of the workplace its breadwinners work at (undefined = unskilled labour). */
@@ -165,6 +170,9 @@ export interface CivicStructure {
 }
 
 export interface TownWalls {
+  /** Explicit source policy for newly qualified joined wall runs. Absence
+   * reproduces legacy seams; retain this with observed normalized geometry. */
+  runPolicy?: 'closed-seam-v2';
   /** Defensive wall ring (inset from the footprint). */
   ring: Pt[];
   /** Gatehouse points on the ring where main roads enter. */
@@ -315,6 +323,9 @@ export interface TownPlan {
 export interface GenerateTownOptions {
   /** Candidate source3 only; default/legacy farm markers retain their old facts. */
   ruralHouseholdSources?: boolean;
+  /** Fresh-source scoring chooses usable sites before raw plot count. The owning
+   * recipe must restore this pure policy; it does not move established homes. */
+  lotFitness?: DeepLotOptions["lotFitness"];
   /** Population — derives typology, ward count, and which civic structures appear. */
   population?: number;
   /** Target ward count (Voronoi cells). Overrides the population-derived count. */
@@ -1653,6 +1664,7 @@ function townSizing(opts: GenerateTownOptions, packOpts: GenerateTownOptions, wa
       laneWidth: unit(STREET_TIER_SPECS.lane.widthFt),
       lots: {
         lotWidth: unit(LOT_WIDTH_FT),
+        ...(opts.lotFitness ? { lotFitness: opts.lotFitness } : {}),
         minLotWidth: unit(MIN_LOT_WIDTH_FT),
         maxLotWidth: unit(MAX_LOT_WIDTH_FT),
         maxDepth: unit(MAX_LOT_DEPTH_FT),
@@ -1674,6 +1686,7 @@ function townSizing(opts: GenerateTownOptions, packOpts: GenerateTownOptions, wa
     laneWidth: Math.max(wardSpan * 0.06, 1.2) * 2,
     lots: {
       lotWidth: plotWidth,
+      ...(opts.lotFitness ? { lotFitness: opts.lotFitness } : {}),
       minLotWidth: plotWidth * 0.6,
       maxLotWidth: plotWidth * 1.5,
       maxDepth: plotDepth * 2,

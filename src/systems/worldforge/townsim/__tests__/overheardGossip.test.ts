@@ -104,6 +104,20 @@ describe('pickOverheardGossip', () => {
     ]);
     expect(pickOverheardGossip(town, currentDay)).toBeNull();
   });
+
+  it('prefers another gossip kind over avoidKinds before falling back to the remaining pool', () => {
+    const town = townWith([
+      ev({ id: 10, kind: 'came_of_age', day: 1010, summary: 'A came of age.' }),
+      ev({ id: 11, kind: 'came_of_age', day: 1009, summary: 'B came of age.' }),
+      ev({ id: 12, kind: 'festival', day: 1008, summary: 'Spring market.' }),
+    ]);
+
+    const first = pickOverheardGossip(town, currentDay, new Set([10]), new Set(['came_of_age']));
+    expect(first?.id).toBe(12);
+
+    const fallback = pickOverheardGossip(town, currentDay, new Set([10, 12]), new Set(['came_of_age']));
+    expect(fallback?.id).toBe(11);
+  });
 });
 
 describe('frameOverheardGossip', () => {

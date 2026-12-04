@@ -27,6 +27,7 @@ import {
   buildBuildingHistoryParts,
   HISTORY_PART_TAG,
 } from '../buildingHistoryParts';
+import {buildBlueprintParts} from '../interiorParts';
 
 const FT = 0.3048;
 
@@ -465,4 +466,35 @@ describe('buildBuildingHistoryParts wall evidence', () => {
     expect(buildBuildingHistoryParts(blueprint, 3))
       .toEqual(buildBuildingHistoryParts(blueprint, 3));
   });
+});
+
+// Clipped compound roofs may repeat a corner. Touching the END of a ridge
+// twice is still one point, not a bearing edge that carries its whole length.
+it('does not project a sag skirt onto a roof plane that only repeats a ridge endpoint',()=>{
+ const blueprint=structuredClone(styledBuilding(0));
+ blueprint.roof={...blueprint.roof!,ridges:[{x1:0,y1:0,x2:10,y2:0,zFt:2}],
+  planes:[{pts:[[10,0,2],[10,0,2],[15,0,0],[15,5,0]]}]};
+ blueprint.backstory={ageBand:'ancient',phases:blueprint.masses.map(()=>0),wear:['sagging-ridge'],historySignature:'clipped-endpoint',
+  features:[{kind:'sagging-ridge',ridgeIndex:0,deflectionFt:.5,colorHex:'#7d6a3e'}]};
+ const parts=buildBuildingHistoryParts(blueprint,3);
+ // Caps still describe the saved ridge. No floating courses may extrapolate
+// the adjacent wing's slope across a ridge that does not bound that plane.
+ expect(parts).toHaveLength(5);
+ // Compatibility must reproduce the old physical source, including its bad
+ // trim, before a separate admission can replace it without moving anyone.
+ const legacy=buildBuildingHistoryParts(blueprint,3,1);
+ expect(legacy).toHaveLength(20);
+ expect(legacy.slice(0,5)).toEqual(parts);
+ expect(buildBuildingHistoryParts(blueprint,3,2)).toEqual(parts);
+ const project=(revision:1|2)=>buildBlueprintParts(blueprint,3,'#998877',false,revision).parts;
+ expect(project(1).filter(p=>p.tag===HISTORY_PART_TAG)).toEqual(legacy);
+ expect(project(2).filter(p=>p.tag===HISTORY_PART_TAG)).toEqual(parts);
+ expect(project(1).filter(p=>p.tag!==HISTORY_PART_TAG)).toEqual(project(2).filter(p=>p.tag!==HISTORY_PART_TAG));
+ // Live ruin history uses the same compatibility boundary as permanent sag.
+ delete blueprint.backstory;
+ blueprint.liveHistory={...blueprint.liveHistory,features:[{kind:'ruin-sag',ridgeIndex:0,deflectionFt:.5,colorHex:'#7d6a3e'}]} as BlueprintPlan['liveHistory'];
+ expect(buildBuildingHistoryParts(blueprint,3,1)).toHaveLength(20);
+ expect(buildBuildingHistoryParts(blueprint,3)).toHaveLength(5);
+ const roofTop=blueprint.floors.filter(f=>f.level>=0).length*3+2*FT;
+ for(const part of parts)expect(part.baseY!).toBeLessThanOrEqual(roofTop);
 });

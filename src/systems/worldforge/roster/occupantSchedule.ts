@@ -38,7 +38,7 @@
 // @dependencies-end
 
 import type { Occupant } from './types';
-import {workHoursForRole} from './workHours';
+import {householdMealHourForMember,workHoursForRole} from './workHours';
 
 export type ActivityKind = 'sleeping' | 'home' | 'working' | 'out';
 
@@ -90,7 +90,9 @@ function dayShape(occupant: Occupant): DayShape {
   // of appearing at home while their inn is occupied. Retirement and children
   // still prevent work; neither the family nor the business is reassigned.
   if (occupant.householdMemberId) {
-    const role = isWorker && occupant.householdMemberId.endsWith(':head') ? occupant.publicHouseWorkRole : undefined;
+    // A recorded adult heir can still be a child/kin in their own household.
+    // Qualified proprietor duty follows that person, not the old head tag.
+    const role = isWorker ? occupant.publicHouseWorkRole : undefined;
     const hours = workHoursForRole(role);
     return { wake: 7, sleep: hours.sleep, workStart: hours.start, workEnd: hours.end, worksToday: isWorker };
   }
@@ -118,6 +120,15 @@ export function occupantLocationAt(occupant: Occupant, hour: number): ScheduleBl
 
   // Overnight (after sleep, before wake) — asleep at home.
   if (hr >= sleep || hr < wake) return { activity: 'sleeping', plotId: home, hour: hr };
+
+  const memberId=occupant.householdMemberId;
+  const mealHour=householdMealHourForMember(memberId);
+  const eveningKeeper=worksToday&&occupant.publicHouseWorkRole;
+  // Home and workplace occupancy use this same household meal. The normal
+  // measured commute owns both legs; changing the destination grants no arrival.
+  // Evening public-house coverage stays on its established shift until a real
+  // relief worker or a qualified separate break exists.
+  if(!eveningKeeper&&hr===mealHour)return {activity:'home',plotId:home,hour:hr};
 
   if (worksToday) {
     if (hr >= workStart && hr < workEnd) return { activity: 'working', plotId: work, hour: hr };

@@ -53,6 +53,7 @@ function observation(prop:DungeonProp):string {
     case 'torch': return 'A fixed torch lights the nearby stone. It remains part of this place.';
     // Visible material only: the hidden event log still owns age and cause.
     case 'rubble': return 'Loose fragments of broken stone lie on the floor.';
+    case 'bones': return 'Bones lie scattered here. Their identity, age and cause of death remain undetermined.';
     case 'pool': return 'Standing water fills this basin. Its appearance does not establish that it is safe to drink.';
     case 'chest': return 'A chest stands here. Examination alone does not open it or establish what remains inside.';
     default: return `You examine the ${prop.kind.replace(/[-_]+/g,' ')}. It remains in place.`;

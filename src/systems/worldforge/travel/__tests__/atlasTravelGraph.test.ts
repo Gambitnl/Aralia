@@ -43,6 +43,12 @@ describe('atlasMilesPerUnit', () => {
 describe('buildAtlasTravelGraph', () => {
   const g = buildAtlasTravelGraph(atlas);
 
+  it('keeps sea-capable mobility outside the exact land-risk selector',()=>{
+    expect(g.encounterMedium).toBeUndefined();
+    expect(buildAtlasTravelGraph(atlas,{mobility:'water'}).encounterMedium).toBe('mixed');
+    expect(buildAtlasTravelGraph(atlas,{mobility:'air'}).encounterMedium).toBe('mixed');
+  });
+
   it('maps neighbors, positions, terrain (road/difficult/open) and passability', () => {
     expect(g.neighbors(1)).toEqual([0, 2]);
     expect(g.position(2)).toEqual([20, 0]);

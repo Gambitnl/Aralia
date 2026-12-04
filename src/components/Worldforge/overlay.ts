@@ -1,19 +1,3 @@
-// @dependencies-start
-/**
- * ARCHITECTURAL ADVISORY:
- * This file appears to be an ISOLATED UTILITY or ORPHAN.
- *
- * Last Sync: 11/06/2026, 03:03:15
- * Dependents: None (Orphan)
- * Imports: 1 files
- *
- * MULTI-AGENT SAFETY:
- * If you modify exports/imports, re-run the sync tool to update this header:
- * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
- * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
- */
-// @dependencies-end
-
 /**
  * Worldforge Overlay Rendering Core
  *
@@ -43,6 +27,22 @@
  * - Pulse animation requires redraw ticks (e.g. requestAnimationFrame loop in the React viewer).
  */
 
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * SHARED UTILITY: Multiple systems rely on these exports.
+ *
+ * Last Sync: 08/11/2026, 05:09:04
+ * Dependents: components/World3D/LocaleMovePane.tsx, components/Worldforge/AtlasDemo.tsx, components/Worldforge/AtlasMapView.tsx, components/Worldforge/LocalMapView.tsx, components/Worldforge/RegionMapView.tsx
+ * Imports: 1 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import { FEET_PER_FMG_PIXEL } from "../../systems/worldforge/adapter/atlasArtifact";
 
 // ============================================================================
@@ -50,7 +50,7 @@ import { FEET_PER_FMG_PIXEL } from "../../systems/worldforge/adapter/atlasArtifa
 // ============================================================================
 
 export interface OverlayMarker {
-  kind: "party" | "npc" | "quest";
+  kind: "party" | "npc" | "quest" | "destination";
   x: number; // position in feet
   y: number; // position in feet
   label?: string; // name or description label
@@ -196,6 +196,13 @@ export function drawOverlay(
         ctx.fillText(label, sx, sy + 11);
       }
 
+    } else if (kind === "destination") {
+      // A selected point is a cyan target, never a replacement red party
+      // marker or an earned quest. Only the separate walk action may use it.
+      ctx.beginPath();ctx.arc(sx,sy,7,0,2*Math.PI);
+      ctx.fillStyle='rgba(8,47,73,.85)';ctx.fill();ctx.strokeStyle='#67e8f9';ctx.lineWidth=2;ctx.stroke();
+      ctx.beginPath();ctx.moveTo(sx-10,sy);ctx.lineTo(sx+10,sy);ctx.moveTo(sx,sy-10);ctx.lineTo(sx,sy+10);ctx.stroke();
+      if(label){ctx.font='bold 10px sans-serif';ctx.textAlign='center';ctx.textBaseline='top';ctx.lineWidth=3;ctx.strokeStyle='#082f49';ctx.strokeText(label,sx,sy+12);ctx.fillStyle='#cffafe';ctx.fillText(label,sx,sy+12);}
     } else if (kind === "quest") {
       // 2. Quest styling (premium gold diamond shape)
       // Indicates active mission objectives or critical locations

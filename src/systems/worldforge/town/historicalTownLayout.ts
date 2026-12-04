@@ -1,4 +1,4 @@
-/** Identify which retained layout reader agrees with an unversioned town's
+/** Identify or revalidate which retained layout reader agrees with a town's
  * own observations and people. Never infer a revision from age or a plot ID.
  *
  * The admission producer must regenerate each candidate independently, with
@@ -65,9 +65,15 @@ export function qualifyHistoricalTownLayout(input: {
   /** The producer must also check saved business/keeper joins and exact dry
    * exterior support. This cannot qualify a remembered interior foundation. */
   allowUnobservedExterior?: boolean;
+  /** Revalidate only a revision already recorded on this town. Unknown saves
+   * still require every retained reader; this flag cannot select one for them. */
+  verifyRecordedSource?: boolean;
 }): HistoricalTownLayoutQualification {
   const {town,worldSeed,cellId,candidates}=input;
-  if (town.layoutRevision!==undefined) return {status:'unresolved',reason:'already-selected'};
+  if(input.verifyRecordedSource){
+    if(town.layoutRevision===undefined||!HISTORICAL_TOWN_LAYOUT_REVISIONS.some(revision=>revision===town.layoutRevision))
+      return {status:'unresolved',reason:'invalid-context'};
+  }else if (town.layoutRevision!==undefined) return {status:'unresolved',reason:'already-selected'};
   const now=Number(new Date(input.gameTime));
   if (!Number.isSafeInteger(worldSeed) || !Number.isSafeInteger(cellId) || cellId<0
     || !Number.isSafeInteger(town.burgId) || town.burgId<=0 || !Number.isFinite(now)
@@ -91,7 +97,7 @@ export function qualifyHistoricalTownLayout(input: {
 
   // A caller cannot secure a unique match simply by omitting the alternative.
   // Extend this inventory when another historical reader is introduced.
-  const readers=HISTORICAL_TOWN_LAYOUT_REVISIONS;
+  const readers=input.verifyRecordedSource?[town.layoutRevision!]:HISTORICAL_TOWN_LAYOUT_REVISIONS;
   if (candidates.length!==readers.length || readers.some(revision=>
     candidates.filter(candidate=>candidate.revision===revision).length!==1)) {
     return {status:'unresolved',reason:'incomplete-readers'};

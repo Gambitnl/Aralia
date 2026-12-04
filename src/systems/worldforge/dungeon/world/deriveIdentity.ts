@@ -36,9 +36,9 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 28/10/2026, 19:40:24
- * Dependents: components/World3D/dungeonEntryRuntime.ts, components/World3D/hooks/useInteriorTransition.ts, systems/worldforge/bridge/dungeonEntrances.ts, systems/worldforge/dungeon/world/dungeonLevels.ts, systems/worldforge/dungeon/world/dungeonObjectResolution.ts, systems/worldforge/dungeon/world/rumors.ts, types/combatOutcome.ts
- * Imports: 9 files
+ * Last Sync: 09/11/2026, 19:34:18
+ * Dependents: components/World3D/hooks/useInteriorTransition.ts, systems/worldforge/bridge/dungeonEntrances.ts, systems/worldforge/dungeon/world/dungeonEntryRuntime.ts, systems/worldforge/dungeon/world/dungeonLevels.ts, systems/worldforge/dungeon/world/dungeonLoadAdmission.ts, systems/worldforge/dungeon/world/dungeonObjectResolution.ts, systems/worldforge/dungeon/world/rumors.ts, types/combatOutcome.ts
+ * Imports: 10 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -56,6 +56,7 @@ import type { DungeonParams, DungeonPlan, WorldIdentity } from '../types';
 import { enumerateDungeonSites, type DungeonSite } from './dungeonSites';
 import { chronicleForSite } from './chronicle';
 import { canonicalDungeonId, type DungeonIdentity } from './dungeonIdentity';
+import {readDungeonSource, type DungeonSource} from './dungeonSource';
 
 // Existing callers import the receipt from this generation boundary. Re-exporting the lightweight
 // owner preserves that public path while allowing state/save code to avoid the atlas dependency.
@@ -374,7 +375,10 @@ export function generateDungeonForSite(worldSeed: number, site: DungeonSite): Du
 export function generateDungeonForIdentity(
   identity: DungeonIdentity,
   expectedWorldSeed?: number,
+  retainedSource?: DungeonSource,
 ): DungeonPlan {
+  // A visited source owns its geometry and occupants even when atlas recipes change.
+  if (retainedSource!==undefined) return readDungeonSource(retainedSource,identity,expectedWorldSeed,0);
   const { worldSeed, site } = resolveDungeonIdentity(identity, expectedWorldSeed);
   return generateDungeonForSite(worldSeed, site);
 }

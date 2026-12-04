@@ -9,6 +9,10 @@ import { canonicalTownSeedPath } from '../../../systems/worldforge/town/canonica
 import { occupantDayRoutine } from '../../../systems/worldforge/roster/occupantSchedule';
 import { occupancyScheduleForPlot } from '../../../systems/worldforge/bridge/buildingOccupancy';
 import { householdPopulationForPlot, householdPopulationsForPlan } from '../../../systems/worldforge/town/householdBrief';
+import {householdMemberIdentity} from '../../../systems/worldforge/town/householdBrief';
+import {householdMiddayMealHour} from '../../../systems/worldforge/roster/workHours';
+import {captureObservedBuildingSource,buildingPlanSignature} from '../../../systems/worldforge/interior/buildingSource';
+import type {TownLifeState} from '../../../systems/worldforge/roster/agentLife';
 
 const seed = 1793146029630;
 const burgId = 10;
@@ -18,6 +22,27 @@ const burgId = 10;
 const SAVED = 1 as const;
 
 describe('town building gameplay inspection', () => {
+  it('uses the supplied mounted plot for a source-bound reader without changing default visits',()=>{
+    const before=townBuildingVisit(seed,burgId,2,undefined,undefined,SAVED);
+    const mounted=structuredClone(canonicalArtifactTownForSiteFromAtlas(getBridgeAtlas(seed),seed,{
+      burgId,envelope:{x:0,y:0,width:0,height:0},gates:[],
+    },SAVED).plan);
+    const unchanged=JSON.stringify(mounted);
+    const visit=townBuildingVisit(seed,burgId,2,undefined,undefined,SAVED,undefined,mounted);
+    expect(visit.plot).toBe(mounted.plots.find(p=>p.id===2));
+    expect(JSON.stringify(mounted)).toBe(unchanged);
+    const after=townBuildingVisit(seed,burgId,2,undefined,undefined,SAVED);
+    expect(after.plan).toBe(before.plan);
+    expect(after.household).toEqual(before.household);
+    expect(after.manifests).toEqual(before.manifests);
+  },60000);
+  it('rejects a mounted plan from another burg instead of borrowing its rooms',()=>{
+    const mounted=structuredClone(canonicalArtifactTownForSiteFromAtlas(getBridgeAtlas(seed),seed,{
+      burgId,envelope:{x:0,y:0,width:0,height:0},gates:[],
+    },SAVED).plan);
+    mounted.burgId=burgId+1;
+    expect(()=>townBuildingVisit(seed,burgId,2,undefined,undefined,SAVED,undefined,mounted)).toThrow('The mounted town plan does not match this settlement.');
+  },60000);
   it('exposes the fitted lodging use without changing the existing inn, household or goods', () => {
     const before = townBuildingVisit(seed, 675, 35, undefined, undefined, SAVED); // Re-pinned 2026-10-31 after the GG-541 road fix (Remy chose to re-lay out every world).
     const choices = townBuildingChoices(seed, 675, SAVED);
@@ -62,9 +87,12 @@ describe('town building gameplay inspection', () => {
     expect(shop.household).toEqual(home.household);
     expect(shop.workplaceOnly).toBe(true);
     expect(shop.occupancy?.claims).toEqual([]);
+    const lunch=householdMiddayMealHour(home.household!.homeId)!;
+    expect([12,13]).toContain(lunch);
+    expect(home.occupancy!.stationsByHour[lunch][0]).toMatchObject({where:'home',activity:'meal'});
     for (let hour = 0; hour < 24; hour++) {
       const present = shop.occupancy!.stationsByHour[hour].filter(s => s.where === 'home');
-      expect(present.map(s => s.memberIndex)).toEqual(hour >= 8 && hour <= 17 ? [0] : []);
+      expect(present.map(s => s.memberIndex)).toEqual(hour >= 8 && hour <= 17 && hour !== lunch ? [0] : []);
       for (const station of present) {
         expect(home.occupancy!.stationsByHour[hour][station.memberIndex].where).toBe('out');
         expect(station.activity).toBe('work');
@@ -100,6 +128,51 @@ describe('town building gameplay inspection', () => {
   });
 });
 
+
+describe('canonical household source capture',()=>{
+  function fixture(){
+    const before=townBuildingVisit(seed,675,35,undefined,undefined,SAVED);
+    const household=before.household!,head=household.members[0];
+    const homePlotId=Number(/^b([0-9]+)$/.exec(household.homeId)![1]);
+    const headKey=householdMemberIdentity(household,0),childKey=household.homeId+':child:2';
+    const race=head.race==='Goliath'?'Human':'Goliath';
+    const life:TownLifeState={canonicalPopulation:true,villagers:{
+      9001:{occupantId:9001,householdMemberId:headKey,name:head.name,race,homePlotId,bornDay:-34*365},
+      9003:{occupantId:9003,householdMemberId:childKey,name:'Saved sparse child',race:'Dwarf',homePlotId,bornDay:-8*365,parentIds:[9001]},
+    }};
+    return {before,life,headKey,childKey,race};
+  }
+
+  it('captures canonical named residents and sparse child keys while retaining the plan and every owned good',()=>{
+    const {before,life,headKey,childKey,race}=fixture(),original=JSON.stringify({before,life});
+    const after=townBuildingVisit(seed,675,35,undefined,undefined,SAVED,{life,day:0});
+    expect(after.household?.members.map((person,index)=>({
+      key:householdMemberIdentity(after.household!,index),name:person.name,race:person.race,
+    }))).toEqual([{key:headKey,name:life.villagers[9001].name,race},{key:childKey,name:'Saved sparse child',race:'Dwarf'}]);
+    expect(after.plan).toBe(before.plan);expect(after.manifests).toEqual(before.manifests);
+    expect(after.occupancy?.stationsByHour.every(row=>row.length===2)).toBe(true);
+    expect(JSON.stringify({before,life})).toBe(original);
+  });
+
+  it('keeps an existing observed household exact when canonical people disagree',()=>{
+    const {before,life}=fixture();
+    const source=captureObservedBuildingSource({worldSeed:seed,burgId:675,plotId:35,cellId:4337,
+      observedAt:'0351-01-01T08:00:00.000Z',position:{tileX:4337,tileY:0,xM:434,zM:432,yM:6.279},
+      site:{xM:436,zM:434,surfaceY:3,rotationY:0,doorZSign:-1},historySignature:'null',
+      plan:before.plan,household:before.household,workplaceOnly:before.workplaceOnly,manifests:before.manifests},buildingPlanSignature(before.plan));
+    const original=JSON.stringify({source,life});
+    const after=townBuildingVisit(seed,675,35,undefined,source,SAVED,{life,day:0});
+    expect(after.household).toEqual(before.household);expect(after.plan).toEqual(source.plan);
+    expect(after.manifests).toEqual(before.manifests);expect(JSON.stringify({source,life})).toBe(original);
+  });
+
+  it('keeps sparse legacy overlays on the unchanged inspection path',()=>{
+    const {before,life}=fixture();
+    const after=townBuildingVisit(seed,675,35,undefined,undefined,SAVED,
+      {life:{...life,canonicalPopulation:undefined},day:0});
+    expect(after.household).toEqual(before.household);expect(after.manifests).toEqual(before.manifests);
+  });
+});
 
 describe('known saved layout in building readers', () => {
   const worldSeed=1793432134128,burg=188;

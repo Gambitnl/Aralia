@@ -5,11 +5,11 @@
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 02/11/2026, 17:13:33
- * Dependents: systems/gameplay/lodging.ts, systems/worldforge/bridge/groundWaterMovement.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts
- * Imports: 5 files
+ * Last Sync: 08/11/2026, 03:25:47
+ * Dependents: components/World3D/groundSwimming.ts, components/World3D/residentDoorApproach.ts, systems/gameplay/lodging.ts, systems/world3d/roadStoneProposal.ts, systems/worldforge/bridge/groundWaterMovement.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts
+ * Imports: 6 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -23,6 +23,7 @@ import { buildWaterMesh } from '../../world3d/waterGeometry';
 import { createDeckSupportQueryFromMesh, type DeckSupportQuery } from '../../world3d/deckGeometry';
 import { WORLD3D_CONFIG } from '../../world3d/config';
 import { GROUND_METERS_PER_CELL } from './groundWorldAdapter';
+import type { ActorFootprint } from '../../world3d/actorPersonalSpace';
 
 interface SurfaceCache { reach: number; samplingGround: GroundWorld; chunks: Map<string, DeckSupportQuery> }
 const worlds = new WeakMap<GroundWorld, SurfaceCache>();
@@ -115,4 +116,51 @@ export function inspectGroundWater(ground: GroundWorld, xM: number, zM: number):
   if (!Number.isFinite(xM) || !Number.isFinite(zM)) return {status: 'unavailable', reason: 'Invalid source coordinate'};
   try { return {status: 'valid', surfaceY: publishedGroundWaterSurfaceYAt(ground, xM, zM)}; }
   catch (error) { return {status: 'unavailable', reason: error instanceof Error ? error.message : String(error)}; }
+}
+
+/** Read every published upward water face overlapping the measured rectangle,
+ * including interior patches missed by point/corner samples. This shares the
+ * existing chunk/mesh cache and clips its actual triangles, not a new river
+ * approximation. The height is independent of the feet: callers keep their
+ * accepted layer and classify contact using the movement owner's tolerance.
+ * Unknown ribbon envelopes fail conservatively; this certifies neither land
+ * support nor an entire route between observations. */
+export function inspectGroundWaterFootprint(ground: GroundWorld, point: {xM:number;zM:number},
+  f: ActorFootprint & {marginM?:number}): GroundWaterEvidence {
+  const unavailable = (reason:string):GroundWaterEvidence => ({status:'unavailable',reason});
+  const margin=f.marginM??0;
+  if(![point.xM,point.zM,f.minXM,f.maxXM,f.minZM,f.maxZM,f.yawRad,margin].every(Number.isFinite)
+    ||f.maxXM<=f.minXM||f.maxZM<=f.minZM||margin<0)return unavailable('Invalid source footprint');
+  const c=Math.cos(f.yawRad),s=Math.sin(f.yawRad);
+  const corners=[f.minXM-margin,f.maxXM+margin].flatMap(x=>[f.minZM-margin,f.maxZM+margin]
+    .map(z=>({x:point.xM+x*c+z*s,z:point.zM-x*s+z*c})));
+  const minX=Math.min(...corners.map(p=>p.x)),maxX=Math.max(...corners.map(p=>p.x));
+  const minZ=Math.min(...corners.map(p=>p.z)),maxZ=Math.max(...corners.map(p=>p.z));
+  for(const river of ground.rivers){
+    if(river.waterlineY?.length===river.points.length&&river.waterlineY.every(Number.isFinite))continue;
+    if(river.points.length<2)return unavailable('Native river waterline unavailable');
+    for(let i=1;i<river.points.length;i++){
+      const a=river.points[i-1],b=river.points[i];
+      const width=Math.max(river.surfaceWidthM?.[i-1]??river.widthM,river.surfaceWidthM?.[i]??river.widthM);
+      if(![a.x,a.z,b.x,b.z,width].every(Number.isFinite)||width<0)return unavailable('Native river waterline unavailable');
+      const reach=width/2+GROUND_METERS_PER_CELL;
+      // Unknown means no qualified triangles exist. Bounding their possible
+      // capsule conservatively can refuse extra space, never certify it dry.
+      if(maxX>=Math.min(a.x,b.x)-reach&&minX<=Math.max(a.x,b.x)+reach
+        &&maxZ>=Math.min(a.z,b.z)-reach&&minZ<=Math.max(a.z,b.z)+reach)return unavailable('Native river waterline unavailable');
+    }
+  }
+  try{
+    const cache=cacheFor(ground),size=WORLD3D_CONFIG.CHUNK_WORLD_SIZE;
+    const x0=Math.floor(minX/size)-cache.reach,x1=Math.floor(maxX/size)+cache.reach;
+    const z0=Math.floor(minZ/size)-cache.reach,z1=Math.floor(maxZ/size)+cache.reach;
+    if(![x0,x1,z0,z1].every(Number.isSafeInteger)||(x1-x0+1)*(z1-z0+1)>4096)
+      return unavailable('Source footprint exceeds bounded water query');
+    let highest=-Infinity;
+    for(let x=x0;x<=x1;x++)for(let z=z0;z<=z1;z++){
+      const y=chunkQuery(ground,x,z,cache).maxSurfaceHeightOverFootprint({xM:point.xM-x*size,zM:point.zM-z*size},f);
+      if(y!==undefined)highest=Math.max(highest,y);
+    }
+    return {status:'valid',surfaceY:Number.isFinite(highest)?highest:undefined};
+  }catch(error){return unavailable(error instanceof Error?error.message:String(error));}
 }

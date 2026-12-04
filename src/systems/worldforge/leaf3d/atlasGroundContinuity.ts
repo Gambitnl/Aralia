@@ -1,19 +1,3 @@
-// @dependencies-start
-/**
- * ARCHITECTURAL ADVISORY:
- * SHARED UTILITY: Multiple systems rely on these exports.
- *
- * Last Sync: 17/07/2026, 22:33:27
- * Dependents: components/MapPane.tsx, components/World3D/World3DWrapper.tsx, components/Worldforge/AtlasDemo.tsx, services/saveLoadService.ts, state/appState.ts, state/reducers/worldReducer.ts
- * Imports: 1 files
- *
- * MULTI-AGENT SAFETY:
- * If you modify exports/imports, re-run the sync tool to update this header:
- * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
- * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
- */
-// @dependencies-end
-
 /**
  * This file keeps live Atlas-ground coordinates and discovered places attached to
  * the exact World -> Region -> Local address that authored them.
@@ -27,6 +11,23 @@
  * Called by: World3DWrapper, worldReducer, saveLoadService, App/Atlas map views
  * Depends on: the compact AtlasGroundAddress contract from atlasGroundDrilldown
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * SHARED UTILITY: Multiple systems rely on these exports.
+ *
+ * Last Sync: 08/11/2026, 20:50:12
+ * Dependents: components/MapPane.tsx, components/World3D/World3DWrapper.tsx, components/World3D/hooks/useWorld3DDiscovery.ts, components/Worldforge/AtlasDemo.tsx, services/saveLoad/saveLoadCore.ts, state/appState.ts, state/reducers/worldReducer.ts, systems/combat/worldScenario/surfaceHostileContinuity.ts
+ * Imports: 1 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import type { AtlasGroundAddress } from './atlasGroundDrilldown';
 
 // ============================================================================
@@ -312,12 +313,22 @@ export function normalizeDiscoveredHiddenSite(input: unknown): AtlasGroundDiscov
   };
 }
 
+/**
+ * Classic generator IDs repeat between cells. Compare the owning cell and ID
+ * without rewriting stored sources, offsets or journal references. Versioned
+ * Atlas IDs already include world/Local lineage and retain that stronger scope.
+ * This does not resolve legacy source changes within the same cell.
+ */
+export function discoveredSiteIdentity(site: Pick<AtlasGroundDiscoveredSite, 'id' | 'cellId'>): string {
+  return JSON.stringify([site.cellId, site.id]);
+}
+
 export function normalizeDiscoveredHiddenSites(input: unknown): AtlasGroundDiscoveredSite[] {
   if (!Array.isArray(input)) return [];
   const normalized: AtlasGroundDiscoveredSite[] = [];
   for (const candidate of input) {
     const site = normalizeDiscoveredHiddenSite(candidate);
-    if (site && !normalized.some((known) => known.id === site.id)) normalized.push(site);
+    if (site && !normalized.some((known) => discoveredSiteIdentity(known) === discoveredSiteIdentity(site))) normalized.push(site);
   }
   return normalized;
 }

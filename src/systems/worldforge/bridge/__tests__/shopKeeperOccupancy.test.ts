@@ -12,6 +12,8 @@ import type { TownLifeVillager } from '../../roster/agentLife';
 import { householdMemberIdentity } from '../../town/householdBrief';
 import { getWorldforgeLocalForLocation } from '../legacySubmapBridge';
 import { makeGroundWorld } from '../groundChunkLoader';
+import {householdMiddayMealHour} from '../../roster/workHours';
+import {occupantLocationAt} from '../../roster/occupantSchedule';
 
 const at = (activity: StationFeetPoint['activity'], x = 1): StationFeetPoint => ({ xFt: x, yFt: 2, level: 0, activity });
 const day24 = (fill: (h: number) => StationFeetPoint | null) => Array.from({ length: 24 }, (_, h) => fill(h));
@@ -39,6 +41,22 @@ const villager = (over: Partial<TownLifeVillager> & { occupantId: number }): Tow
   ({ name: 'X', homePlotId: 20, bornDay: -9000, ...over }) as TownLifeVillager;
 
 describe('shopTakeoversAt', () => {
+  it('gives a recorded heir their own family lunch and reuses the real counter for the restored hour', () => {
+    const sourceMeal=householdMiddayMealHour('b20')!,heirMeal=householdMiddayMealHour('b21')!;
+    expect(sourceMeal).not.toBe(heirMeal);
+    const hours=WORK.filter(hour=>hour!==sourceMeal),heir=villager({occupantId:3,householdMemberId:'b21:child:0',homePlotId:21,name:'Tib Stone'});
+    const life={villagers:{3:heir},shops:{20:{keeperId:3,sinceDay:0}}};
+    const takeover=shopTakeoversAt(life,new Map([[20,{founder:{id:1,householdMemberId:'b20:head'},hours}]]),3).get(20)!;
+    expect(takeover.hours).toContain(sourceMeal);expect(takeover.hours).not.toContain(heirMeal);
+    const sourceRow={...founderRow,stationsByHour:day24(hour=>hours.includes(hour)?at('work',9):null)};
+    const packet=shopRowsWithKeeper([sourceRow],takeover,undefined,7);
+    expect(packet.outsideRow!.stationsByHour[sourceMeal]).toMatchObject({activity:'work',xFt:9});
+    expect(packet.outsideRow!.stationsByHour[heirMeal]).toBeNull();
+    const home={...household,homeId:'b21'},row={...childRow,stationsByHour:day24(hour=>at(hour===heirMeal?'meal':'chores',3))};
+    const away=rowsWithKeeperAway([row],home,takeover)[0];
+    expect(away.stationsByHour[sourceMeal]).toBeNull();
+    expect(away.stationsByHour[heirMeal]).toMatchObject({activity:'meal',xFt:3});
+  });
   const founders = new Map([[20, { founder: { id: 1, householdMemberId: 'b20:head' }, hours: WORK }]]);
 
   it('names a takeover only when the sim keeper is not the founder', () => {
@@ -95,7 +113,7 @@ describe('shop packet rows', () => {
 });
 
 describe('a real town bake follows the sim keeper', () => {
-  it('moves the counter to the new keeper and keeps one body per person', () => {
+  it('moves a public-house counter to an adult non-head keeper and keeps one body and evening duty', () => {
     const seed = 42;
     const b = getWorldforgeLocalForLocation(seed, 16, 4, 25, 16);
     const base = makeGroundWorld(b.local, seed, b.region, { hour: 12, anchorCellId: b.anchorCellId, skipProps: true });
@@ -103,11 +121,12 @@ describe('a real town bake follows the sim keeper', () => {
     const roster = base.rosters.find((r) => r.burgId === burgId)!;
     const shopOf = (plotId: number) => base.buildings.find((x) => x.id === `wf-plot-${burgId}-${plotId}`);
     // A founder whose shop packet draws them, and an adult from another home.
-    const founder = roster.occupants.find((o) => o.workPlotId !== undefined && o.householdMemberId
+    const founder = roster.occupants.find((o) => o.workPlotId !== undefined && o.householdMemberId && o.publicHouseWorkRole
       && shopOf(o.workPlotId)?.occupants?.some((r) => r.householdMemberId === o.householdMemberId))!;
     expect(founder).toBeDefined();
     const shopPlot = founder.workPlotId!;
-    const keeper = roster.occupants.find((o) => o.householdMemberId && o.workPlotId === undefined && o.ageBand === 'adult'
+    const keeper = roster.occupants.find((o) => o.householdMemberId && !o.householdMemberId.endsWith(':head')
+      && o.workPlotId === undefined && !o.civicWorkplace && !o.employment && o.ageBand === 'adult'
       && o.homePlotId !== shopPlot && o.homePlotId !== founder.homePlotId
       && shopOf(o.homePlotId)?.occupants?.some((r) => r.householdMemberId === o.householdMemberId))!;
     expect(keeper).toBeDefined();
@@ -138,6 +157,10 @@ describe('a real town bake follows the sim keeper', () => {
     const keeperNow = after.rosters.find((r) => r.burgId === burgId)!.occupants.find((o) => o.householdMemberId === keeper.householdMemberId)!;
     expect(keeperNow.workPlotId).toBe(shopPlot);
     expect(keeperNow.name).toBe(keeper.name);
+    expect(keeperNow.householdMemberId).toBe(keeper.householdMemberId);
+    expect(keeperNow.homePlotId).toBe(keeper.homePlotId);
+    expect(keeperNow.publicHouseWorkRole).toBe(founder.publicHouseWorkRole);
+    for(const hour of [12,13,18,22])expect(occupantLocationAt(keeperNow,hour)).toMatchObject({activity:'working',plotId:shopPlot});
     // The same body: the counter row uses the keeper's home body seed.
     expect(atCounter[0].body).toEqual(atHome.body);
   }, 240_000);

@@ -31,6 +31,7 @@ const WALL_KEYS: ReadonlyArray<readonly [WallMaterial, string]> = [
   ['tarred-board', 'texture/wall/wood/tarred-board/temperate'],
   ['timber-plaster', 'texture/wall/plaster/timber-frame/temperate'],
   ['brick-infill', 'texture/wall/brick/infill/temperate'],
+  ['brick-masonry', 'texture/wall/brick/infill/temperate'],
   ['round-log', 'texture/wall/wood/round-log/temperate'],
   ['hewn-log', 'texture/wall/wood/hewn-log/temperate'],
   ['wattle-daub', 'texture/wall/daub/wattle/temperate'],

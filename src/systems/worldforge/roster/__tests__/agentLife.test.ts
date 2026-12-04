@@ -21,6 +21,7 @@ import {
   resolveAgentLifeMoment,
 } from '../agentLife';
 import type { TownRoster } from '../types';
+import {occupantDayRoutine} from '../occupantSchedule';
 
 // ============================================================================
 // Focused Town Fixtures
@@ -109,6 +110,41 @@ function generatedRoster(): TownRoster {
 // ============================================================================
 
 describe('saved household life identity', () => {
+  it('projects saved IDs and sparse child keys instead of fresh population slots', () => {
+    const state=initialState();
+    state.villagers[2].householdMemberId='b2:head';
+    state.villagers[4].householdMemberId='b2:child:2';
+    const templates=generatedRoster();
+    templates.occupants[1]={...templates.occupants[1],id:62,householdMemberId:'b2:head'};
+    templates.occupants=templates.occupants.filter(person=>person.id!==4);
+    templates.occupants.push({id:90,name:'Fresh extra child',homePlotId:2,householdMemberId:'b2:child:0',ageBand:'child',occupation:'resident'});
+    const before=JSON.stringify(state);
+    const result=livingRosterAt(state,templates,0);
+    expect(result.occupants.map(person=>person.id)).toEqual([1,2,3,4]);
+    expect(result.occupants.find(person=>person.id===2)).toMatchObject({name:'Mara Rowan',householdMemberId:'b2:head',workPlotId:9});
+    expect(result.occupants.find(person=>person.id===4)).toMatchObject({name:'Pip Rowan',householdMemberId:'b2:child:2',occupation:'resident'});
+    expect(JSON.stringify(state)).toBe(before);
+  });
+
+  it('does not lend a replaced household member another person’s workplace', () => {
+    const state=initialState();
+    state.villagers[2].householdMemberId='b2:head';
+    const templates=generatedRoster();
+    templates.occupants[1]={...templates.occupants[1],name:'Different person',householdMemberId:'b2:head'};
+    const person=livingRosterAt(state,templates,0).occupants.find(person=>person.id===2);
+    expect(person).toMatchObject({name:'Mara Rowan',householdMemberId:'b2:head',occupation:'resident'});
+    expect(person?.workPlotId).toBeUndefined();
+  });
+
+  it('leaves ambiguous legacy employment unresolved', () => {
+    const state=initialState();
+    const templates=generatedRoster();
+    templates.occupants.push({...templates.occupants[1],id:92,workPlotId:19});
+    const person=livingRosterAt(state,templates,0).occupants.find(person=>person.id===2);
+    expect(person?.occupation).toBe('resident');
+    expect(person?.workPlotId).toBeUndefined();
+  });
+
   it('does not attach one old death to two current people with the same name', () => {
     const state=initialState(); state.villagers[2].diedDay=0;
     const resident={name:'Mara Rowan',homePlotId:2,householdMemberId:'b2:child:0'};
@@ -310,4 +346,41 @@ describe('agent life snapshot replay', () => {
     const advanced = advanceAgentLifeDays(initialState(), 99, 20);
     expect(() => advanceAgentLifeDays(advanced, 99, 19)).toThrow(RangeError);
   });
+});
+
+
+describe('ancestry-aware live work eligibility',()=>{
+  it('withdraws a saved underage owner shift without replacing their job, household or identity',()=>{
+    const state=initialState(),templates=generatedRoster();
+    state.villagers[2]={...state.villagers[2],race:'Dwarf',bornDay:-29*DAYS_PER_YEAR,householdMemberId:'b2:head'};
+    templates.occupants[1]={...templates.occupants[1],householdMemberId:'b2:head',occupation:'shopkeeper',workPlotId:34};
+    const before=JSON.stringify({state,templates});
+    const current=livingRosterAt(state,templates,0).occupants.find(p=>p.id===2)!;
+    const old=livingRosterAt(state,templates,0,'legacy-human').occupants.find(p=>p.id===2)!;
+    expect(current).toMatchObject({...templates.occupants[1],ageBand:'child'});
+    expect(occupantDayRoutine(current).some(block=>block.activity==='working')).toBe(false);
+    expect(old).toMatchObject({...templates.occupants[1],ageBand:'adult'});
+    expect(occupantDayRoutine(old).some(block=>block.activity==='working')).toBe(true);
+    expect(JSON.stringify({state,templates})).toBe(before);
+  });
+  it('reaches ancestry adulthood on the actual day while respecting explicit retirement',()=>{
+    const state=initialState(),templates=generatedRoster();
+    state.villagers[2]={...state.villagers[2],race:'Dwarf',bornDay:1-40*DAYS_PER_YEAR};
+    templates.occupants[1]={...templates.occupants[1],occupation:'shopkeeper',workPlotId:34,retired:true};
+    expect(livingRosterAt(state,templates,0).occupants.find(p=>p.id===2)?.ageBand).toBe('child');
+    const adult=livingRosterAt(state,templates,1).occupants.find(p=>p.id===2)!;
+    expect(adult.ageBand).toBe('adult');expect(adult.retired).toBe(true);
+    expect(occupantDayRoutine(adult).some(block=>block.activity==='working')).toBe(false);
+  });
+});
+
+it('retains an explicit person lifespan policy through JSON and home movement',()=>{
+ const state=initialState(),person=state.villagers[2];
+ person.race='Elf';person.bornDay=-100*DAYS_PER_YEAR;person.agePolicy='ancestry-lifespan-v1';
+ const restored=JSON.parse(JSON.stringify(state)) as TownSimState;
+ expect(livingRosterAt(restored,generatedRoster(),0,'legacy-human').occupants.find(o=>o.id===2)?.ageBand).toBe('adult');
+ restored.villagers[2].homePlotId=99;
+ expect(livingRosterAt(restored,generatedRoster(),0,'ancestry').occupants.find(o=>o.id===2)?.ageBand).toBe('adult');
+ delete restored.villagers[2].agePolicy;
+ expect(livingRosterAt(restored,generatedRoster(),0,'ancestry').occupants.find(o=>o.id===2)?.ageBand).toBe('elder');
 });

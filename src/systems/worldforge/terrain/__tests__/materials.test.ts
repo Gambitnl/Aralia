@@ -28,9 +28,14 @@ const ALL: Material[] = [
   Material.Sand, Material.Gravel, Material.Hardpan, Material.Permafrost,
   Material.Limestone, Material.Sandstone, Material.Granite,
   Material.Ice, Material.Snow, Material.Water, Material.TestPan,
+  Material.StoneMasonry, Material.BrickMasonry, Material.PackedGravel,
 ];
 
 describe('the registry does not drift from the enum', () => {
+  it('keeps every historical material byte stable when construction substances are appended', () => {
+    ALL.slice(0, 19).forEach((m, savedByte) => expect(m).toBe(savedByte));
+    expect([Material.StoneMasonry, Material.BrickMasonry, Material.PackedGravel]).toEqual([19, 20, 21]);
+  });
   it('registers every material, with no gaps', () => {
     for (const m of ALL) {
       expect(substance(m), `material ${m}`).toBeDefined();
@@ -55,6 +60,16 @@ describe('the registry does not drift from the enum', () => {
 });
 
 describe('the numbers mean something', () => {
+  it('keeps built masonry jointed and packed gravel permeable without seeding construction in natural ground', () => {
+    for (const m of [Material.StoneMasonry, Material.BrickMasonry]) {
+      expect(substance(m).state).toBe('solid');
+      expect(substance(m).permeabilityMS).toBeGreaterThan(substance(Material.Granite).permeabilityMS);
+    }
+    expect(substance(Material.PackedGravel).densityKgM3).toBeGreaterThan(substance(Material.Gravel).densityKgM3);
+    expect(holdsWater(Material.PackedGravel)).toBe(false);
+    for (let id = 0; id <= 12; id++) for (const band of groundStackForBiome(id))
+      expect([Material.StoneMasonry, Material.BrickMasonry, Material.PackedGravel]).not.toContain(band.substance);
+  });
   it('keeps every color LINEAR and dark enough to survive sRGB', () => {
     /* The fault this catches has already happened once. Values picked to look
      * like soil in a color picker are sRGB values, and feeding them in as

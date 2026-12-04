@@ -1,3 +1,11 @@
+/**
+ * Lets the player spend known secrets as political or economic leverage against
+ * factions (blackmail, calling in favors, demanding information, safe passage,
+ * or forced sales). Dispatches `APPLY_LEVERAGE` into identityReducer.
+ *
+ * Called by: src/components/Town/Intrigue/RumorMill.tsx (Apply Leverage sub-tab)
+ * Depends on: systems/intrigue/LeverageSystem (LeverageGoal), state/reducers/identityReducer
+ */
 import React, { useMemo, useState } from 'react';
 import { Action, Faction } from '../../../types';
 import { LeverageGoal } from '../../../systems/intrigue/LeverageSystem';

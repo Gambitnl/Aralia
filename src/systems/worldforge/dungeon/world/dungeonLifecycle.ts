@@ -5,9 +5,10 @@
  * that receipt beside additive expedition progress so save/load and later revisits address the
  * same place. It deliberately does not decide when an encounter is cleared, a route is opened,
  * treasure is claimed, or an objective is completed. It now also stores explored cell keys under
- * explicit level keys, allowing the diegetic sheet to survive save/load and revisit without
- * duplicating dungeon geometry. Compact level visit receipts now preserve stable child identities,
- * parent links, and transition coordinates while the large generated plans remain regenerable.
+ * explicit level keys. New entries also retain an immutable source beside progress, so later
+ * atlas changes cannot replace known geometry, objects or inhabitants. Compact level visits
+ * preserve stable child identities, parent links and transition coordinates. Legacy records
+ * without retained sources remain explicit; normalization never invents their missing provenance.
  * Accepted combat HP also lives here, so closing a visit cannot heal the same source creature.
  * Combat and interaction owners still supply authoritative identities and outcomes. Monster
  * ability charges and conditions are not covered by the health-only checkpoint.
@@ -21,9 +22,9 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 28/10/2026, 14:53:31
+ * Last Sync: 09/11/2026, 19:34:18
  * Dependents: services/saveLoad/saveLoadCore.ts, state/reducers/worldReducer.ts, systems/gameplay/lodging.ts, systems/worldforge/dungeon/world/dungeonCombatResolution.ts, systems/worldforge/dungeon/world/dungeonDoorActions.ts, systems/worldforge/dungeon/world/dungeonExplorationResume.ts, systems/worldforge/dungeon/world/dungeonGameplay.ts, systems/worldforge/dungeon/world/dungeonLevels.ts, systems/worldforge/dungeon/world/dungeonObjectResolution.ts
- * Imports: 4 files
+ * Imports: 5 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -41,6 +42,7 @@
 import type { ActiveDungeonEntry } from './dungeonEntryRuntime';
 import type { Cell } from '../types';
 import type { DungeonObjectFinding } from './dungeonObjectActions';
+import {copyDungeonSource, type DungeonSource} from './dungeonSource';
 
 export interface DungeonExplorationPosition {
   depth: number;
@@ -116,6 +118,8 @@ export interface DungeonProgressState {
 export interface DungeonExpeditionRecord {
   schemaVersion: typeof DUNGEON_EXPEDITION_SCHEMA_VERSION;
   identity: DungeonIdentity;
+  /** The entered source is immutable; visit consequences remain in progress. */
+  source?: DungeonSource;
   /** Explicit proof that the canonical entrance has been used at least once. */
   hasEntered: true;
   /** Whether the current visit is open or the party last returned to the world. */
@@ -372,14 +376,20 @@ export function createEmptyDungeonProgress(): DungeonProgressState {
 export function enterDungeonExpedition(
   identity: DungeonIdentity,
   previous?: DungeonExpeditionRecord,
+  source?: DungeonSource,
 ): DungeonExpeditionRecord {
   requireCanonicalIdentity(identity);
+  // A later generator result cannot recapture an existing expedition under the same id.
+  if (previous && source && previous.source?.signature!==source.signature) {
+    throw Error('This expedition already has a different or unqualified source. Its history has been preserved.');
+  }
 
   // A first entry creates the complete empty contract. No generated room content is guessed here.
   if (!previous) {
     return {
       schemaVersion: DUNGEON_EXPEDITION_SCHEMA_VERSION,
       identity: { ...identity },
+      ...(source ? {source:copyDungeonSource(source,identity)} : {}),
       hasEntered: true,
       visitPhase: 'active',
       completion: 'incomplete',
@@ -532,6 +542,7 @@ export function normalizeDungeonExpeditionLedger(value: unknown): DungeonExpedit
     normalized[dungeonId] = {
       schemaVersion: DUNGEON_EXPEDITION_SCHEMA_VERSION,
       identity: { ...candidate.identity },
+      ...(candidate.source===undefined ? {} : {source:copyDungeonSource(candidate.source,candidate.identity)}),
       hasEntered: true,
       visitPhase: candidate.visitPhase,
       completion: candidate.completion,

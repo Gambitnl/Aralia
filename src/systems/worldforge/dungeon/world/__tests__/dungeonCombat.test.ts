@@ -1,4 +1,6 @@
-import {describe, expect, it} from 'vitest';
+import {afterEach,beforeEach,describe, expect, it} from 'vitest';
+import {installBrowserLocksFixture} from '../../../../../services/saveLoad/__tests__/browserLocksFixture';
+import {releasePlaySession} from '../../../../../services/saveLoad/playSession';
 import {generateDungeon} from '../../generateDungeon';
 import {canonicalDungeonId} from '../dungeonIdentity';
 import {dungeonEncounterEventId, dungeonSpawnCell, moveDungeonPlayer} from '../dungeonGameplay';
@@ -23,6 +25,8 @@ const input = {rootIdentity: identity, levelIdentity: identity, depth: 0, entran
   returnContext: {worldSeed: 42, cellId: 751, tileX: 751, tileY: 0, xM: 10, zM: 20, yM: 2}};
 
 describe('source dungeon combat', () => {
+  beforeEach(()=>{releasePlaySession();localStorage.clear();sessionStorage.clear();installBrowserLocksFixture();});
+  afterEach(()=>releasePlaySession());
   it('preserves source floor/doors and exact actor deployment without arena generation', () => {
     const map = projectDungeonEncounter(plan, input);
     const source = map.dungeonEncounter!;
@@ -89,7 +93,7 @@ describe('source dungeon combat', () => {
     state = appReducer(state, {type: 'DUNGEON_RETREATED', payload: {dungeonId: identity.dungeonId}});
     expect(state.dungeonCombatReturn).toBeNull();
     const saved = await SaveLoadService.saveGame(state, 'combat-retreat-proof');
-    expect(saved.success).toBe(true);
+    expect(saved.success,saved.message).toBe(true);
     const loaded = await SaveLoadService.loadGame('combat-retreat-proof');
     expect(loaded.success).toBe(true);
     state = {...state, ...loaded.data};

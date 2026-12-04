@@ -97,6 +97,28 @@ describe('computeBurgMerchants — 2D/3D town identity', () => {
     expect(businesses[0].name.length).toBeGreaterThan(0);
     expect(businesses[0].businessType).toBeTruthy();
   });
+
+  it('produces varied shop name adjectives across multi-shop towns even on timestamp seeds', () => {
+    const timestampSeed = 1795072583196;
+    const atlas = getBridgeAtlas(timestampSeed);
+    const burgs = (atlas.pack.burgs ?? []) as Array<{ i?: number; removed?: boolean }>;
+    let multiShopBurg: number | undefined;
+    for (const b of burgs) {
+      const id = b.i ?? 0;
+      if (!id || b.removed) continue;
+      const site = { burgId: id, envelope: { x: 0, y: 0, width: 200, height: 200 }, gates: [] } as never;
+      const { plan } = canonicalArtifactTownForSite(timestampSeed, site, 2);
+      const shops = plan.plots.filter((p) => p.role === 'market' || p.role === 'workshop');
+      if (shops.length >= 4) {
+        multiShopBurg = id;
+        break;
+      }
+    }
+    expect(multiShopBurg).toBeDefined();
+    const { businesses } = computeBurgMerchants(timestampSeed, multiShopBurg!, 1, {}, {});
+    const adjectives = new Set(businesses.map((b) => b.name.split(' ')[1]));
+    expect(adjectives.size).toBeGreaterThan(1);
+  });
 });
 
 describe('fitted business use for new registration', () => {

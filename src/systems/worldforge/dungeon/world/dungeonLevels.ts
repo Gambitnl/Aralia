@@ -1,19 +1,3 @@
-// @dependencies-start
-/**
- * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
- *
- * Last Sync: 21/07/2026, 01:45:42
- * Dependents: components/World3D/DungeonExpeditionOverlay.tsx
- * Imports: 8 files
- *
- * MULTI-AGENT SAFETY:
- * If you modify exports/imports, re-run the sync tool to update this header:
- * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
- * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
- */
-// @dependencies-end
-
 /**
  * This file gives one world-grown dungeon a small deterministic stack of playable levels.
  *
@@ -30,6 +14,22 @@
  * Called by: DungeonExpeditionOverlay and focused multi-level tests.
  * Depends on: canonical root identity resolution, the existing generator, and shared floor helpers.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * SHARED UTILITY: Multiple systems rely on these exports.
+ *
+ * Last Sync: 09/11/2026, 19:34:18
+ * Dependents: components/World3D/DungeonExpeditionOverlay.tsx, systems/worldforge/dungeon/world/dungeonEntryRuntime.ts, systems/worldforge/dungeon/world/dungeonExplorationResume.ts, systems/worldforge/dungeon/world/dungeonObjectResolution.ts
+ * Imports: 9 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
 
 import { childSeedPath } from '../../seedPath';
 import { generateDungeon } from '../generateDungeon';
@@ -49,6 +49,7 @@ import {
 } from './dungeonGameplay';
 import type { DungeonLevelVisitReceipt } from './dungeonLifecycle';
 import { dungeonCellKey } from './dungeonMap';
+import {readDungeonSource, readDungeonSourcePlans, type DungeonSource} from './dungeonSource';
 
 // ============================================================================
 // Stable Level Grammar
@@ -104,8 +105,10 @@ export function generateDungeonLevelPlan(
   rootIdentity: DungeonIdentity,
   depth: number,
   expectedWorldSeed?: number,
+  retainedSource?: DungeonSource,
 ): DungeonPlan {
   const level = dungeonLevelIdentity(rootIdentity, depth);
+  if (retainedSource!==undefined) return readDungeonSource(retainedSource,rootIdentity,expectedWorldSeed,depth);
   if (depth === 0) return generateDungeonForIdentity(rootIdentity, expectedWorldSeed);
 
   const { worldSeed, site } = resolveDungeonIdentity(rootIdentity, expectedWorldSeed);
@@ -223,11 +226,13 @@ export function buildDungeonLevelStack(
   rootIdentity: DungeonIdentity,
   surfacePlan: DungeonPlan,
   expectedWorldSeed?: number,
+  retainedSource?: DungeonSource,
 ): DungeonLevelDescriptor[] {
   const levels: DungeonLevelDescriptor[] = [];
+  const retainedPlans=retainedSource===undefined ? undefined : readDungeonSourcePlans(retainedSource,rootIdentity,expectedWorldSeed);
 
   for (let depth = 0; depth < DUNGEON_LEVEL_COUNT; depth += 1) {
-    const plan = depth === 0
+    const plan = retainedPlans ? retainedPlans[depth] : depth === 0
       ? surfacePlan
       : generateDungeonLevelPlan(rootIdentity, depth, expectedWorldSeed);
     const parentReturnCell = depth === 0 ? null : levels[depth - 1].downTransition?.cell ?? null;

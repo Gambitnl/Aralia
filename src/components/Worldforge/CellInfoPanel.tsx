@@ -6,6 +6,22 @@
  * hands off to the existing L1 region generation.
  */
 
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 08/11/2026, 01:28:17
+ * Dependents: components/Worldforge/AtlasDemo.tsx
+ * Imports: 3 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import React from "react";
 import { MapPin, X, Layers, Mountain, Waves, Users, Crown, Anchor } from "lucide-react";
 import type { CellInfo } from "../../systems/worldforge/cellInfo";
@@ -19,6 +35,8 @@ export interface CellInfoPanelProps {
   onClose: () => void;
   /** Descend into the L1 region for this cell (land cells only). */
   onDescend: (cellId: number) => void;
+  /** Inspect the source town, independently of the much larger cell's center. */
+  onSurveyTown?: (cellId: number, burgId: number) => void;
 }
 
 const Row: React.FC<{ label: string; value: React.ReactNode; icon?: React.ReactNode }> = ({
@@ -35,7 +53,7 @@ const Row: React.FC<{ label: string; value: React.ReactNode; icon?: React.ReactN
   </div>
 );
 
-const CellInfoPanel: React.FC<CellInfoPanelProps> = ({ info, onClose, onDescend }) => {
+const CellInfoPanel: React.FC<CellInfoPanelProps> = ({ info, onClose, onDescend, onSurveyTown }) => {
   const isLand = info.terrain === "land";
 
   return (
@@ -103,13 +121,21 @@ const CellInfoPanel: React.FC<CellInfoPanelProps> = ({ info, onClose, onDescend 
 
       {/* Action */}
       <div className="px-4 py-3 border-t border-gray-800 bg-gray-950/30">
+        {isLand && info.burg && onSurveyTown && (
+          <Button type="button" variant="primary" size="sm" className="mb-2 w-full"
+            onClick={() => onSurveyTown(info.cellId, info.burg!.id)}
+            title="Inspect the town's source location without moving the party">
+            Survey {info.burg.name}
+          </Button>
+        )}
+        <p className="mb-2 text-[11px] text-gray-400">25,000 ft survey window. Inspection does not move the party.</p>
         <Button
           type="button"
           disabled={!isLand}
           onClick={() => onDescend(info.cellId)}
           data-testid="cell-info-descend"
           variant="primary" size="sm" className="w-full"
-          title={isLand ? "Generate the L1 region for this cell" : "Water cells cannot be entered"}
+          title={isLand ? "Inspect a window at the atlas cell center; the town may be elsewhere in this cell" : "Water cells cannot be entered"}
         >
           <span className="flex items-center justify-center gap-2"><Layers size={14} />
           {isLand ? "Descend into region" : "Water — no region"}</span>

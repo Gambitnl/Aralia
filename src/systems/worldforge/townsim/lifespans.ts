@@ -8,7 +8,25 @@
  * Lore lifespans follow common 5e conventions (elves ~750, dwarves ~350,
  * humans ~80). Unknown races fall back to a human-like default.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * SHARED UTILITY: Multiple systems rely on these exports.
+ *
+ * Last Sync: 09/11/2026, 03:41:09
+ * Dependents: components/World3D/physicalMerchantAccess.ts, systems/economy/businessAttendance.ts, systems/worldforge/bridge/buildingOccupancy.ts, systems/worldforge/roster/agentLife.ts, systems/worldforge/town/household.ts, systems/worldforge/townsim/shopLife.ts, systems/worldforge/townsim/townSim.ts
+ * Imports: 2 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import { DAYS_PER_YEAR, BASELINE_DAILY_DEATH } from './constants';
+import type { AgeBand } from '../roster/types';
 
 export interface Lifespan {
   /** Age (years) at which a villager becomes an adult / can marry & bear children. */
@@ -33,6 +51,27 @@ export const RACE_LIFESPAN: Record<string, Lifespan> = {
 };
 
 export const DEFAULT_LIFESPAN: Lifespan = { comingOfAge: 16, maxAge: 80 };
+
+/** Historical physical sources keep their original human age bands until a
+ * separately qualified source transition. Live readers use ancestry adulthood. */
+export type ResidentAgeBandPolicy = 'ancestry' | 'legacy-human' | 'ancestry-lifespan-v1';
+
+/** Explicit new-source policy: old age starts after 70% of the ancestry's
+ * adult lifespan. The retained ancestry/human readers keep age 58. */
+export function residentElderAge(race:string):number {
+  const life=lifespanForRace(race);
+  return Math.ceil(life.comingOfAge+.7*(life.maxAge-life.comingOfAge));
+}
+
+/** A person's ancestry owns adulthood. Retained readers keep elder age 58;
+ * only the explicit lifespan-v1 reader scales it. Neither reader appoints
+ * a worker or overrides explicit retirement.
+ * This read changes no age, genealogy, occupation, ownership or saved source. */
+export function residentAgeBand(age: number, race: string, policy: ResidentAgeBandPolicy = 'ancestry'): AgeBand {
+  const adultAt = policy === 'legacy-human' ? 16 : lifespanForRace(race).comingOfAge;
+  if (age < adultAt) return 'child';
+  return age >= (policy === 'ancestry-lifespan-v1' ? residentElderAge(race) : 58) ? 'elder' : 'adult';
+}
 
 export function lifespanForRace(race: string): Lifespan {
   return RACE_LIFESPAN[race] ?? DEFAULT_LIFESPAN;

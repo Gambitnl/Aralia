@@ -45,6 +45,7 @@ import {
   SNOW_RGB,
 } from "../../mountains/mountainTunables";
 import { groundTownAgentsAt } from "../groundAgentMotion";
+import { householdMealHourForMember } from "../../roster/workHours";
 import {
   GROUND_METERS_PER_CELL,
   localArtifactToWorldData,
@@ -969,6 +970,28 @@ describe("regionPolylinesToGround", () => {
 // ============================================================================
 
 describe("sampleGroundChunk occupant sites", () => {
+  it("bakes saved canonical IDs and sparse children without adding fresh residents", () => {
+    const local=makeLocalArtifact(),region=makeRegionArtifact();
+    const initial=makeGroundWorld(local,42,region,{hour:2,skipProps:true});
+    const roster=initial.rosters[0];
+    const head=roster.occupants.find(person=>person.householdMemberId?.endsWith(':head')
+      &&initial.buildings.some(building=>building.id===`wf-plot-${roster.burgId}-${person.homePlotId}`&&building.occupants?.some(body=>body.householdMemberId===person.householdMemberId)))!;
+    expect(head).toBeDefined();
+    const life={canonicalPopulation:true as const,villagers:{
+      10001:{occupantId:10001,name:head.name,homePlotId:head.homePlotId,householdMemberId:head.householdMemberId,bornDay:-30*365,race:'Human'},
+      10002:{occupantId:10002,name:'Saved sparse child',homePlotId:head.homePlotId,householdMemberId:`b${head.homePlotId}:child:2`,bornDay:-8*365,race:'Human',parentIds:[10001]},
+    }};
+    const before=JSON.stringify(life);
+    const ground=makeGroundWorld(local,42,region,{hour:2,day:0,skipProps:true,townLife:{[roster.burgId]:life}});
+    expect(ground.rosters[0].occupants.map(person=>person.id)).toEqual([10001,10002]);
+    const bodies=ground.buildings.flatMap(building=>building.occupants??[]).filter(body=>body.householdMemberId);
+    expect(bodies.map(body=>[body.id,body.householdMemberId]).sort()).toEqual([
+      [10001,head.householdMemberId],[10002,`b${head.homePlotId}:child:2`],
+    ]);
+    expect(bodies.find(body=>body.id===10002)).toMatchObject({name:'Saved sparse child',ageBand:'child'});
+    expect(JSON.stringify(life)).toBe(before);
+  });
+
   it("emits named marker-only occupant sites in the resolved plot chunk", () => {
     const inChunkX = WORLD3D_CONFIG.CHUNK_WORLD_SIZE + 10;
     const inChunkZ = 20;
@@ -1050,16 +1073,18 @@ describe("sampleGroundChunk occupant sites", () => {
     const region = makeRegionArtifact();
     const deltas = [makeMarketDelta(1)];
 
-    const noonGround = makeGroundWorld(local, 42, region, { hour: 12, deltas });
+    // Both staggered family lunch windows have ended by14:00. Noon itself
+    // cannot witness every worker's shift: some families are correctly home.
+    const afternoonGround = makeGroundWorld(local, 42, region, { hour: 14, deltas });
     const eveningGround = makeGroundWorld(local, 42, region, {
       hour: 20,
       deltas,
     });
-    const roster=noonGround.rosters[0];
+    const roster=afternoonGround.rosters[0];
     // The roster covers the complete town, while this ground window clips its
     // outer plots. Compare every worker whose two endpoints are represented;
     // an absent off-window building is not an in-window placement failure.
-    const workers=roster.occupants.filter(person=>person.workPlotId!==undefined&&[noonGround,eveningGround].every(world=>
+    const workers=roster.occupants.filter(person=>person.workPlotId!==undefined&&[afternoonGround,eveningGround].every(world=>
       [person.homePlotId,person.workPlotId].every(plotId=>world.buildings.some(building=>building.id==='wf-plot-'+roster.burgId+'-'+plotId))));
     expect(workers.length).toBeGreaterThan(0);
     expect(workers.some(worker=>!worker.retired&&worker.publicHouseWorkRole)).toBe(true);
@@ -1069,7 +1094,7 @@ describe("sampleGroundChunk occupant sites", () => {
     // home. Retired owners keep their identities and home instead of a shift.
     // Check every actual worker, rather than selecting the first job by index.
     for(const worker of workers){
-      for(const [world,plotId]of [[noonGround,worker.retired?worker.homePlotId:worker.workPlotId!],
+      for(const [world,plotId]of [[afternoonGround,worker.retired?worker.homePlotId:worker.workPlotId!],
         [eveningGround,worker.retired||!worker.publicHouseWorkRole?worker.homePlotId:worker.workPlotId!]] as const){
         const person=world.occupants.find(candidate=>candidate.burgId===roster.burgId&&candidate.occupantId===worker.id);
         const building=world.buildings.find(candidate=>candidate.id==='wf-plot-'+roster.burgId+'-'+plotId);
@@ -1081,6 +1106,26 @@ describe("sampleGroundChunk occupant sites", () => {
     // Bakes a full ground world with a roster; the 5 s default left no
     // headroom once the town plan started inheriting a real river course.
   }, 30_000);
+
+  it("places each lunch cohort at home while neighboring workers remain at their jobs", () => {
+    const ground=makeGroundWorld(makeLocalArtifact(),42,makeRegionArtifact(),{hour:12,skipProps:true});
+    const roster=ground.rosters[0];
+    const workers=roster.occupants.filter(person=>person.workPlotId!==undefined&&!person.retired
+      &&person.ageBand!=='child'&&!person.publicHouseWorkRole
+      &&[person.homePlotId,person.workPlotId].every(plotId=>ground.buildings.some(building=>building.id===`wf-plot-${roster.burgId}-${plotId}`)));
+    const cohorts=new Set<number>();
+    for(const worker of workers){
+      const meal=householdMealHourForMember(worker.householdMemberId);
+      if(meal===undefined)continue;
+      cohorts.add(meal);
+      const atHome=meal===12;
+      const plotId=atHome?worker.homePlotId:worker.workPlotId;
+      const building=ground.buildings.find(building=>building.id===`wf-plot-${roster.burgId}-${plotId}`)!;
+      const person=ground.occupants.find(person=>person.burgId===roster.burgId&&person.occupantId===worker.id);
+      expect(person,`${worker.name} lunch at${meal}`).toMatchObject({name:worker.name,activity:atHome?'home':'working',xM:building.xM,zM:building.zM});
+    }
+    expect([...cohorts].sort()).toEqual([12,13]);
+  });
 
   it("binds each wealthy-home servant roster row to one named body and nameplate site", () => {
     const local = makeLocalArtifact();
@@ -1403,6 +1448,20 @@ describe("makeGroundWorld building terrain pads", () => {
         }),
       ],
     });
+  });
+
+  it("changes only wall runs for the explicitly selected joined-wall source", () => {
+    const local = makeLocalArtifact(), region = makeRegionArtifact();
+    const legacy = makeGroundWorld(local, 42, region);
+    const candidate = makeGroundWorld(local, 42, region, {townLife: {7: {layoutRevision: 5, villagers: {}}}});
+    expect(candidate.walls).not.toEqual(legacy.walls);
+    // Source policy may not reroll households, possessions, buildings, gates,
+    // paths or ground support. The wider world payload remains identical.
+    const {walls: oldWalls, ...oldWorld} = legacy;
+    const {walls: newWalls, ...newWorld} = candidate;
+    expect(oldWalls.length).toBeGreaterThan(0);
+    expect(newWalls.length).toBeLessThanOrEqual(oldWalls.length);
+    expect(newWorld).toEqual(oldWorld);
   });
 
   it("opens the wall ring at road gatehouses (not only water gates)", () => {

@@ -38,12 +38,12 @@ export function resolveDungeonObject(state:GameState,request:DungeonObjectReques
     !state.party.some(member=>member.hp>0) || visit.returnContext.worldSeed!==state.worldSeed ||
     visit.returnContext.cellId!==state.playerCell?.cellId) return {};
   try {
-    // Regenerate through the same canonical owner used by entry. The request carries no plan,
+    // Read the retained source (or the guarded legacy generator) through the entry owner. The request carries no plan,
     // position, item id, quantity or outcome for the reducer to trust.
     const entry={identity:record.identity,entranceKind:visit.entranceKind,returnContext:visit.returnContext,
-      plan:generateDungeonForIdentity(record.identity,visit.returnContext.worldSeed)};
+      plan:generateDungeonForIdentity(record.identity,visit.returnContext.worldSeed,record.source),source:record.source};
     if(!validateDungeonExplorationPosition(record,entry)) return {};
-    const level=buildDungeonLevelStack(record.identity,entry.plan,visit.returnContext.worldSeed)[visit.depth];
+    const level=buildDungeonLevelStack(record.identity,entry.plan,visit.returnContext.worldSeed,record.source)[visit.depth];
     const plan=withOpenedDungeonDoors(level.plan,level.identity,record.progress.openedRouteIds);
     if(request.intent==='light_torch') {
       // Reuse the actual fixed flame only after canonical reach checks. Never remove its source prop.

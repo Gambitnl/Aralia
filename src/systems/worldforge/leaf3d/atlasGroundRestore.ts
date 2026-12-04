@@ -3,9 +3,9 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 02/11/2026, 18:02:39
+ * Last Sync: 08/11/2026, 01:28:17
  * Dependents: hooks/app/useAppAtlasRuntime.ts, systems/gameplay/lodging.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts, systems/worldforge/travel/localGroundJourney.ts
- * Imports: 9 files
+ * Imports: 10 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -15,6 +15,7 @@
 // @dependencies-end
 
 import { FEET_PER_FMG_PIXEL } from '../adapter/atlasArtifact';
+import { atlasRegionSurveyCenter } from './atlasRegionSurvey';
 import { canonicalTownSiteForLocal, getBridgeAtlas } from '../bridge/legacySubmapBridge';
 import { canonicalArtifactTownForSiteFromAtlas } from '../town/canonicalTown';
 import { generateLocal } from '../local/generateLocal';
@@ -97,6 +98,7 @@ export function restoreAtlasGroundDrilldown(
         feetPerPixel: FEET_PER_FMG_PIXEL,
         resolutionFt: 100,
         world: atlas,
+        windowCenterPx: atlasRegionSurveyCenter(atlas, address.atlasCellId, address.regionAnchorBurgId),
       },
       terrainRevision,
     );
@@ -147,7 +149,8 @@ export function restoreAtlasGroundDrilldown(
     // it here discarded legitimate town centers and road arrival addresses.
     const townSite = canonicalTownSiteForLocal(region, generatedLocal);
     const local = townSite
-      ? { ...generatedLocal, townPlan: canonicalArtifactTownForSiteFromAtlas(atlas, address.worldSeed, townSite, townLayouts?.[townSite.burgId]?.layoutRevision).plan }
+      ? { ...generatedLocal, townPlan: canonicalArtifactTownForSiteFromAtlas(atlas, address.worldSeed, townSite, townLayouts?.[townSite.burgId]?.layoutRevision,
+          {observedTownSource:townLayouts?.[townSite.burgId]?.observedTownSource}).plan }
       : generatedLocal;
     if (
       local.seedPath !== address.localSeedPath ||
@@ -173,6 +176,7 @@ export function restoreAtlasGroundDrilldown(
     }
 
     const drilldown = buildAtlasGroundDrilldown({
+      regionAnchorBurgId: address.regionAnchorBurgId,
       worldSeed: address.worldSeed,
       atlasCellId: address.atlasCellId,
       region,

@@ -446,3 +446,39 @@ describe('opt-in original prop parcels',()=>{
     expect(JSON.stringify(source)).toBe(before);
   });
 });
+
+describe('explicit household-site heights',()=>{
+ const ensemble=(storeys:1|2|3)=>({kind:'detached' as const,blockKey:'chosen-household-site',
+  partyWallLeft:false,partyWallRight:false,eaveStoreys:storeys,ensembleSignature:'chosen-height',
+  heightRecipe:'household-site-v1' as const});
+ for(const height of [1,2,3] as const)it('retains chosen '+height+' floors across placement and JSON instead of rerolling detached height',()=>{
+  const e=ensemble(height);
+  for(const [x,z]of [[0,0],[100,200],[9035489.037224531,3671343.697435413]])
+   expect(storeysForRole('house',sq(x,z,30),JSON.parse(JSON.stringify(e)))).toBe(height);
+ });
+ it('preserves the original detached variation when the recipe is omitted',()=>{
+  const {heightRecipe,...old}=ensemble(3);void heightRecipe;
+  const heights=[];for(let x=0;x<500;x+=10){const p=sq(x,30,30);
+   expect(storeysForRole('house',p,old)).toBe(storeysForRole('house',p));heights.push(storeysForRole('house',p,old));}
+  expect(new Set(heights)).toEqual(new Set([1,2]));
+ });
+ it('carries the explicit recipe through the actual adapted source and JSON',()=>{
+  const source=makeEnginePlan(),home=source.wards[0].plots[1];home.ensemble=ensemble(3);
+  home.polygon=sq(100,20,30);
+  const restored=JSON.parse(JSON.stringify(source)) as EngineTownPlan;
+  const plot=toArtifactPlan(restored,31).plan.plots.find(p=>p.role==='house')!;
+  expect(plot.storeys).toBe(3);expect(plot.ensemble?.heightRecipe).toBe('household-site-v1');
+ });
+ for(const height of [0,4,NaN])it('refuses invalid explicit height '+height,()=>{
+  const e={...ensemble(2),eaveStoreys:height} as unknown as import('../../interior/blueprintTypes').BuildingEnsemble;
+  expect(()=>storeysForRole('house',sq(0,0,30),e)).toThrow(/height recipe/);
+ });
+ it('refuses an unknown explicit height recipe instead of silently using legacy variation',()=>{
+  const e={...ensemble(2),heightRecipe:'unknown-future'} as unknown as import('../../interior/blueprintTypes').BuildingEnsemble;
+  expect(()=>storeysForRole('house',sq(0,0,30),e)).toThrow(/height recipe/);
+ });
+ it('cannot use a household recipe to shrink a landmark height',()=>{
+  expect(()=>storeysForRole('keep',sq(0,0,30),ensemble(2))).toThrow(/height recipe/);
+  expect(storeysForRole('keep',sq(0,0,30),ensemble(3))).toBe(3);
+ });
+});

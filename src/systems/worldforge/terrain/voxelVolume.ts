@@ -33,6 +33,22 @@
  * to come from a measurement rather than from my estimate.
  */
 
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
+ *
+ * Last Sync: 09/11/2026, 14:04:08
+ * Dependents: components/BattleMap/terrain/arenaVolume.ts, components/BattleMap/terrain/arenaVolumeWorker.ts, components/BattleMap/terrain/createArenaVolumeClient.ts, components/DesignPreview/steps/JudgeLandCompare.tsx, components/DesignPreview/steps/PreviewVolumeGround.tsx, components/DesignPreview/steps/createLandVolumeClient.ts, components/DesignPreview/steps/fluidProofTerrain.ts, components/DesignPreview/steps/land/PointerRig.tsx, components/DesignPreview/steps/land/WaterSurface.tsx, components/DesignPreview/steps/land/landChunks.ts, components/DesignPreview/steps/land/landTools.ts, components/DesignPreview/steps/land/landVisuals.tsx, components/DesignPreview/steps/land/landWorld.ts, components/DesignPreview/steps/land/waterRig.ts, components/DesignPreview/steps/landTypeCards.ts, components/DesignPreview/steps/waterConditions.ts, components/World3D/World3DScene.tsx, components/World3D/createVolumeBubbleClient.ts, components/World3D/preparedExcavatedBubble.ts, components/World3D/volumeBubbleWorker.ts, devtools/excavatedHome/ExcavatedVolumeReview.tsx, systems/world3d/cellarFoundationMaterials.ts, systems/world3d/excavatedGroundObservation.ts, systems/world3d/excavatedTerrainBoundary.ts, systems/world3d/excavatedWalkingSurfaces.ts, systems/world3d/excavatedWorldConflicts.ts, systems/world3d/linedCellarVolume.ts, systems/world3d/ocean/oceanBeachField.ts, systems/worldforge/terrain/excavatedVolumeMesh.ts, systems/worldforge/terrain/fluidSolver.ts, systems/worldforge/terrain/granularSettle.ts, systems/worldforge/terrain/groundBiomeStack.ts, systems/worldforge/terrain/groundVolumeFromWorld.ts, systems/worldforge/terrain/materials.ts, systems/worldforge/terrain/surfaceNets.ts, systems/worldforge/terrain/volumeBubbleCore.ts, systems/worldforge/terrain/volumeSurface.ts, systems/worldforge/terrain/voxelBrush.ts, systems/worldforge/terrain/voxelCollide.ts, systems/worldforge/terrain/voxelRay.ts, systems/worldforge/town/excavateSettlementVolume.ts, systems/worldforge/town/excavatedSettlementGround.ts
+ * Imports: None
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 /**
  * What one voxel is made of.
  *
@@ -78,6 +94,10 @@ export const enum Material {
    * stack.
    */
   TestPan = 18,
+  // Appended values preserve every existing saved material byte.
+  StoneMasonry = 19,
+  BrickMasonry = 20,
+  PackedGravel = 21,
 }
 
 /** Cells per brick edge. 8 gives 512 cells, which fits a cache line run. */

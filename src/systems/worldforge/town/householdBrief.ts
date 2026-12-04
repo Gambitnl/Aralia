@@ -16,8 +16,8 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 29/10/2026, 23:21:08
- * Dependents: components/DesignPreview/steps/PreviewBlueprint.tsx, components/World3D/ResidentProfile.tsx, components/World3D/World3DWrapper.tsx, components/World3D/groundResidentInteraction.ts, components/World3D/libraryReadingAccess.ts, components/Worldforge/TownBuildingInspector.tsx, components/Worldforge/townBuildingVisit.ts, devtools/buildingIdentityLab/BuildingIdentityLab.tsx, systems/economy/businessAttendance.ts, systems/worldforge/bridge/buildingOccupancy.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/interior/occupancy.ts, systems/worldforge/roster/generateTownRoster.ts, systems/worldforge/town/buildingPlotInput.ts, systems/worldforge/townsim/householdNpc.ts, systems/worldforge/townsim/registerBurgMerchants.ts
+ * Last Sync: 09/11/2026, 04:04:19
+ * Dependents: components/DesignPreview/steps/PreviewBlueprint.tsx, components/World3D/ResidentProfile.tsx, components/World3D/World3DWrapper.tsx, components/World3D/groundResidentInteraction.ts, components/World3D/libraryReadingAccess.ts, components/World3D/physicalMerchantAccess.ts, components/World3D/residentStreetAccess.ts, components/World3D/useResidentMarketLife.ts, components/Worldforge/TownBuildingInspector.tsx, devtools/buildingIdentityLab/BuildingIdentityLab.tsx, systems/economy/businessAttendance.ts, systems/travel/npcLocalDirections.ts, systems/worldforge/bridge/buildingOccupancy.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/shopKeeperOccupancy.ts, systems/worldforge/interior/occupancy.ts, systems/worldforge/interior/residentAppearanceReconciliation.ts, systems/worldforge/roster/generateTownRoster.ts, systems/worldforge/roster/ruralHouseholds.ts, systems/worldforge/town/buildingPlotInput.ts, systems/worldforge/town/townBuildingVisit.ts, systems/worldforge/townsim/householdNpc.ts, systems/worldforge/townsim/registerBurgMerchants.ts
  * Imports: 5 files
  *
  * MULTI-AGENT SAFETY:
@@ -33,7 +33,7 @@ import type {
   MemberSlot,
 } from "../interior/blueprintTypes";
 import type { TownPlan } from "../artifacts";
-import { generateHousehold, type Household } from "./household";
+import { generateHousehold, type Household, type HouseholdAgePolicy } from "./household";
 import type { TownPlotPopulation } from "./townEngine";
 import type { SeedPath } from "../seedPath";
 
@@ -116,10 +116,22 @@ export function householdMemberIdentity(
       `householdMemberIdentity: home ${household.homeId} has no member ${memberIndex}.`,
     );
   }
+  if (member.memberId !== undefined) {
+    if (!member.memberId) throw new Error('A projected household member requires its existing identity.');
+    return member.memberId;
+  }
   const roleIndex = household.members
     .slice(0, memberIndex)
     .filter((candidate) => candidate.role === member.role).length;
   return `${household.homeId}:${memberTag(member.role, roleIndex)}`;
+}
+
+/** Sparse saved child slots must not be renumbered after a death or move. A
+ * member who moved from another home keeps their original identity; that old
+ * home's slot is not an automatic claim on this home's private bedroom. */
+export function householdMemberSlot(household: Household, memberIndex: number): string {
+  const identity=householdMemberIdentity(household,memberIndex),prefix=household.homeId+':';
+  return identity.startsWith(prefix)?identity.slice(prefix.length):identity;
 }
 
 /**
@@ -133,11 +145,11 @@ export function briefFromHousehold(
   opts: { wealth: BriefWealth; worksAtHome: boolean },
 ): HouseholdBrief {
   const counters = new Map<string, number>();
-  const slots: MemberSlot[] = hh.members.map((m) => {
+  const slots: MemberSlot[] = hh.members.map((m, index) => {
     const role = m.role; // 'head'|'spouse'|'child'|'elder'|'kin'|'lodger'
     const n = counters.get(role) ?? 0;
     counters.set(role, n + 1);
-    const tag = memberTag(role, n);
+    const tag = m.memberId !== undefined ? householdMemberSlot(hh,index) : memberTag(role, n);
     return { tag, role, ageBand: m.ageBand };
   });
   return {
@@ -169,6 +181,7 @@ export function householdForPlot(
   plot: HouseholdPopulationContext,
   allPlots: readonly HouseholdPopulationContext[],
   townSeed: SeedPath,
+  agePolicy:HouseholdAgePolicy='legacy-human',
 ):
   | { household: Household; wealth: BriefWealth; worksAtHome: boolean }
   | undefined {
@@ -188,6 +201,7 @@ export function householdForPlot(
         workplaceType: plot.buildingType,
       },
       wealth,
+      agePolicy,
     );
     return { household, wealth, worksAtHome: true };
   }
@@ -208,6 +222,7 @@ export function householdForPlot(
       workplaceType: workplace?.buildingType,
     },
     wealth,
+    agePolicy,
   );
   // Workers at a workplace elsewhere do NOT work at home.
   return { household, wealth, worksAtHome: false };

@@ -11,9 +11,9 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 03/11/2026, 08:18:36
- * Dependents: components/World3D/World3DWrapper.tsx, components/World3D/worldGenCore.ts, components/Worldforge/TownBuildingInspector.tsx, state/actionTypes.ts, state/reducers/townReducer.ts, systems/worldforge/bridge/buildingOccupancy.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/interiorParts.ts, systems/worldforge/interior/generateInterior.ts, systems/worldforge/interior/householdLayoutRevision.ts, systems/worldforge/props/exteriorPropRevision.ts, systems/worldforge/town/buildingPlotInput.ts, systems/worldforge/town/historicalTownLayout.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts, systems/worldforge/town/townBuildingVisit.ts, systems/worldforge/townsim/buildingHistoryCompaction.ts, systems/worldforge/townsim/types.ts
- * Imports: 9 files
+ * Last Sync: 09/11/2026, 13:24:43
+ * Dependents: components/World3D/World3DWrapper.tsx, components/World3D/buildingEntranceAdmission.ts, components/World3D/doorSourceObservation.ts, components/World3D/residentStreetAccess.ts, components/World3D/useBuildingEntranceReview.ts, components/World3D/worldGenCore.ts, components/Worldforge/TownBuildingInspector.tsx, state/actionTypes.ts, state/reducers/townReducer.ts, systems/world3d/excavatedHomeSites.ts, systems/world3d/linedCellarVolume.ts, systems/worldforge/bridge/buildingOccupancy.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/interiorParts.ts, systems/worldforge/interior/buildingEntrance.ts, systems/worldforge/interior/buildingEntranceRevision.ts, systems/worldforge/interior/generateInterior.ts, systems/worldforge/interior/householdLayoutRevision.ts, systems/worldforge/interior/residentAppearanceReconciliation.ts, systems/worldforge/props/exteriorPropRevision.ts, systems/worldforge/town/buildingPlotInput.ts, systems/worldforge/town/historicalTownLayout.ts, systems/worldforge/town/householdApproachLand.ts, systems/worldforge/town/householdBuildingFit.ts, systems/worldforge/town/householdSiteApproaches.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts, systems/worldforge/town/preparedHouseholdTown.ts, systems/worldforge/town/townBuildingVisit.ts, systems/worldforge/townsim/buildingHistoryCompaction.ts, systems/worldforge/townsim/types.ts
+ * Imports: 11 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -22,7 +22,8 @@
  */
 // @dependencies-end
 
-import {fnv1a, rootSeedPath, childSeedPath, streamPath, type SeedPath} from '../seedPath';
+import {rootSeedPath, childSeedPath, streamPath, type SeedPath} from '../seedPath';
+import { buildingPlanSignature } from './buildingPlanSignature';
 import type {BlueprintPlan, BuildingEventHistory} from './blueprintTypes';
 import type {ContainerManifest} from './manifests';
 import {applyFurnitureLayoutMoves, outsideLayoutRepairEnvelope, FURNITURE_REPAIR_RECIPE, type FurnitureLayoutRepair} from './buildingLayoutRepair';
@@ -30,6 +31,7 @@ import {guestCirculationRevisionAgrees, guestCirculationDoorMoves, type GuestCir
 import type {Household} from '../town/household';
 import type {ExteriorPropRevision} from '../props/exteriorPropRevision';
 import {validateHouseholdLayoutRevision, type HouseholdLayoutRevision} from './householdLayoutRevision';
+import {validateBuildingEntranceRevision, type BuildingEntranceRevision} from './buildingEntranceRevision';
 import {applyHistory, buildingHistoryEventCount, buildingHistoryEventDigest,
   structuralBuildingHistoryEvents} from './buildingEventHistory';
 
@@ -59,6 +61,8 @@ export interface ObservedBuildingSource {
   circulationRepair?: GuestCirculationRepair;
   /** Frozen household program with explicit original property/room/door joins. */
   householdRevision?: HouseholdLayoutRevision;
+  /** Width-only frozen delta; original observation and door joins stay intact. */
+  entranceRevision?: BuildingEntranceRevision;
   /** Explicit exterior corrections retain original object identity and source. */
   exteriorPropRevisions?: Record<string, ExteriorPropRevision>;
 }
@@ -83,9 +87,7 @@ export function buildingSourceNeedsStructuralMigration(source: ObservedBuildingS
 
 /** Same exact JSON contract in the worker and interaction producer. This is a
  * drift detector, not an authorization token or a cryptographic attestation. */
-export function buildingPlanSignature(plan: BlueprintPlan): string {
-  return `blueprint-v1:${fnv1a(JSON.stringify(plan)).toString(36)}`;
-}
+export { buildingPlanSignature };
 
 function finiteJson(value: unknown): boolean {
   if (typeof value === 'number') return Number.isFinite(value);
@@ -186,6 +188,14 @@ export function readObservedBuildingSource(context: BuildingSourceContext, plotI
     validateHouseholdLayoutRevision(foundation,copy.household,manifests,copy.householdRevision);
     foundation=copy.householdRevision.plan;
     manifests=copy.householdRevision.references.manifests;
+  }
+  // Apply the entrance last over the exact reviewed effective foundation.
+  // Later unrelated revisions must not silently invalidate its frozen source.
+  if (copy.entranceRevision) {
+    validateBuildingEntranceRevision(foundation, copy.entranceRevision);
+    if (copy.entranceRevision.position.tileX !== copy.position.tileX
+      || copy.entranceRevision.position.tileY !== copy.position.tileY) throw new Error('The recorded entrance belongs to a different tile.');
+    foundation = copy.entranceRevision.plan;
   }
   return {
     plan: digest === oldDigest ? foundation : applyHistory(foundation, history ?? []),

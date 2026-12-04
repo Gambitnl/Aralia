@@ -8,11 +8,11 @@
  * and clock. Life-event-only replay advances aging, births, deaths, inheritance,
  * succession, and coming-of-age. The optional deepened mode follows each core
  * day with bounded economy, relationship, and town-event progression before it
- * returns the living roster for the newer hourly behaviour simulation. Buildings,
- * persistence wiring, React, and live-game integration remain outside this seam.
+ * returns the living roster for the newer hourly behaviour simulation. The
+ * ground bake also projects complete saved populations through this seam;
+ * physical movement and persistence admission remain with their existing owners.
  *
- * Called by: focused agent-life tests today; future agent-sim hosts can consume
- * the replay snapshot without changing the canonical town-sim contracts.
+ * Called by: the ground bridge, agent-sim hosts, and focused life-history tests.
  * Depends on: townSim for life-event rules, townSimRegistry for stable per-day
  * seeds, and roster/types for the existing visual-population shape.
  */
@@ -22,9 +22,9 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 02/11/2026, 11:11:49
- * Dependents: components/MapPane.tsx, components/World3D/ResidentProfile.tsx, components/World3D/World3DWrapper.tsx, components/World3D/groundResidentInteraction.ts, components/World3D/libraryReadingAccess.ts, components/World3D/workbenchAccess.ts, components/World3D/worldGenCore.ts, components/Worldforge/TownBuildingInspector.tsx, hooks/actions/handleWorldEvents.ts, systems/economy/businessAttendance.ts, systems/religion/worldforgeTemple.ts, systems/social/npcDialogueMemory.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/shopKeeperOccupancy.ts, systems/worldforge/roster/institutionWorkplaces.ts, systems/worldforge/townsim/householdNpc.ts, systems/worldforge/townsim/npcsForCell.ts, systems/worldforge/townsim/registerBurgMerchants.ts, systems/worldforge/townsim/shopLife.ts
- * Imports: 5 files
+ * Last Sync: 08/11/2026, 23:45:12
+ * Dependents: components/MapPane.tsx, components/World3D/ResidentProfile.tsx, components/World3D/World3DWrapper.tsx, components/World3D/counterKeeperContact.ts, components/World3D/groundResidentInteraction.ts, components/World3D/libraryReadingAccess.ts, components/World3D/workbenchAccess.ts, components/World3D/worldGenCore.ts, components/Worldforge/TownBuildingInspector.tsx, hooks/actions/handleWorldEvents.ts, systems/economy/businessAttendance.ts, systems/religion/worldforgeTemple.ts, systems/social/npcDialogueMemory.ts, systems/travel/npcLocalDirections.ts, systems/worldforge/bridge/buildingOccupancy.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/shopKeeperOccupancy.ts, systems/worldforge/interior/residentAppearanceReconciliation.ts, systems/worldforge/roster/institutionWorkplaces.ts, systems/worldforge/town/townBuildingVisit.ts, systems/worldforge/townsim/householdNpc.ts, systems/worldforge/townsim/npcsForCell.ts, systems/worldforge/townsim/registerBurgMerchants.ts, systems/worldforge/townsim/shopLife.ts
+ * Imports: 6 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -34,6 +34,7 @@
 // @dependencies-end
 
 import { ageOf, rollTownDay } from '../townsim/townSim';
+import { residentAgeBand, type ResidentAgeBandPolicy } from '../townsim/lifespans';
 import { seedForTownDay } from '../townsim/townSimRegistry';
 import type { LivingVillager, TownSimState } from '../townsim/types';
 import { advanceAgentDeepeningDay } from './agentDeepening';
@@ -170,11 +171,8 @@ export function advanceAgentLifeDays(
 // ============================================================================
 
 /** Convert exact age into the broad bands already understood by agentSim. */
-function ageBandFor(villager: LivingVillager, day: number): AgeBand {
-  const age = ageOf(villager, day);
-  if (age < 16) return 'child';
-  if (age >= 58) return 'elder';
-  return 'adult';
+function ageBandFor(villager: Pick<LivingVillager,'bornDay'> & Partial<Pick<LivingVillager,'race'|'agePolicy'>>, day: number, policy: ResidentAgeBandPolicy): AgeBand {
+  return residentAgeBand(ageOf(villager, day), villager.race ?? 'Human', villager.agePolicy??policy);
 }
 
 /** True when a genealogical record represents a person alive on this day. */
@@ -183,12 +181,16 @@ function isAliveOn(villager: Pick<LivingVillager, 'bornDay' | 'diedDay'>, day: n
     && (villager.diedDay === undefined || villager.diedDay > day);
 }
 
-export type TownLifeVillager = Pick<LivingVillager, 'occupantId' | 'householdMemberId' | 'name' | 'homePlotId' | 'bornDay' | 'diedDay' | 'role'>;
+export type TownLifeVillager = Pick<LivingVillager, 'occupantId' | 'householdMemberId' | 'name' | 'homePlotId' | 'bornDay' | 'diedDay' | 'role'>
+  & Partial<Pick<LivingVillager,'race'|'spouseId'|'parentIds'|'childIds'|'agePolicy'>>;
 // Keep source selection beside the same read-only life projection; this is
 // copied from TownSim and never becomes another population or status store.
 // `shops` (NPC lives, 2026-11-02) carries the sim's shop keepers to the 3D
 // bake, so a shop's counter shows the current keeper (shopKeeperOccupancy.ts).
-export type TownLifeState = Pick<TownSimState, 'layoutRevision' | 'shops'> & {
+export type TownLifeState = Pick<TownSimState, 'layoutRevision' | 'observedTownSource' | 'shops' | 'staffOccupancyRevision' | 'residentAgePolicyRevision'> & {
+  /** The normal GameStore supplied its complete canonical population. Sparse
+   * legacy life overlays omit this and retain their existing visibility rules. */
+  canonicalPopulation?: true;
   villagers: Readonly<Record<number, TownLifeVillager>>;
 };
 export type TownLifeRegistry = Record<number, TownLifeState>;
@@ -266,21 +268,29 @@ export function householdResidentAliveAt(state: TownLifeState | undefined,
 
 /** Project canonical life state into the existing, id-sorted visual roster. */
 export function livingRosterAt(
-  state: TownSimState,
+  state: Pick<TownLifeState,'villagers'> & Pick<TownSimState,'burgId'>,
   generatedRoster: TownRoster,
   day: number,
+  ageBandPolicy: ResidentAgeBandPolicy = 'ancestry',
 ): TownRoster {
-  const generatedById = new Map(generatedRoster.occupants.flatMap(occupant => {
+  const templatesById = new Map<number,Occupant[]>();
+  for(const occupant of generatedRoster.occupants){
     const unique = generatedRoster.occupants.filter(other => other.homePlotId === occupant.homePlotId && other.name === occupant.name).length === 1;
     const villager = villagerForResident(state, occupant, unique);
-    return villager ? [[villager.occupantId, occupant] as const] : [];
-  }));
+    // A household slot can outlive its former person's name. That alone is
+    // insufficient provenance to lend a fresh template's job to an old save.
+    if(villager&&villager.name===occupant.name){
+      const candidates=templatesById.get(villager.occupantId)??[];
+      candidates.push(occupant);templatesById.set(villager.occupantId,candidates);
+    }
+  }
 
   const occupants: Occupant[] = Object.values(state.villagers)
     .filter((villager) => isAliveOn(villager, day))
     .sort((left, right) => left.occupantId - right.occupantId)
     .map((villager) => {
-      const generated = generatedById.get(villager.occupantId);
+      const candidates=templatesById.get(villager.occupantId);
+      const generated=candidates?.length===1?candidates[0]:undefined;
 
       // Original residents retain their work assignment and occupation. A
       // newborn has no prior job, so it enters the behaviour sim as a resident
@@ -295,7 +305,14 @@ export function livingRosterAt(
         }),
         id: villager.occupantId,
         name: villager.name,
-        ageBand: ageBandFor(villager, day),
+        // Sparse/deceased child slots and a later home move must not rename
+        // this person. An unmatched unkeyed legacy record stays unresolved;
+        // we never synthesize a household id from its current array position.
+        ...(villager.householdMemberId?{householdMemberId:villager.householdMemberId}:{}),
+        // Keep the person's business/job identity, but ancestry-aware child
+        // bands withdraw adult shifts through the existing schedule guards.
+        // Historical physical generation passes its old policy explicitly.
+        ageBand: ageBandFor(villager, day, ageBandPolicy),
         homePlotId: villager.homePlotId,
       };
     });

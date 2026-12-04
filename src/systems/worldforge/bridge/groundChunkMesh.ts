@@ -25,6 +25,8 @@ import { buildChunkBundle } from '../../world3d/chunkBundle';
 import type { GroundWorld, sampleGroundChunk, buildGroundVegetation } from './groundChunkLoader';
 
 export interface GroundChunkRequest {
+  /** Optional declared artifact identity, shared by inline and worker meshing. */
+  treeSourceKey?: string;
   cx: number;
   cy: number;
   /** Mesh resolution, already resolved from the LOD tier by the caller. */
@@ -43,7 +45,7 @@ export function buildGroundChunkMesh(ground: GroundWorld, req: GroundChunkReques
   const bundle = buildChunkBundle(sampleGroundChunk(ground, req.cx, req.cy, req.resolution));
   // Artifact features drive the scatter (determinism + no lattice banding); trees
   // and bushes are separate instanced layers.
-  const { trees, bushes, understory } = buildGroundVegetation(ground, req.cx, req.cy);
+  const { trees, bushes, understory } = buildGroundVegetation(ground, req.cx, req.cy, req.treeSourceKey);
   return {
     ...bundle,
     vegetation: trees.positions.length > 0 ? trees : undefined,

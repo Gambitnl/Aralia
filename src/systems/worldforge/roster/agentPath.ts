@@ -20,8 +20,8 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 29/10/2026, 01:49:01
- * Dependents: components/Worldforge/AgentSimPreview.tsx, components/Worldforge/TownAgentSnapshotView.tsx, systems/worldforge/bridge/groundAgentMotion.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/residentDoorRoutes.ts, systems/worldforge/roster/townSnapshot.ts
+ * Last Sync: 07/11/2026, 00:32:42
+ * Dependents: components/World3D/residentDoorUse.ts, components/Worldforge/AgentSimPreview.tsx, components/Worldforge/TownAgentSnapshotView.tsx, systems/worldforge/bridge/groundAgentMotion.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/residentDoorRoutes.ts, systems/worldforge/roster/errands.ts, systems/worldforge/roster/townSnapshot.ts, systems/worldforge/town/marketStallApproach.ts, systems/worldforge/travel/localTownStreetRoute.ts
  * Imports: 1 files
  *
  * MULTI-AGENT SAFETY:
@@ -62,6 +62,10 @@ export interface PlotEntrance {
   streetSegmentIndex: number;
   /** Short doorway-to-street approach, in feet. */
   connectorLengthFt: number;
+  /** Explicit door-to-street corners, including both unchanged endpoints.
+   * Absent means the original straight connector. These are geometry, never
+   * proof of body clearance, permission or accepted physical progress. */
+  approach?: Point[];
   /** The plot's plan role ('house', 'market', 'temple' …). Errand selection
    * (roster/errands.ts) reads it, so every layer that holds this graph picks
    * the same public destination without the plan. Absent on hand-built graphs. */
@@ -361,10 +365,13 @@ function compactPath(points: Point[]): Point[] {
 // ============================================================================
 
 /** Build the existing street network. Ground callers may supply fitted door
- * centers; ordinary plan/preview callers retain their wall-midpoint entrances. */
+ * centers and explicit measured approach proposals. Ordinary plan/preview
+ * callers retain their wall-midpoint entrances and straight connectors. An
+ * approach changes source geometry; this function never admits a saved world. */
 export function buildStreetGraph(
   plan: TownPlan,
   physicalDoors?: ReadonlyMap<number, Point>,
+  doorApproaches?: ReadonlyMap<number, readonly Point[]>,
 ): StreetGraph {
   const nodes: Point[] = [];
   const adj: StreetGraph['adj'] = [];
@@ -480,7 +487,27 @@ export function buildStreetGraph(
     });
   }
 
+  // Only a deliberate producer supplies these measured approach proposals.
+  // Copy every point: callers must not change a route after it is fingerprinted
+  // or cached. Missing legacy proposals preserve the original graph exactly.
+  for (const [plotId, approach] of doorApproaches ?? []) {
+    const entrance = graph.plotEntrances.get(plotId);
+    if (!entrance) throw new Error(`Unknown door approach: ${plotId}`);
+    if (!validDoorApproach(entrance, approach)) throw new Error(`Invalid door approach: ${plotId}`);
+    entrance.approach = approach.map(point => [...point]);
+    entrance.connectorLengthFt = pathLength(entrance.approach);
+  }
   return graph;
+}
+
+/** An explicit connector cannot silently move its source door/street join or
+ * degenerate into missing geometry. Actual walking still owns all clearance. */
+function validDoorApproach(entrance: PlotEntrance, points: readonly Point[]): boolean {
+  return Array.isArray(points) && points.length >= 2
+    && Array.from(points).every(point => Array.isArray(point) && point.length === 2
+      && Number.isFinite(point[0]) && Number.isFinite(point[1]))
+    && pointsMatch(points[0], entrance.door) && pointsMatch(points[points.length - 1], entrance.streetPoint)
+    && points.every((point, index) => index === 0 || !pointsMatch(point, points[index - 1]));
 }
 
 /** Read the canonical street-facing door for a plot, if its plan had streets. */
@@ -630,6 +657,8 @@ function dijkstra(graph: StreetGraph, start: number, goal: number): number[] {
 
 interface RouteConnection {
   endpoint: Point;
+  approach: readonly Point[];
+  explicitApproach?: boolean;
   streetPoint: Point;
   streetSegmentIndex: number;
 }
@@ -669,14 +698,19 @@ function entranceMatching(graph: StreetGraph, point: Point): PlotEntrance | unde
 }
 
 /** Replace a known plot centroid with its actual door before joining the street. */
-function connectionForPoint(graph: StreetGraph, point: Point): RouteConnection | undefined {
+function connectionForPoint(graph: StreetGraph, point: Point): RouteConnection | 'invalid-approach' | undefined {
   // Existing motion callers pass plot centroids. A door is also accepted so a
   // route can be chained from a previously completed commute without drifting.
   // The first entrance in entrance order wins, as the old full scan did.
   const entrance = entranceMatching(graph, point);
   if (entrance) {
+    // Recheck after structured-clone/save transport too. A corrupt explicit
+    // approach must refuse even for legacy callers allowing straight fallback.
+    if (entrance.approach !== undefined && !validDoorApproach(entrance, entrance.approach)) return 'invalid-approach';
     return {
       endpoint: entrance.door,
+      approach: entrance.approach ?? [entrance.door, entrance.streetPoint],
+      explicitApproach: entrance.approach !== undefined,
       streetPoint: entrance.streetPoint,
       streetSegmentIndex: entrance.streetSegmentIndex,
     };
@@ -688,6 +722,7 @@ function connectionForPoint(graph: StreetGraph, point: Point): RouteConnection |
   if (!projection) return undefined;
   return {
     endpoint: point,
+    approach: [point, projection.point],
     streetPoint: projection.point,
     streetSegmentIndex: projection.segmentIndex,
   };
@@ -731,17 +766,25 @@ function streetPathCandidates(
  * Build a door-to-door walking polyline through the street network.
  *
  * Known plot centroids are replaced by their street-facing wall entrances.
- * Each entrance joins the nearest point on a street span, the shortest network
+ * Explicit approach corners are retained outward and reversed on arrival.
+ * Each entrance joins its established point on a street span, the shortest network
  * route connects those projections, and the final connector reaches the other
  * door. With no usable or connected streets, callers retain the safe straight
- * fallback between the positions they supplied.
+ * fallback between the positions they supplied. Callers admitting a new
+ * physical journey can explicitly disable that fallback and receive [].
  */
-export function routeAlongStreets(graph: StreetGraph, from: Point, to: Point): Point[] {
-  if (graph.segments.length === 0) return [from, to];
+export function routeAlongStreets(graph: StreetGraph, from: Point, to: Point,
+  options: {straightFallback?: boolean} = {}): Point[] {
+  // New admitted journeys need evidence of a connected street, not the
+  // legacy preview's straight-line substitute. Existing callers retain it.
+  const unavailable = () => options.straightFallback === false ? [] : [from, to];
+  if (options.straightFallback === false && ![...from, ...to].every(Number.isFinite)) return [];
+  if (graph.segments.length === 0) return unavailable();
 
   const fromConnection = connectionForPoint(graph, from);
   const toConnection = connectionForPoint(graph, to);
-  if (!fromConnection || !toConnection) return [from, to];
+  if (fromConnection === 'invalid-approach' || toConnection === 'invalid-approach') return [];
+  if (!fromConnection || !toConnection) return unavailable();
 
   // Staying at the same building should not send an agent out to the street and
   // back. Return the resolved door twice to preserve the two-endpoint contract.
@@ -753,9 +796,9 @@ export function routeAlongStreets(graph: StreetGraph, from: Point, to: Point): P
   let bestLength = Infinity;
   for (const streetPath of streetPathCandidates(graph, fromConnection, toConnection)) {
     const candidate = compactPath([
-      fromConnection.endpoint,
+      ...fromConnection.approach,
       ...streetPath,
-      toConnection.endpoint,
+      ...[...toConnection.approach].reverse(),
     ]);
     const candidateLength = pathLength(candidate);
     if (candidateLength < bestLength) {
@@ -766,7 +809,9 @@ export function routeAlongStreets(graph: StreetGraph, from: Point, to: Point): P
 
   // Disconnected legacy networks keep movement finite and honest rather than
   // dropping an agent. The fallback remains the caller's original straight leg.
-  return bestPath ?? [from, to];
+  // A proposed apron is part of the complete walk. Disconnection cannot
+  // discard it in favor of the legacy preview's straight-line substitute.
+  return bestPath ?? (fromConnection.explicitApproach || toConnection.explicitApproach ? [] : unavailable());
 }
 
 // ============================================================================

@@ -25,8 +25,8 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 01/11/2026, 15:55:53
- * Dependents: components/World3D/AltarDisplay.tsx, components/World3D/BedDisplay.tsx, components/World3D/BuildingDoor.tsx, components/World3D/FurnishingFocusMarker.tsx, components/World3D/InteriorHourContext.tsx, components/World3D/ShelfDisplay.tsx, components/World3D/groundFurnishingInteraction.ts, systems/world3d/buildingSceneModel.ts, systems/world3d/types.ts, systems/worldforge/bridge/buildingEntryApproach.ts, systems/worldforge/bridge/buildingHistoryParts.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/sitePartTransform.ts, systems/worldforge/props/freshPropClearance.ts
+ * Last Sync: 08/11/2026, 18:16:02
+ * Dependents: components/World3D/AltarDisplay.tsx, components/World3D/BedDisplay.tsx, components/World3D/BuildingDoor.tsx, components/World3D/FurnishingFocusMarker.tsx, components/World3D/InteriorHourContext.tsx, components/World3D/InteriorLights.tsx, components/World3D/ShelfDisplay.tsx, components/World3D/doorBodyClearance.ts, components/World3D/groundFurnishingInteraction.ts, components/World3D/residentDoorUse.ts, components/World3D/residentInteriorMotion.ts, systems/world3d/buildingSceneModel.ts, systems/world3d/excavatedHomeSites.ts, systems/world3d/siteRoofPolicy.ts, systems/world3d/types.ts, systems/worldforge/bridge/buildingEntryApproach.ts, systems/worldforge/bridge/buildingHistoryParts.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/sitePartTransform.ts, systems/worldforge/props/freshPropClearance.ts
  * Imports: 18 files
  *
  * MULTI-AGENT SAFETY:
@@ -67,7 +67,7 @@ import {
 import { childSeedPath, type SeedPath } from '../seedPath';
 import { containerManifests, type ManifestEntry } from '../interior/manifests';
 import { buildBuildingMotifParts } from './buildingMotifParts';
-import { buildBuildingHistoryParts } from './buildingHistoryParts';
+import { buildBuildingHistoryParts, type RoofHistoryProjectionRevision } from './buildingHistoryParts';
 import {
   buildBuildingMaterialParts,
   dressingContrastTone,
@@ -144,6 +144,10 @@ export interface SitePart {
   beam?: { dx: number; dy: number; dz: number; thickness: number };
   /** Resolved construction travels with exterior walls to every renderer. */
   wallMaterial?: WallMaterial;
+  /** Explicit physical cellar construction, shared by drawing and collision.
+   * Unlike material dressing, footings/bedding are real supporting boxes. */
+  cellarRole?: 'lining-wall' | 'floor' | 'footing' | 'bedding';
+  cellarMaterial?: WallMaterial | 'stone-flags' | 'brick-paving' | 'gravel';
   /** Exact exterior motif represented by this additive part. */
   motifKind?: BuildingMotif;
   /** Exact permanent-history fact represented by this additive part. */
@@ -312,6 +316,7 @@ export function buildInterior(
   // optional preserves previews and isolated tests that intentionally ask the
   // bridge to resolve a plan for them.
   precomputedBlueprint?: BlueprintPlan,
+  roofHistoryRevision: RoofHistoryProjectionRevision = 2,
 ): {
   envelope: {
     wallWidthM: number;
@@ -331,6 +336,7 @@ export function buildInterior(
     blueprint,
     hearthLit,
     litWindows,
+    roofHistoryRevision,
   );
   // Solved roof (BGv2 Task 5): when the blueprint carries plan.roof (a style
   // context was resolved), raise the triangulated roof group + chimney/dormer
@@ -661,9 +667,12 @@ function blueprintStructureParts(
   // Retained for positional compatibility with bake callers. Window panes are
   // always tagged now, and the live renderer chooses their glow by game hour.
   _litWindows = false,
+  roofHistoryRevision: RoofHistoryProjectionRevision = 2,
 ): SitePart[] {
   const md = buildBuildingMeshData(bp, { storeyHeightFt: storeyHeightM / FT });
   const origin = blueprintSiteOrigin(bp);
+  // The shared mesh owner validates and builds the explicit cellar recipe.
+  const lining = bp.cellarConstruction;
   // Styled blueprints own their regional/district wall material. The role
   // color remains the honest fallback for legacy or synthetic plans that have
   // no resolved style.
@@ -710,13 +719,15 @@ function blueprintStructureParts(
         (isRightPartyWall &&
           ensemble?.partyWallOwner === 'later-frontage-member');
 
-      parts.push({
+      const part: SitePart = {
         x: (b.x - origin.x) * FT,
         z: (b.y - origin.y) * FT,
         w: b.w * FT,
         d: b.d * FT,
         h: b.h * FT,
-        colorHex: colorFor(b),
+        colorHex: !lining || !b.cellarRole ? colorFor(b) : b.cellarRole === 'floor' ? lining.floorColorHex :
+          b.cellarRole === 'bedding' ? '#8e8674' : b.cellarRole === 'footing' ? '#71695c' : lining.wallColorHex,
+        ...(b.cellarRole ? { cellarRole: b.cellarRole, cellarMaterial: b.cellarMaterial } : {}),
         ...(b.beam ? { beam: { dx: b.beam.dx * FT, dy: b.beam.dy * FT,
           dz: b.beam.dz * FT, thickness: b.beam.thickness * FT } } : {}),
         ...(b.kind === 'floor' ? { walkSurface: 'floor' as const } : {}),
@@ -727,25 +738,28 @@ function blueprintStructureParts(
         ...(b.kind === 'stair' ? { stairSolid: true } : {}),
         // Exterior walls retain their real openings at town-view distance.
         // This label lets the renderer batch the facade without mounting rooms.
-        ...(b.wallKind === 'outer' ? { tag: 'exterior', wallMaterial: bp.styleResolved?.construction.wallMaterial } : {}),
+        ...(b.wallKind === 'outer' ? { tag: 'exterior', wallMaterial: b.cellarRole && lining ? lining.wallMaterial : bp.styleResolved?.construction.wallMaterial } : {}),
         ...(tacticalOnly ? { renderRole: 'tactical-only' as const } : {}),
         ...(b.z0 !== 0 ? { baseY: b.z0 * FT } : {}),
         // Window panes are ALWAYS tagged 'window' (bake-hour independent); the
         // renderer decides lit/dark live from the building's schedule.
         ...(b.kind === 'window-pane' ? { lightRole: 'window' as const } : {}),
-      });
+      };
+      parts.push(part);
     }
   }
 
   // Construction materials, weathering, facade grammar, role motifs, and
   // permanent history are additive dressing outside the completed structural
-  // walk. Core boxes, openings, slabs, and stairs are never rewritten.
+  // walk. The explicit cellar recipe above changes only below-grade retaining
+  // walls/outward footings/bedding; omitted plans keep their historical boxes.
+  // This dressing pass does not rewrite openings, slabs or stairs.
   parts.push(...buildBuildingMaterialParts(bp, storeyHeightM));
   parts.push(...buildBuildingWeatheringParts(bp, storeyHeightM));
   parts.push(...buildBuildingEnsembleParts(bp, storeyHeightM));
   parts.push(...facadeDetails(bp, storeyHeightM));
   parts.push(...buildBuildingMotifParts(bp, storeyHeightM));
-  parts.push(...buildBuildingHistoryParts(bp, storeyHeightM));
+  parts.push(...buildBuildingHistoryParts(bp, storeyHeightM, roofHistoryRevision));
   return parts;
 }
 
@@ -768,12 +782,14 @@ export function buildBlueprintParts(
   storeyHeightM: number,
   perimeterColor: string,
   litWindows = false,
+  roofHistoryRevision: RoofHistoryProjectionRevision = 2,
 ): { parts: SitePart[]; roof?: RoofPartGroup } {
   const parts = blueprintStructureParts(
     bp,
     storeyHeightM,
     perimeterColor,
     litWindows,
+    roofHistoryRevision,
   );
   const { dressing, roof } = blueprintRoof(bp, storeyHeightM, perimeterColor);
   parts.push(...dressing);
@@ -949,6 +965,7 @@ export function buildInteriorParts(
   // emissiveHex so the shell reads as lit from within at dusk/night. False = dark
   // glass (daytime, or an unoccupied/civic building at night).
   litWindows = false,
+  roofHistoryRevision: RoofHistoryProjectionRevision = 2,
 ): SitePart[] {
   const blueprint = precomputedBlueprint ?? blueprintForPlot(plot, seedPath);
   const groundFloor = blueprint.floors.find((floor) => floor.level === 0);
@@ -980,6 +997,7 @@ export function buildInteriorParts(
       storeyHeightM,
       perimeterColor,
       litWindows,
+      roofHistoryRevision,
     ),
   );
 

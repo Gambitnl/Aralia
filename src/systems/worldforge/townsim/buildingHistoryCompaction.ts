@@ -11,9 +11,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 31/10/2026, 15:48:08
+ * Last Sync: 09/11/2026, 04:40:51
  * Dependents: systems/worldforge/townsim/townSimRegistry.ts
- * Imports: 10 files
+ * Imports: 11 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -42,6 +42,7 @@ import { climateForBiomeId } from '../town/architectureStyle';
 import { canonicalTownSeedPath, getCanonicalTownPlan } from '../town/canonicalTown';
 import { toArtifactPlan } from '../town/townPlanAdapter';
 import type { TownSimState } from './types';
+import {readHouseholdFoundingOrigin} from '../town/preparedHouseholdTown';
 
 /** At most 23 recent events remain after a compaction pass. */
 export const BUILDING_HISTORY_BLOCK_SIZE = 24;
@@ -95,8 +96,11 @@ export function compactTownBuildingHistories(
   // the layout; daily life can continue without this storage optimization.
   if (state.layoutRevision === undefined) return state;
   const atlas = getBridgeAtlas(worldSeed);
-  const enginePlan = getCanonicalTownPlan(atlas, worldSeed, state.burgId, state.layoutRevision);
-  const { plan } = toArtifactPlan(enginePlan, state.burgId);
+  const founding=state.householdFounding?readHouseholdFoundingOrigin(state.householdFounding,
+    {worldSeed,burgId:state.burgId,layoutRevision:state.layoutRevision}):undefined;
+  // Fold against the chosen genesis, not a newly generated canonical lot.
+  const plan=founding?.source.content.adapted.plan
+    ??toArtifactPlan(getCanonicalTownPlan(atlas,worldSeed,state.burgId,state.layoutRevision),state.burgId).plan;
   const townSeed = canonicalTownSeedPath(worldSeed, state.burgId);
   const burg = atlas.pack.burgs?.[state.burgId] as { cell?: number } | undefined;
   const biomeId = burg?.cell !== undefined ? atlas.pack.cells.biome?.[burg.cell] : undefined;
@@ -105,7 +109,7 @@ export function compactTownBuildingHistories(
       `buildingHistoryCompaction: cannot resolve biome for burg ${state.burgId}`,
     );
   }
-  const styleBase = {
+  const styleBase = founding?.source.context ?? {
     cultureType: getBurgCultureType(worldSeed, state.burgId),
     climate: climateForBiomeId(biomeId),
   };

@@ -32,6 +32,8 @@ export interface AtlasSvgViewProps {
      * switching markers stops the old one and starts a fresh one at the new spot.
      */
     pulseToken?: number | null;
+    /** Explicit camera-only request; selection and Highlight keep the browsing camera. */
+    markerFocusToken?: number | null;
     /** Discovered-place pins, in graph coords (SP4 atlas pins). */
     markers?: Array<{
         x: number;

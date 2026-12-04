@@ -3,8 +3,8 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 02/11/2026, 21:55:43
- * Dependents: components/World3D/GroundAgents.tsx, components/World3D/InteriorOccupants.tsx, components/World3D/streetOwnedAgents.ts, components/Worldforge/TownAgentSnapshotView.tsx, components/Worldforge/VillagerRegistry.tsx, hooks/actions/handleWorldEvents.ts, systems/worldforge/body/generateBody.ts, systems/worldforge/bridge/groundAgentMotion.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/institutionOccupancy.ts, systems/worldforge/bridge/residentDoorRoutes.ts, systems/worldforge/bridge/shopKeeperOccupancy.ts, systems/worldforge/roster/agentDeepening.ts, systems/worldforge/roster/agentLife.ts, systems/worldforge/roster/agentSim.ts, systems/worldforge/roster/employment.ts, systems/worldforge/roster/errands.ts, systems/worldforge/roster/family.ts, systems/worldforge/roster/generateTownRoster.ts, systems/worldforge/roster/institutionWorkplaces.ts, systems/worldforge/roster/occupantSchedule.ts, systems/worldforge/roster/relationshipWeb.ts, systems/worldforge/roster/ruralHouseholds.ts, systems/worldforge/roster/townSnapshot.ts, systems/worldforge/town/historicalTownLayout.ts, systems/worldforge/town/household.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts, systems/worldforge/townsim/keyNpcs.ts, systems/worldforge/townsim/shopLife.ts, systems/worldforge/townsim/townSim.ts, systems/worldforge/townsim/townSimRegistration.ts
+ * Last Sync: 09/11/2026, 04:04:19
+ * Dependents: components/World3D/GroundAgents.tsx, components/World3D/InteriorOccupants.tsx, components/World3D/streetOwnedAgents.ts, components/Worldforge/TownAgentSnapshotView.tsx, components/Worldforge/VillagerRegistry.tsx, hooks/actions/handleWorldEvents.ts, services/saveLoad/residentPhysicalCapture.ts, systems/worldforge/body/generateBody.ts, systems/worldforge/bridge/groundAgentMotion.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/institutionOccupancy.ts, systems/worldforge/bridge/residentDoorRoutes.ts, systems/worldforge/bridge/shopKeeperOccupancy.ts, systems/worldforge/bridge/staffOccupancy.ts, systems/worldforge/roster/agentDeepening.ts, systems/worldforge/roster/agentLife.ts, systems/worldforge/roster/agentSim.ts, systems/worldforge/roster/employment.ts, systems/worldforge/roster/errands.ts, systems/worldforge/roster/family.ts, systems/worldforge/roster/generateTownRoster.ts, systems/worldforge/roster/institutionWorkplaces.ts, systems/worldforge/roster/occupantSchedule.ts, systems/worldforge/roster/relationshipWeb.ts, systems/worldforge/roster/ruralHouseholds.ts, systems/worldforge/roster/townSnapshot.ts, systems/worldforge/town/historicalTownLayout.ts, systems/worldforge/town/household.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts, systems/worldforge/townsim/keyNpcs.ts, systems/worldforge/townsim/lifespans.ts, systems/worldforge/townsim/shopLife.ts, systems/worldforge/townsim/townSim.ts, systems/worldforge/townsim/townSimRegistration.ts
  * Imports: 3 files
  *
  * MULTI-AGENT SAFETY:
@@ -58,6 +58,14 @@ export interface Occupant {
     farmId: string;
     farmParcelIndex: number;
     member: Pick<HouseholdMember,'age'|'race'|'role'|'occupation'>;
+  };
+  /** Complete requested-only founding facts. This is not a saved-source or
+   * permission receipt; incomplete or mixed home membership must refuse. */
+  foundingHousehold?: {
+    homeId:string;
+    agePolicy:'ancestry-lifespan-v1';
+    member:HouseholdMember;
+    expectedMemberIds:string[];
   };
   ageBand: AgeBand;
   homePlotId: number;

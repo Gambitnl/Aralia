@@ -4,8 +4,8 @@
  * The 3D world supplies the canonical entrance id and frozen seed path created by
  * Worldforge. This boundary validates that receipt through the existing dungeon generator,
  * remembers the exact ground position the player came from, and returns the generated plan
- * to the player-facing overlay. Durable lifecycle state now lives in GameState and uses the same
- * identity receipt; this runtime remains responsible only for validation, generation, and return.
+ * to the player-facing overlay. A first entry captures the existing complete floor stack for the
+ * durable lifecycle owner. Revisits read that source; legacy records are never recaptured here.
  *
  * Called by: World3DWrapper.tsx when the player chooses Enter Dungeon.
  * Depends on: the canonical dungeon identity resolver and GroundWorld entrance contract.
@@ -16,9 +16,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 02/11/2026, 21:55:43
+ * Last Sync: 09/11/2026, 19:34:18
  * Dependents: components/World3D/dungeonEntryRuntime.ts, systems/worldforge/dungeon/world/dungeonExplorationResume.ts, systems/worldforge/dungeon/world/dungeonLifecycle.ts
- * Imports: 3 files
+ * Imports: 5 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -36,6 +36,8 @@ import {
   type DungeonIdentity,
 } from './deriveIdentity';
 import type { DungeonPlan } from '../types';
+import {captureDungeonSource, type DungeonSource} from './dungeonSource';
+import {buildDungeonLevelStack} from './dungeonLevels';
 
 // ============================================================================
 // Interaction Distance
@@ -50,7 +52,7 @@ export const DUNGEON_ENTRY_INTERACTION_RADIUS_M = 18;
 // Active Expedition Receipt
 // ============================================================================
 // This transient mounted-view receipt keeps canonical identity, generated interior, and an exact
-// return point. The serializable lifecycle ledger stores identity and progress, not the large plan.
+// return point. The lifecycle ledger retains the immutable source separately from visit progress.
 // ============================================================================
 
 export interface DungeonWorldReturnContext {
@@ -67,6 +69,8 @@ export interface ActiveDungeonEntry {
   identity: DungeonIdentity;
   entranceKind: GroundDungeonEntrance['entranceKind'];
   plan: DungeonPlan;
+  /** Present on new entries and retained revisits; absent legacy sources stay unqualified. */
+  source?: DungeonSource;
   returnContext: DungeonWorldReturnContext;
 }
 
@@ -106,6 +110,8 @@ export function nearestEnterableDungeon(
 export function createDungeonEntry(
   entrance: GroundDungeonEntrance,
   returnContext: DungeonWorldReturnContext,
+  retainedSource?: DungeonSource,
+  captureNewSource = true,
 ): ActiveDungeonEntry {
   const identity: DungeonIdentity = {
     dungeonId: entrance.id,
@@ -114,12 +120,15 @@ export function createDungeonEntry(
 
   // Generate through the completed identity lane, preserving the world seed check and the exact
   // frozen seed path rather than rebuilding parameters inside the UI.
-  const plan = generateDungeonForIdentity(identity, returnContext.worldSeed);
+  const plan = generateDungeonForIdentity(identity, returnContext.worldSeed,retainedSource);
+  const source=retainedSource ?? (captureNewSource ? captureDungeonSource(identity,returnContext.worldSeed,
+    buildDungeonLevelStack(identity,plan,returnContext.worldSeed).map(level=>level.plan)) : undefined);
 
   return {
     identity,
     entranceKind: entrance.entranceKind,
     plan,
+    ...(source ? {source} : {}),
     returnContext: { ...returnContext },
   };
 }

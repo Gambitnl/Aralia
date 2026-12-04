@@ -78,6 +78,29 @@ describe('retained building readers', () => {
     expect(f.source).toEqual(before);
   });
 
+  it('reads a frozen width through the normal blueprint reader without rerolling goods or rooms', () => {
+    const f = fixture(), original = JSON.stringify(f.source), plan = structuredClone(f.source.plan);
+    const floor = plan.floors.find(fl => fl.level === 0)!, doorIndex = floor.doors.findIndex(d => d.isEntry);
+    const previousWidthFt = floor.doors[doorIndex].clearWidthFt ?? 3;
+    floor.doors[doorIndex].clearWidthFt = 4.5;
+    f.source.entranceRevision = {version: 1, recipe: 'measured-entrance-v1', sourceSignature: f.source.planSignature,
+      planSignature: buildingPlanSignature(plan), plan, entrance: {level: 0, doorIndex, previousWidthFt, widthFt: 4.5},
+      admittedAt: '0351-01-07T00:12:00.000Z', position: {...f.source.position}};
+    const generate = vi.spyOn(generator, 'generateBuilding').mockImplementation(() => {throw new Error('No reroll allowed');});
+    const read = readObservedBuildingSource(f.context, f.plotId, [], f.townSeed);
+    expect(blueprintForPlot({...f.plot, retainedSource: f.context}, f.townSeed)).toEqual(plan);
+    expect(read.plan).toEqual(plan); expect(read.manifests).toEqual(f.source.manifests);
+    expect(read.household).toEqual(f.source.household); expect(generate).not.toHaveBeenCalled();
+    const {entranceRevision, ...observation} = f.source;
+    expect(JSON.stringify(observation)).toBe(original);
+    const appended: BuildingEvent[] = [{day: 7, kind: 'abandonment', payload: {boardedFraction: .5}}];
+    expect(readObservedBuildingSource(f.context, f.plotId, appended).plan).toEqual(applyHistory(plan, appended));
+    read.plan.floors.find(fl => fl.level === 0)!.doors[doorIndex].clearWidthFt = 5;
+    expect(entranceRevision.plan.floors.find(fl => fl.level === 0)!.doors[doorIndex].clearWidthFt).toBe(4.5);
+    entranceRevision.position.tileX += 1;
+    expect(() => readObservedBuildingSource(f.context, f.plotId, [], f.townSeed)).toThrow('different tile');
+  });
+
   it('replays appended condition events once, preserving rooms, furniture and goods', () => {
     const fire: BuildingEvent = {day: 6, kind: 'fire-damage', payload: {incidentId: 'fire-1', severity: 1}};
     const f = fixture([fire]), current: BuildingEvent[] = [fire, {day: 7, kind: 'abandonment', payload: {boardedFraction: .5}}];

@@ -23,7 +23,7 @@
  */
 // @dependencies-end
 
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { rumorsForBurg } from '../../../systems/worldforge/dungeon/world/rumors';
 import { burgIdForLocation } from '../../../systems/worldforge/townsim/chronicleForLocation';
 import { dungeonRumorsToWorldRumors } from '../../../utils/world/dungeonRumorsToWorldRumors';
@@ -35,6 +35,8 @@ import { formatGpAsCoins } from '../../../utils/character';
 import { INITIAL_QUESTS } from '../../../data/quests';
 // GG-378: shared button style and control roles.
 import { Button } from '../../ui/Button';
+import { LeverageUI } from './LeverageUI';
+import { BTN_TAB_UNDERLINE } from '../../../styles/buttonStyles';
 
 interface RumorMillProps {
     merchantName: string;
@@ -45,6 +47,17 @@ interface RumorMillProps {
 
 export const RumorMill: React.FC<RumorMillProps> = ({ merchantName, playerGold, playerInventory, onAction }) => {
     const { state } = useGameState();
+    // Sub-tab switches between gathering rumors/secrets and spending known secrets as leverage.
+    const [activeSection, setActiveSection] = useState<'rumors' | 'leverage'>('rumors');
+    const knownSecrets = state.playerIdentity?.knownSecrets ?? [];
+    // LeverageUI displays each faction's numeric public standing; extract it from PlayerFactionStanding records.
+    const factionStandingScores = useMemo(() => {
+        const scores: Record<string, number> = {};
+        for (const [id, standing] of Object.entries(state.playerFactionStandings ?? {})) {
+            scores[id] = typeof standing === 'number' ? standing : (standing?.publicStanding ?? 0);
+        }
+        return scores;
+    }, [state.playerFactionStandings]);
 
   const availableRumors = TavernGossipSystem.getAvailableRumors(state, merchantName);
   // A legacy paid receipt already owns this information. Recover its named
@@ -139,8 +152,39 @@ export const RumorMill: React.FC<RumorMillProps> = ({ merchantName, playerGold, 
                 
                 
                 <p className="text-sm text-gray-400 italic">&quot;Information is the only currency that matters...&quot;</p>
+                <div className="mt-3 flex justify-center gap-2 border-b border-slate-700" role="tablist" aria-label="Intrigue sections">
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeSection === 'rumors'}
+                        onClick={() => setActiveSection('rumors')}
+                        className={`${BTN_TAB_UNDERLINE} ${activeSection === 'rumors' ? 'border-amber-500 text-amber-400' : 'border-transparent text-gray-400 hover:text-gray-200'}`}
+                    >
+                        Rumors &amp; Gossip
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeSection === 'leverage'}
+                        onClick={() => setActiveSection('leverage')}
+                        className={`${BTN_TAB_UNDERLINE} ${activeSection === 'leverage' ? 'border-amber-500 text-amber-400' : 'border-transparent text-gray-400 hover:text-gray-200'}`}
+                    >
+                        Apply Leverage ({knownSecrets.length})
+                    </button>
+                </div>
             </div>
 
+            {activeSection === 'leverage' ? (
+                <div className="flex-grow overflow-y-auto">
+                    <LeverageUI
+                        knownSecrets={knownSecrets}
+                        factions={state.factions ?? {}}
+                        factionStandings={factionStandingScores}
+                        onAction={onAction}
+                        messages={state.messages ?? []}
+                    />
+                </div>
+            ) : (
             <div className="flex-grow overflow-y-auto space-y-3">
                 {availableRumors.map((rumor) => {
                     const isPurchased = purchasedMap.has(rumor.id);
@@ -223,6 +267,7 @@ export const RumorMill: React.FC<RumorMillProps> = ({ merchantName, playerGold, 
                     </p>
                 )}
             </div>
+            )}
 
             <div className="mt-4 p-3 bg-blue-900/20 border border-blue-900/50 rounded text-xs text-blue-200">
                 <p><strong>Tip:</strong> Purchased rumors are recorded in your inventory as notes.</p>

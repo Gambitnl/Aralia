@@ -25,14 +25,21 @@ export type HistoricalTownLoadResult =
   | {status:'not-needed'}
   | {status:'unresolved';message:string}
   | {status:'qualified';burgId:number;revision:TownLayoutRevision;
-      observations:number;founders:number;surfaceY:number;terrainRevision?:TerrainSourceRevision};
+      observations:number;founders:number;surfaceY:number;terrainRevision?:TerrainSourceRevision;
+      /** Missing stable keys from the independently qualified founding roster.
+       * These link existing people; they never replace a name, home or history. */
+      founderHouseholdLinks?:readonly {occupantId:number;memberId:string;name:string}[]};
 
 /** Observed foundations and saved businesses both prove that an unversioned
  * town was played. Neither chooses its reader; the worker independently
  * compares every founding identity, workplace and accepted exterior support. */
 export function needsHistoricalTownLoad(state:GameState):boolean {
   const cell=state.playerCell?.cellId;
-  return cell!==undefined && Object.values(state.townSim??{}).some(town=>(town.layoutRevision===undefined || state.worldforgeTerrainRevision===undefined)
+  return cell!==undefined && Object.values(state.townSim??{}).some(town=>(town.layoutRevision===undefined || state.worldforgeTerrainRevision===undefined
+    // A known source can still predate resident identity links. Dated births
+    // are separate canonical people, not missing founders to relabel on load.
+    ||Object.values(town.villagers).some(person=>person.householdMemberId===undefined
+      &&!town.chronicle.events.some(event=>event.kind==='birth'&&event.subjectId===person.occupantId&&event.day===person.bornDay)))
     && (Object.values(town.buildingSources??{}).some(source=>source.cellId===cell)
       || Object.values(state.worldBusinesses??{}).some(business=>business.burgId===town.burgId
         && business.locationId===`cell_${cell}`)));

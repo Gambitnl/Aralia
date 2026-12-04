@@ -5,7 +5,7 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 29/10/2026, 19:07:14
+ * Last Sync: 09/11/2026, 00:29:42
  * Dependents: components/Worldforge/AtlasDemo.tsx, components/Worldforge/LocalJourneyPreview.tsx, hooks/app/useAppAtlasEntry.ts, systems/worldforge/town/townMapPosition.ts
  * Imports: 29 files
  *
@@ -28,7 +28,7 @@ import { generateRegionFromSource as generateRegion,type TerrainSourceRevision }
 import { makeSeedPath, rootSeedPath, rngFromPath } from '../seedPath';
 import { landSpeedFactor, landDanger, navDC, climbFactorFor } from './routeTerrain';
 import { planFastestRoute, type RoutePlan, type TravelGraph } from '../../travel/routePlanning';
-import { partyExhaustionLevel, exhaustedSpeedMph } from '../../travel/forcedMarch';
+import { partyExhaustionLevel, exhaustedSpeedMph, readTravelFatigue, planForcedMarch } from '../../travel/forcedMarch';
 import { getSeasonalTravelCostMultiplier } from '../../time/seasonContract';
 import { deriveNavDrift } from '../../travel/navDrift';
 import { bestPartyCheckTotal, rollTripEvent } from '../../travel/tripEvents';
@@ -36,12 +36,12 @@ import { rollTravelEncounter } from '../../travel/travelEncounter';
 import { pickTravelEncounterMonsters } from '../../travel/travelEncounterMonsters';
 import { daysOfFood, daysOfWater, tripDaysAndRemainder } from '../../travel/provisioning';
 import { decideTravelProvision } from '../../travel/travelProvisionDecision';
-import { calculateForcedMarchStatus } from '../../travel/TravelCalculations';
 import { BIOMES } from '../../../data/biomes';
 import { getAbilityModifierValue } from '../../../utils/character/statUtils';
 import { restoreAtlasGroundDrilldown } from '../leaf3d/atlasGroundRestore';
 import { localWithDeltas } from '../bridge/groundDeltas';
 import { planLocalTownStreetRoute } from './localTownStreetRoute';
+import { createTownStreetSupport, type TownStreetSupport } from './townStreetTerrain';
 
 type Point = [number, number];
 const FT_PER_M = 1 / 0.3048;
@@ -90,7 +90,8 @@ type LocalTerrainBlockage = 'outside' | 'unsurveyed' | 'water' | 'river';
 /** Keep route admission and its explanation on the same surveyed terrain and
  * crossing footprints. A mapped river corridor is not proof that the player's
  * rendered feet are underwater; Town and regional support can still disagree. */
-function createLocalTerrainAdmission(regions: readonly RegionArtifact[], ownsPoint: (point: Point) => boolean) {
+function createLocalTerrainAdmission(regions: readonly RegionArtifact[], ownsPoint: (point: Point) => boolean,
+  townSupport?: TownStreetSupport) {
   const crossings = [...new Map(regions.flatMap(r => r.crossings ?? []).map(c => [c.id, c])).values()];
   const heightAt = (p: Point): number | null => {
     const r = regions.find(r => p[0] >= r.bounds.x && p[1] >= r.bounds.y && p[0] <= r.bounds.x + r.bounds.width && p[1] <= r.bounds.y + r.bounds.height);
@@ -106,6 +107,12 @@ function createLocalTerrainAdmission(regions: readonly RegionArtifact[], ownsPoi
     const height = heightAt(p);
     if (height == null || !Number.isFinite(height)) return 'unsurveyed';
     if (height < 0.2) return 'water';
+    // Ground mode has a source-authored town channel and exact bridge decks.
+    // Reuse those only on its public streets; all other terrain keeps the
+    // existing regional rules, including ownership and submerged departures.
+    const town = townSupport?.(p);
+    if (town === false) return 'water';
+    if (town === true) return null;
     for (const river of rivers) {
       for (let i = 1; i < river.centerline.length; i++) {
         // One water (2026-10-30): the river's own width on this segment.
@@ -130,8 +137,9 @@ function createLocalTerrainAdmission(regions: readonly RegionArtifact[], ownsPoi
 export function localTerrainEndpointRefusal(
   point: Point, regions: readonly RegionArtifact[], endpoint: 'departure' | 'destination',
   ownsPoint: (point: Point) => boolean = () => true,
+  townSupport?: TownStreetSupport,
 ): string | null {
-  const blockage = createLocalTerrainAdmission(regions, ownsPoint).blockageAt(point);
+  const blockage = createLocalTerrainAdmission(regions, ownsPoint, townSupport).blockageAt(point);
   if (!blockage) return null;
   if (blockage === 'river') return endpoint === 'departure'
     ? 'The local map places your departure inside a river corridor without a recorded crossing. This journey has not started.'
@@ -150,6 +158,7 @@ export function planLocalTerrainRoute(
   origin: Point, destination: Point, regions: readonly RegionArtifact[], speedMph: number,
   speedFactor: number, danger: number, seasonMultiplier: number,
   ownsPoint: (point: Point) => boolean = () => true,
+  townSupport?: TownStreetSupport,
 ): RoutePlan | null {
   const minX = Math.floor((Math.min(origin[0], destination[0]) - PADDING_FT) / STEP_FT) * STEP_FT;
   const minY = Math.floor((Math.min(origin[1], destination[1]) - PADDING_FT) / STEP_FT) * STEP_FT;
@@ -161,7 +170,7 @@ export function planLocalTerrainRoute(
   // Exact bridge/ford approaches keep a narrow crossing usable without widening
   // the river or pretending a coarse grid vertex happens to hit its deck.
   const bridgeEdges = new Map<number, number>();
-  const { heightAt, blockageAt, crossings } = createLocalTerrainAdmission(regions, ownsPoint);
+  const { heightAt, blockageAt, crossings } = createLocalTerrainAdmission(regions, ownsPoint, townSupport);
   for (const c of crossings) {
     const reach = c.spanFt / 2 + 150;
     const a = points.length;
@@ -256,13 +265,16 @@ export function quoteLocalGroundJourney(state: GameState, drilldown: AtlasGround
   const sourceRegions = [...(originRegion ? [originRegion] : []), drilldown.region,
     ...journeyRegions(state.worldSeed, drilldown.atlasCellId, origin, destination, state.worldforgeTerrainRevision)];
   const ownsPoint = (p: Point) => atlas.pack.cells.q?.find(p[0] / FEET_PER_FMG_PIXEL, p[1] / FEET_PER_FMG_PIXEL)?.[2] === drilldown.atlasCellId;
-  const departureRefusal = localTerrainEndpointRefusal(origin, sourceRegions, 'departure', ownsPoint);
-  if (departureRefusal) throw new Error(departureRefusal);
-  const arrivalRefusal = localTerrainEndpointRefusal(destination, sourceRegions, 'destination', ownsPoint);
-  if (arrivalRefusal) throw new Error(arrivalRefusal);
-  const admission = createLocalTerrainAdmission(sourceRegions, ownsPoint);
   const streetPlan = drilldown.local.townPlan
     ? localWithDeltas(drilldown.local, drilldown.local.townPlan, state.worldforgeDeltas ?? []).townPlan : undefined;
+  const townSite = sourceRegions.flatMap(region => region.townSites ?? []).find(site => site.burgId === streetPlan?.burgId);
+  const townSupport = streetPlan && townSite
+    ? createTownStreetSupport(state.worldSeed, townSite, streetPlan, state.townSim?.[townSite.burgId]?.layoutRevision) : undefined;
+  const departureRefusal = localTerrainEndpointRefusal(origin, sourceRegions, 'departure', ownsPoint, townSupport);
+  if (departureRefusal) throw new Error(departureRefusal);
+  const arrivalRefusal = localTerrainEndpointRefusal(destination, sourceRegions, 'destination', ownsPoint, townSupport);
+  if (arrivalRefusal) throw new Error(arrivalRefusal);
+  const admission = createLocalTerrainAdmission(sourceRegions, ownsPoint, townSupport);
   const townRoute = planLocalTownStreetRoute(origin, destination, streetPlan, speed, biomeName,
     getSeasonalTravelCostMultiplier(state.gameTime), point => admission.blockageAt(point) === null, admission.heightAt);
   // A named town or gate is not enough. Only a connected, continuously public
@@ -270,7 +282,7 @@ export function quoteLocalGroundJourney(state: GameState, drilldown: AtlasGround
   // Otherwise retain the same surveyed-country planner and seeded outcomes.
   const planned = townRoute ?? planLocalTerrainRoute(origin, destination, sourceRegions, speed,
     landSpeedFactor(biomeName, null), landDanger(biomeName, null), getSeasonalTravelCostMultiplier(state.gameTime),
-    ownsPoint);
+    ownsPoint, townSupport);
   if (!planned) throw new Error('No walkable route reaches this focus through the surveyed terrain and crossings. Choose another approach.');
   // Regional graph vertices are not Atlas identities. Keep the actual owning
   // cell on every route point handed to travel encounters and source extraction.
@@ -290,11 +302,13 @@ export function quoteLocalGroundJourney(state: GameState, drilldown: AtlasGround
   // not multiply an ordinary walk into dozens of independent ambush rolls.
   const encounterRoute = { ...route, cells: route.cells.length < 2 ? route.cells : [drilldown.atlasCellId, drilldown.atlasCellId], points: [origin, destination] };
   const dangerRoll = rollTravelEncounter(encounterRoute, path);
-  const forced = calculateForcedMarchStatus(totalSeconds / 3600);
+  const fatigue = readTravelFatigue(state);
+  if (!fatigue.known) throw new Error(fatigue.reason);
+  const forced = planForcedMarch(fatigue.minutes, totalSeconds);
   const meta: TravelMeta = { seconds, navDrift, tripEvent,
     destinationCell: { cellId: drilldown.atlasCellId, anchor: { cellId: drilldown.atlasCellId, centerPx: [destination[0] / FEET_PER_FMG_PIXEL, destination[1] / FEET_PER_FMG_PIXEL] }, name: drilldown.focus.label },
     provision: { rationsToSpend: decision.rationsToSpend, waterToSpend: decision.waterToSpend, remainderMinutes },
-    ...(forced.isForcedMarch && forced.constitutionSaveDC > 0 ? { forcedMarch: { hours: totalSeconds / 3600, saveDC: forced.constitutionSaveDC } } : {}),
+    ...(forced ? { forcedMarch: forced } : {}),
     ...(dangerRoll.encounter ? { encounterMessage: 'Danger interrupts your journey.', encounter: { kind: 'land-route-ambush' as const, monsters: pickTravelEncounterMonsters(route, path), routeCells: route.cells } } : {}),
   };
   const key = JSON.stringify([state.worldforgeTerrainRevision ?? 2, path, origin, destination, state.party.map(p => [p.id, p.hp, p.conditions]), state.inventory, state.travelMinutesRemainder, meta,

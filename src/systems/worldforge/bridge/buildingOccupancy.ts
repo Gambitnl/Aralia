@@ -11,11 +11,13 @@
  *   - otherwise → the claimed room's `anchor` cell center, `(cx+0.5)*5` feet,
  *     which is GUARANTEED inside the (possibly L-shaped) room.
  *
- * Determinism: the family is resolved through {@link householdForPlot} — the
- * SAME source briefForPlot uses to design the house — so the members who STAND
- * here are exactly the family the building was BUILT for; and computeOccupancy
- * is itself RNG-free. Identical (plot, seedPath, hour) always yields identical
- * output.
+ * Fresh and preview families come from householdForPlot. When normal play
+ * explicitly supplies a complete canonical population, unobserved household
+ * schedules instead use those saved people, ages, ancestry and home addresses.
+ * The blueprint, possessions and observed household sources stay unchanged.
+ * Extra residents can expose a real bed/room shortage; this does not certify
+ * that the existing house fits them. Sparse legacy overlays keep old behavior.
+ * Identical source, population, day and hour produce identical RNG-free output.
  *
  * A public house (a plan with a `common-room`) also emits evening PATRON rows.
  * They share the OccupantDaySchedule shape so nothing downstream needs a
@@ -28,9 +30,9 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 05/11/2026, 11:29:02
- * Dependents: components/World3D/residentInteriorMotion.ts, systems/world3d/buildingSceneModel.ts, systems/world3d/types.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/institutionOccupancy.ts, systems/worldforge/bridge/shopKeeperOccupancy.ts
- * Imports: 13 files
+ * Last Sync: 08/11/2026, 23:45:12
+ * Dependents: components/World3D/residentInteriorMotion.ts, components/World3D/staffWorkplaceAdmission.ts, systems/world3d/buildingSceneModel.ts, systems/world3d/types.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/institutionOccupancy.ts, systems/worldforge/bridge/shopKeeperOccupancy.ts, systems/worldforge/bridge/staffOccupancy.ts, systems/worldforge/town/townBuildingVisit.ts
+ * Imports: 16 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -49,8 +51,11 @@ import { readObservedBuildingSource, buildingPlanSignature } from '../interior/b
 import {privateRoomDoorSpecs,PRIVATE_PURPOSES} from '../interior/doors';
 import {blueprintSiteOrigin} from '../interior/blueprintTypes';
 import {siteDoorId} from './sitePartTransform';
-import { householdForPlot, householdMemberIdentity } from '../town/householdBrief';
+import { householdForPlot, householdMemberIdentity, householdMemberSlot } from '../town/householdBrief';
 import type { Household } from '../town/household';
+import type {TownLifeState} from '../roster/agentLife';
+import {ageOf} from '../townsim/townSim';
+import {residentAgeBand,type ResidentAgeBandPolicy} from '../townsim/lifespans';
 import type { TownPlotPopulation } from '../town/townEngine';
 import {publicHouseWorkRoleForOwner} from '../roster/workHours';
 
@@ -111,7 +116,7 @@ export interface ResidentPrivateDoorAccess {
 export function residentPrivateDoorAccess(plan:BlueprintPlan,household:Household,claims:readonly RoomClaim[],memberIndex:number):ResidentPrivateDoorAccess|undefined{
   if(plan.doorLeafProfile===undefined)return;
   const specs=privateRoomDoorSpecs(plan),memberId=householdMemberIdentity(household,memberIndex);
-  const tag=memberId.slice(household.homeId.length+1),owned=claims.filter(claim=>claim.slotTag===tag);
+  const tag=householdMemberSlot(household,memberIndex),owned=claims.filter(claim=>claim.slotTag===tag);
   if(owned.length>1)throw new Error('A resident private door needs one original room claim.');
   const origin=blueprintSiteOrigin(plan);
   const doors=specs.filter(spec=>owned.some(claim=>claim.level===spec.level&&claim.roomId===spec.roomId)).map(spec=>({
@@ -253,6 +258,58 @@ export function occupationForMember(
   return 'resident';
 }
 
+/** Registered towns supply their complete population explicitly. Their live
+ * household view must not invent the extra children in a newer generator or
+ * lose an established member just because that generator made fewer slots.
+ * Original households and TownSim records are never changed by this view.
+ */
+export function householdFromTownLife(generated:Household,life:TownLifeState|undefined,day:number,ageBandPolicy:ResidentAgeBandPolicy='ancestry'):Household {
+  if(!life?.canonicalPopulation)return generated;
+  const urbanHome=/^b([0-9]+)$/.exec(generated.homeId);
+  // Non-urban sources own their home-to-person join; a farm/custom key is not
+  // a numeric village plot. Preserve that source rather than guessing a plot.
+  if(!urbanHome)return generated;
+  const homePlotId=Number(urbanHome[1]);
+  const originals=generated.members.map((member,index)=>({member,key:householdMemberIdentity(generated,index)}));
+  const residents=Object.values(life.villagers).filter(person=>person.homePlotId===homePlotId
+    &&person.bornDay<=day&&(person.diedDay===undefined||person.diedDay>day))
+    .sort((left,right)=>left.occupantId-right.occupantId);
+  const keys=new Set<string>();
+  const savedKeys=new Set(residents.flatMap(person=>person.householdMemberId?[person.householdMemberId]:[]));
+  const members:Household['members']=residents.flatMap(person=>{
+    const source=person.householdMemberId
+      ?originals.find(entry=>entry.key===person.householdMemberId&&entry.member.name===person.name)
+      :residents.filter(other=>other.name===person.name).length===1
+        &&originals.filter(entry=>entry.member.name===person.name&&!savedKeys.has(entry.key)).length===1
+          ?originals.find(entry=>entry.member.name===person.name&&!savedKeys.has(entry.key)):undefined;
+    // Unkeyed legacy people remain in the canonical street roster. Without an
+    // exact original home/name join, do not manufacture a family slot, bedroom
+    // right or household identity for them. Their interior join stays open.
+    if(!person.householdMemberId&&!source)return [];
+    const memberId=person.householdMemberId??source!.key;
+    if(keys.has(memberId))throw new Error(`The saved household ${generated.homeId} repeats resident ${memberId} at occupant ${person.occupantId}.`);
+    keys.add(memberId);
+    const localRole=memberId.startsWith(generated.homeId+':')?memberId.slice(generated.homeId.length+1).split(':')[0]:undefined;
+    const roles:Household['members'][number]['role'][]=['head','spouse','child','elder','kin','lodger','servant'];
+    // A shared address alone does not prove kinship. A moved person without a
+    // matching family source is a co-resident, not invented blood relation.
+    // A recorded parent in this home proves a moved child's relationship;
+    // a mere shared address still proves none. Retained old projections stay exact.
+    const childHere=person.agePolicy==='ancestry-lifespan-v1'
+      &&person.parentIds?.some(id=>residents.some(parent=>parent.occupantId===id));
+    const role=source?.member.role??(childHere?'child':roles.includes(localRole as typeof roles[number])?localRole as typeof roles[number]:'lodger');
+    const age=ageOf(person,day),race=person.race??source?.member.race;
+    if(!race)throw new Error('The saved resident ancestry is unresolved.');
+    return [{...(source?.member??{occupation:''}),memberId,name:person.name,role,age,
+      // Household stations and street routines share the same adulthood rule;
+      // a saved child's ownership/occupation is not permission to work.
+      ageBand:residentAgeBand(age,race,person.agePolicy??ageBandPolicy),race}];
+  });
+  const head=members.find(member=>member.role==='head');
+  return {...generated,members,ancestry:head?.race??generated.ancestry,
+    summary:`Residents of ${generated.homeId}: ${members.map(member=>member.name).join(', ') || 'none'}.`};
+}
+
 /**
  * The FULL-DAY occupancy schedule for one town plot: for every hour, which
  * windows glow and whether the hearth is lit, plus each home member's station
@@ -276,6 +333,7 @@ export function occupancyScheduleForPlot(
   seedPath: SeedPath,
   townSeed: SeedPath,
   precomputedBlueprint?: BlueprintPlan,
+  lifeContext?:{life?:TownLifeState;day:number;ageBandPolicy?:ResidentAgeBandPolicy},
 ): PlotOccupancySchedule | undefined {
   const retained = plotInput.retainedSource ? readObservedBuildingSource(plotInput.retainedSource, plotInput.id,
     plotInput.eventLog as import('../interior/blueprintTypes').BuildingEventHistory | undefined, seedPath) : undefined;
@@ -283,7 +341,12 @@ export function occupancyScheduleForPlot(
     worksAtHome: retained.plan.household?.worksAtHome ?? false} : undefined)
     : householdForPlot(plotPop, allPlots, townSeed);
   if (!resolved) return undefined;
-  const { household, worksAtHome } = resolved;
+  const { worksAtHome } = resolved;
+  // An observed household is an established source with its own compatibility
+  // boundary. Keep it exact here; this projection repairs unobserved normal
+  // generation, not a silent migration of an accepted building or family.
+  const household=retained?resolved.household
+    :householdFromTownLife(resolved.household,lifeContext?.life,lifeContext?.day??0,lifeContext?.ageBandPolicy);
 
   // Production now resolves the canonical plan once before its schedule and 3D
   // projections fan out. Standalone callers still resolve here, preserving the

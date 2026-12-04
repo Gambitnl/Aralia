@@ -32,6 +32,20 @@ describe('initAgentMinds', () => {
 });
 
 describe('decisions are need-driven', () => {
+  it('does not send retired owners or children to a retained workplace or pay them wages', () => {
+    for (const person of [worker(1, { retired: true }), worker(1, { ageBand: 'child' })]) {
+      const before = structuredClone(person);
+      const mind: AgentMind = { occupantId: 1, needs: { energy: 90, satiety: 90, social: 90, wealth: 40 },
+        activity: 'home', targetPlotId: 10, socialized: false };
+      for (let hour = 7; hour < 18; hour++) {
+        const result = step([mind], [person], hour, .1)[0];
+        expect(result.activity).not.toBe('work');
+        expect(result.needs.wealth).toBeLessThanOrEqual(40);
+      }
+      expect(person).toEqual(before);
+      expect(person.workPlotId).toBe(20);
+    }
+  });
   it('an exhausted agent chooses to sleep even at midday', () => {
     const occ = [worker(1)];
     const minds: AgentMind[] = [{ occupantId: 1, needs: { energy: 5, satiety: 80, social: 80, wealth: 50 }, activity: 'home', targetPlotId: 10, socialized: false }];

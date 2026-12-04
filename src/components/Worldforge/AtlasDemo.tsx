@@ -1,13 +1,15 @@
 /**
- * This component provides an interactive developer dashboard to test and explore
- * the procedural world generation engine.
+ * This component hosts the playable Atlas/Region/Local survey hierarchy and
+ * the standalone cartographer's generation controls.
  *
  * It provides inputs for configuring world seed, heightmap template, and cell density,
- * triggers the procedural generation pipeline synchronously, and displays the map output
- * inside the canonical AtlasSvgView viewport. It also supports descending (clicking)
- * into a refined L1 local region view for any selected land cell.
+ * Standalone controls can generate a world. Embedded play reuses the journey's
+ * canonical source and never regenerates it. Exact inspected frames and cameras
+ * survive returns and tab reloads as UI preferences, separate from accepted feet,
+ * gameplay saves and actual travel. Region/Local rebuilding uses the same recipes
+ * for explicit selection and preference restoration.
  *
- * Called by: Dev sandbox, orchestrator proof rigs, or game setup screens.
+ * Called by: PlayingScreen's Atlas view, the dev sandbox and survey proof rigs.
  * Depends on:
  *   - generateAtlas.ts (L0 atlas generator)
  *   - generateRegion.ts (L1 region generator)
@@ -20,9 +22,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 02/11/2026, 18:02:39
+ * Last Sync: 08/11/2026, 18:25:07
  * Dependents: components/screens/PlayingScreen.tsx
- * Imports: 25 files
+ * Imports: 33 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -31,36 +33,42 @@
  */
 // @dependencies-end
 
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Sparkles, Dices, Settings, Activity, Layers, Map, ArrowLeft, Info, HelpCircle, Menu, PanelLeftClose, MapPin } from "lucide-react";
 import { generateFmgAtlas, type FmgAtlasResult } from "../../systems/worldforge/fmg/generateAtlas";
 import { generateFmgWorld } from "../../systems/worldforge/fmg/generateWorld";
 import { heightmapTemplates } from "../../systems/worldforge/fmg/heightmap-templates";
-import { generateRegionFromSource as generateRegion } from "../../systems/worldforge/region/terrainSource";
-import { generateLocal } from "../../systems/worldforge/local/generateLocal";
-import { rootSeedPath } from "../../systems/worldforge/seedPath";
+import {CURRENT_TERRAIN_REVISION} from "../../systems/worldforge/region/terrainSource";
+import {createAtlasSurveyRegion,createAtlasSurveyLocal,atlasSurveyCellBoundary} from '../../systems/worldforge/leaf3d/atlasSurveyArtifacts';
+import {CURRENT_TOWN_LAYOUT_REVISION} from '../../systems/worldforge/town/townLayoutRevision';
+import {readSurveyBrowsing,writeSurveyBrowsing,restoreSurveyBrowsing,retainRejectedSurveyBrowsing,surveyBrowsingKey,surveyViewportKey,
+  type SurveyBrowsingScope,type SurveyBrowsingState,type AtlasCamera,type SurveyCamera} from './surveyBrowsingState';
+import {localSurveyRefusal, type SurveyBoundaryPoints} from "../../systems/worldforge/local/localSurveyWindow";
+import {readTownSurveySurface} from "../../systems/worldforge/town/townSurveySurface";
 import { FEET_PER_FMG_PIXEL } from "../../systems/worldforge/adapter/atlasArtifact";
 import type { LocalArtifact, RegionArtifact } from "../../systems/worldforge/artifacts";
 import type { AtlasOverlayMode } from "./atlasDraw";
 import AtlasSvgView from "./AtlasSvgView";
 import RegionMapView from "./RegionMapView";
+import {buildLocalGeography} from '../../systems/worldforge/local/localGeography';
+import {buildRegionalGeography} from '../../systems/worldforge/region/regionalGeography';
 import LocalMapView from "./LocalMapView";
+import type { MapViewportMemory } from "./mapViewportMemory";
 import WorldforgeGroundDrilldown from "./WorldforgeGroundDrilldown";
 import CellInfoPanel from "./CellInfoPanel";
 import { describeCell } from "../../systems/worldforge/cellInfo";
 import { type OverlayMarker } from "./overlay";
 import {
-  canonicalTownSiteForLocal,
   worldforgeSeedString,
 } from "../../systems/worldforge/bridge/legacySubmapBridge";
 import { useOffThreadBridgeAtlas } from "./useOffThreadBridgeAtlas";
-import { canonicalArtifactTownForSiteFromAtlas } from "../../systems/worldforge/town/canonicalTown";
 import {
   artifactsForAtlasGroundDrilldown,
   buildAtlasGroundDrilldown,
   type AtlasGroundDrilldown,
   type GroundFocus,
 } from "../../systems/worldforge/leaf3d/atlasGroundDrilldown";
+import {consumeTerrainSurvey,subscribeTerrainSurvey,type TerrainSurveyRequest} from './mapFocusSignal';
 import { useOptionalGameState } from "../../state/GameContext";
 import { acceptedGroundPoint, quoteLocalGroundJourney, type LocalJourneyQuote } from "../../systems/worldforge/travel/localGroundJourney";
 import { LocalJourneyPreview } from "./LocalJourneyPreview";
@@ -109,6 +117,35 @@ export const atlasDemoBreadcrumbIdentityClassName =
 export const atlasDemoBreadcrumbHintClassName =
   "flex max-w-full items-start gap-1.5 text-[10px] text-gray-500 sm:items-center";
 
+/**
+ * Keep the Atlas Options drawer clear of the Map/Globe switcher, zoom controls,
+ * and Find Me button in world-map mode while preserving top-left anchoring in
+ * Region/Local views that do not render those controls.
+ */
+export function atlasDemoOptionsSectionClassName(
+  viewMode: 'atlas' | 'region' | 'local' | 'ground',
+): string {
+  const position =
+    viewMode === 'atlas'
+      ? 'top-2 left-36 right-2 sm:top-2 sm:left-48 sm:right-auto'
+      : 'top-2 left-2 right-2 sm:top-3 sm:left-3 sm:right-auto';
+  return `absolute ${position} z-30 flex max-h-[calc(100%-1rem)] flex-col gap-2 pointer-events-none sm:w-80 sm:max-h-[calc(100%-1.5rem)]`;
+}
+
+/**
+ * Offset the top-right hierarchy breadcrumb strip clear of the Atlas Layers Menu
+ * button in world-map mode, preserving existing phone and Region/Local layouts.
+ */
+export function atlasDemoBreadcrumbPlacementClassName(
+  viewMode: 'atlas' | 'region' | 'local' | 'ground',
+  embeddedInGame: boolean,
+): string {
+  const parts = [atlasDemoBreadcrumbClassName];
+  if (viewMode === 'atlas') parts.push('sm:right-28');
+  if (embeddedInGame && viewMode === 'atlas') parts.push('max-sm:left-28 max-sm:top-28');
+  return parts.join(' ');
+}
+
 export interface AtlasHierarchyCrumb {
   tier: 'world' | 'cell' | 'region' | 'local' | 'town' | 'ground';
   label: string;
@@ -137,7 +174,7 @@ export function atlasHierarchyCrumbs(input: {
     { tier: 'cell', label: `Cell #${selectedCellId}`, current: false },
     { tier: 'region', label: 'Region', current: viewMode === 'region' },
   );
-  if (!local) return crumbs;
+  if (!local || viewMode === 'region' || viewMode === 'atlas') return crumbs;
 
   crumbs.push({ tier: 'local', label: 'Local', current: viewMode === 'local' && !local.townPlan });
   if (local.townPlan) {
@@ -227,6 +264,17 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
   discoveredHiddenSites = [],
 }) => {
   const gameContext = useOptionalGameState();
+  const leaderId=gameContext?.state.party[0]?.id;
+  const acceptedAddress=JSON.stringify(gameContext?.state.atlasGroundAddress??null);
+  const terrainRevision=gameContext?.state.worldforgeTerrainRevision??CURRENT_TERRAIN_REVISION;
+  const browsingScope=useMemo<SurveyBrowsingScope|null>(()=>embeddedInGame&&worldSeed!=null&&leaderId&&gameContext?.state.worldSeed===worldSeed
+    ?{worldSeed,leaderId,terrainRevision,acceptedAddress}:null,[embeddedInGame,worldSeed,leaderId,terrainRevision,acceptedAddress,gameContext?.state.worldSeed]);
+  const browsingKey=browsingScope?surveyBrowsingKey(browsingScope):null;
+  const browsingStorage=useMemo(()=>{try{return browsingKey&&typeof window!=='undefined'?window.sessionStorage:null;}catch{return null;}},[browsingKey]);
+  const browsingSnapshot=useMemo(()=>({current:null as SurveyBrowsingState|null,canWrite:!!browsingStorage}),[browsingKey,browsingStorage]);
+  const browsingBootKey=useRef<string|null>(null);
+  const [browsingReadyKey,setBrowsingReadyKey]=useState<string|null>(null);
+  const browsingReady=browsingKey===null||browsingReadyKey===browsingKey;
   const [pendingJourney, setPendingJourney] = useState<{ drilldown: AtlasGroundDrilldown; quote: LocalJourneyQuote } | null>(null);
   // TransitionController unmounts Atlas while 3D owns the viewport. Seed the
   // remounted cartographer from the transient receipt so return opens the exact
@@ -244,6 +292,7 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
   // Cell selected for inspection on the atlas (drives the CellInfoPanel). Kept
   // distinct from selectedCellId, which tracks the descended region cell.
   const [inspectCellId, setInspectCellId] = useState<number | null>(null);
+  const [regionAnchorBurgId, setRegionAnchorBurgId] = useState<number | undefined>(groundReturnReceipt?.regionAnchorBurgId);
   const [regionArtifact, setRegionArtifact] = useState<RegionArtifact | null>(
     initialHierarchy.regionArtifact,
   );
@@ -251,6 +300,30 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
     initialHierarchy.localArtifact,
   );
   const [isGeneratingLocal, setIsGeneratingLocal] = useState<boolean>(false);
+  // Cameras are keyed by exact source windows, not fresh artifact objects.
+  // The same immutable source can be rebuilt on revisit without losing its view.
+  const viewportCache=useMemo(()=>new globalThis.Map<string,MapViewportMemory<unknown>>(),[worldSeed,browsingKey]);
+  const localRecipes=useRef(new WeakMap<LocalArtifact,number>());
+  function localRecipe(local:LocalArtifact):number|undefined {
+    if(!local.townPlan)return undefined;
+    let revision=localRecipes.current.get(local);
+    if(revision===undefined){revision=gameContext?.state.townSim?.[local.townPlan.burgId]?.layoutRevision??CURRENT_TOWN_LAYOUT_REVISION;localRecipes.current.set(local,revision);}
+    return revision;
+  }
+  function memoryFor<T>(key:string|null):MapViewportMemory<T>{
+    if(key===null)return {};
+    let memory=viewportCache.get(key);if(!memory)memory={};
+    // Access order keeps recent children when the tab cache reaches its limit.
+    viewportCache.delete(key);viewportCache.set(key,memory);
+    if(viewportCache.size>24)viewportCache.delete(viewportCache.keys().next().value!);
+    return memory as MapViewportMemory<T>;
+  }
+  const regionMemoryKey=(region:RegionArtifact,anchor?:number)=>surveyViewportKey('region',region.seedPath,region.bounds,anchor);
+  const localMemoryKey=(local:LocalArtifact,region:RegionArtifact,anchor?:number)=>regionMemoryKey(region,anchor)+'|'+surveyViewportKey('local',local.seedPath,local.bounds)
+    +'|town:'+String(local.townPlan?.burgId??'none')+':'+String(localRecipe(local)??'none');
+  const atlasViewMemory=memoryFor<AtlasCamera>('atlas');
+  const regionViewMemory=memoryFor<SurveyCamera>(regionArtifact?regionMemoryKey(regionArtifact,regionAnchorBurgId):null);
+  const localViewMemory=memoryFor<SurveyCamera>(localArtifact&&regionArtifact?localMemoryKey(localArtifact,regionArtifact,regionAnchorBurgId):null);
   const [groundDrilldown, setGroundDrilldown] = useState<AtlasGroundDrilldown | null>(null);
 
   // Generation configurations
@@ -311,6 +384,7 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
   // style) so the canvas gets the full area.
   const workspaceRef = useRef<HTMLElement | null>(null);
   const [mapSize, setMapSize] = useState<{ width: number; height: number }>({ width: 960, height: 540 });
+  const [measuredSurveyTier,setMeasuredSurveyTier]=useState<string|null>(null);
   // Gameplay starts with the map controls visible: the expanded explanation
   // covers Find Me. Options remains available; the standalone cartographer
   // keeps its expanded desktop guidance and collapsed phone sheet.
@@ -318,18 +392,19 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
     !embeddedInGame && (typeof window === "undefined" || window.innerWidth >= 640)
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = workspaceRef.current;
     if (!el) return;
     const measure = () => {
       const rect = el.getBoundingClientRect();
       setMapSize(measureAtlasDemoMapSize(rect));
+      setMeasuredSurveyTier(viewMode);
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [viewMode]);
 
   // requestAnimationFrame loop to tick time for marker movements
   useEffect(() => {
@@ -420,6 +495,31 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
   // Live wayfinding uses the same canonical cell site as MapPane. Supplying
   // the existing player marker also enables AtlasSvgView's normal Find Me
   // control. Demo entities remain separate and never stand in for the party.
+  // The cell polygon and the square survey are different boundaries. Keep
+  // the source polygon visible without clipping away legitimate town context.
+  const parentCellBoundary = useMemo<SurveyBoundaryPoints | undefined>(() => {
+    if (!atlas || selectedCellId == null) return undefined;
+    return atlasSurveyCellBoundary(atlas,selectedCellId);
+  }, [atlas, selectedCellId]);
+  // This refines the actual measured survey, while the separate Area Sketch
+  // remains illustrative. No generated physical artifact or accepted source changes.
+  const regionalGeography=useMemo(()=>atlas&&regionArtifact
+    ?buildRegionalGeography(atlas,worldSeed??(parseInt(seed.replace(/\D/g,''))||42),regionArtifact):undefined,
+    [atlas,worldSeed,seed,regionArtifact]);
+  const inspectedTownBurgId = localArtifact?.townPlan?.burgId;
+  const inspectedTownLayout = inspectedTownBurgId == null ? undefined : gameContext?.state.townSim?.[inspectedTownBurgId]?.layoutRevision;
+  const inspectedTownSource=inspectedTownBurgId==null?undefined:gameContext?.state.townSim?.[inspectedTownBurgId]?.observedTownSource;
+  const townSurface = useMemo(() => {
+    // Only a canonical game atlas can use the canonical ground producer.
+    // Custom standalone worlds retain their own renderer rather than borrowing
+    // an unrelated bridge world's burg with the same numeric id.
+    if (!embeddedInGame || worldSeed == null || !regionArtifact || inspectedTownBurgId == null) return undefined;
+    const site = regionArtifact.townSites.find(site => site.burgId === inspectedTownBurgId);
+    return site ? readTownSurveySurface(worldSeed, site, inspectedTownLayout, regionArtifact,inspectedTownSource) : undefined;
+  }, [embeddedInGame, worldSeed, regionArtifact, inspectedTownBurgId, inspectedTownLayout,inspectedTownSource]);
+  const localGeography=useMemo(()=>regionalGeography&&localArtifact
+    ?buildLocalGeography(regionalGeography,localArtifact,townSurface):undefined,
+    [regionalGeography,localArtifact,townSurface]);
   const playerAtlasCellId = embeddedInGame ? gameContext?.state.playerCell?.cellId : undefined;
   const playerAtlasMarker = useMemo(() => {
     if (!atlas || playerAtlasCellId == null) return null;
@@ -482,6 +582,7 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
         // and roads were empty by construction. ~1 s extra, paid once.
         const result = generateFmgWorld(seed, options);
         const t1 = performance.now();
+        delete atlasViewMemory.view;
         setAtlas(result);
         setGenTimeMs(t1 - t0);
       } catch (err) {
@@ -520,7 +621,7 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
   }, [atlas, seed, cellsDesired, template]);
 
   // Click handler to descend into region (L0 -> L1)
-  const handleCellClick = (cellId: number) => {
+  const handleCellClick = (cellId: number, sourceBurgId?: number) => {
     if (!atlas) return;
     const height = atlas.pack.cells.h[cellId];
     if (height < 20) {
@@ -533,18 +634,16 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
     setIsGeneratingRegion(true);
     setTimeout(() => {
       try {
-        const seedNum = parseInt(seed.replace(/\D/g, "")) || 42;
-        // Pass the civilization world through so the region inherits town
-        // sites + roads (it clips them to its window like rivers).
-        const worldResult = (atlas.pack as unknown as { states?: unknown[] }).states
-          ? (atlas as Parameters<typeof generateRegion>[3]["world"])
-          : undefined;
-        const regionData = generateRegion(atlas, cellId, rootSeedPath(seedNum), {
-          feetPerPixel: FEET_PER_FMG_PIXEL,
-          resolutionFt: 100, // L1 standard target
-          world: worldResult,
-        }, embeddedInGame ? gameContext?.state.worldforgeTerrainRevision : undefined);
+        const seedNum = embeddedInGame && worldSeed != null
+          ? worldSeed : parseInt(seed.replace(/\D/g, "")) || 42;
+        const regionData=createAtlasSurveyRegion(atlas,seedNum,cellId,{sourceBurgId,
+          terrainRevision:embeddedInGame?gameContext?.state.worldforgeTerrainRevision:undefined});
+        setRegionAnchorBurgId(sourceBurgId);
         setRegionArtifact(regionData);
+        // A new Region survey replaces only the inspected child lineage.
+        // Keep cached cameras and App's accepted ground receipt untouched.
+        setLocalArtifact(null);
+        setGroundDrilldown(null);
         setSelectedCellId(cellId);
         setInspectCellId(null); // descending supersedes the inspect panel
         setViewMode("region");
@@ -559,34 +658,19 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
   // Descend region → L2 local: click point (feet) anchors a 3,000 ft window
   const handleRegionDescend = (xFt: number, yFt: number) => {
     if (!regionArtifact || selectedCellId === null) return;
+    // Refuse new unsurveyed/foreign-center windows; never snap their center or
+    // change historical saved-window reconstruction to disguise missing terrain.
+    const refusal = localSurveyRefusal(regionArtifact.bounds, xFt, yFt, parentCellBoundary);
+    if (refusal) { setHintMessage(refusal); return; }
+    setHintMessage(null);
 
     setIsGeneratingLocal(true);
     setTimeout(() => {
       try {
-        const biomeId =
-          (atlas?.pack.cells as unknown as { biome?: ArrayLike<number> }).biome?.[selectedCellId] ?? 6;
-        const generatedLocal = generateLocal(
-          regionArtifact,
-          { x: xFt, y: yFt },
-          regionArtifact.seedPath,
-          { biomeId: Number(biomeId) },
-        );
-        const townSite = canonicalTownSiteForLocal(regionArtifact, generatedLocal);
-        const canonicalWorldSeed = worldSeed ?? (parseInt(seed.replace(/\D/g, "")) || 42);
-        // Retain the exact canonical plan and its Atlas-owned identity in L2.
-        // Ground's adapter calls the same function, so Local footprints, roads,
-        // landmark roles, architecture palette, and source name correspond.
-        const localData = townSite && atlas
-          ? {
-              ...generatedLocal,
-              townPlan: canonicalArtifactTownForSiteFromAtlas(
-                atlas,
-                canonicalWorldSeed,
-                townSite,
-                embeddedInGame ? gameContext?.state.townSim?.[townSite.burgId]?.layoutRevision : undefined,
-              ).plan,
-            }
-          : generatedLocal;
+        if(!atlas)throw Error('The source atlas is unavailable.');
+        const canonicalWorldSeed=worldSeed??(parseInt(seed.replace(/\D/g,''))||42);
+        const localData=createAtlasSurveyLocal(atlas,canonicalWorldSeed,selectedCellId,regionArtifact,{x:xFt,y:yFt},embeddedInGame?gameContext?.state.townSim:undefined);
+        if(localData.townPlan)localRecipes.current.set(localData,gameContext?.state.townSim?.[localData.townPlan.burgId]?.layoutRevision??CURRENT_TOWN_LAYOUT_REVISION);
         setLocalArtifact(localData);
         setViewMode("local");
       } catch (err) {
@@ -597,10 +681,66 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
     }, 50);
   };
 
-  // Ascend local → L1 region
+  const pendingTerrainSurvey=useRef<TerrainSurveyRequest|null>(null);
+  const [terrainSurveyTick,setTerrainSurveyTick]=useState(0);
+  useEffect(()=>{
+    if(!embeddedInGame)return;
+    const receive=()=>{const request=consumeTerrainSurvey();if(request){pendingTerrainSurvey.current=request;setTerrainSurveyTick(t=>t+1);}};
+    const unsubscribe=subscribeTerrainSurvey(receive);receive();return unsubscribe;
+  },[embeddedInGame]);
+  useEffect(()=>{
+    const request=pendingTerrainSurvey.current;
+    // During a world change, the old display atlas can remain in component
+    // state until the worker finishes. It cannot satisfy a new-world request.
+    if(!request||!atlas||atlas!==gameAtlas.atlas)return;
+    pendingTerrainSurvey.current=null;
+    if(!embeddedInGame||request.worldSeed!==worldSeed)return;
+    if(!Number.isInteger(request.cellId)||!atlas.pack.cells.p[request.cellId]||!(atlas.pack.cells.h[request.cellId]>=20)){
+      setHintMessage('This area has no land survey. Your position is unchanged.');return;
+    }
+    // Enter the same source-owned Region used by a normal cell/town survey.
+    // No ground focus, walking callback or gameplay dispatch runs here.
+    // A new explicit inspection always wins over stored browsing preferences.
+    if(browsingKey){browsingBootKey.current=browsingKey;setBrowsingReadyKey(browsingKey);}
+    setPendingJourney(null);setInspectCellId(null);
+    handleCellClick(request.cellId,request.sourceBurgId);
+  },[atlas,gameAtlas.atlas,worldSeed,embeddedInGame,terrainSurveyTick,browsingKey]);
+
+  useEffect(()=>{
+    if(!browsingScope||!browsingKey||browsingBootKey.current===browsingKey||!atlas||atlas!==gameAtlas.atlas||pendingTerrainSurvey.current)return;
+    browsingBootKey.current=browsingKey;
+    const fallback=atlasHierarchyForGroundReturn(groundReturnReceipt?.worldSeed===worldSeed?groundReturnReceipt:null);
+    let hierarchy:ReturnType<typeof restoreSurveyBrowsing>={tier:fallback.viewMode,cellId:fallback.selectedCellId,sourceBurgId:groundReturnReceipt?.regionAnchorBurgId,region:fallback.regionArtifact,local:fallback.localArtifact};
+    try{
+      if(browsingStorage){
+        const read=readSurveyBrowsing(browsingStorage,browsingScope);browsingSnapshot.canWrite=read.canWrite;
+        if(read.status==='rejected')setHintMessage('The saved map view is unavailable. Your location is unchanged.');
+        if(read.status==='ready'){
+          try{
+            hierarchy=restoreSurveyBrowsing(atlas,read.state,gameContext?.state.townSim);
+            if(hierarchy.local?.townPlan&&read.state.local?.town)localRecipes.current.set(hierarchy.local,read.state.local.town.layoutRevision);
+            for(const entry of read.state.visitedCameras??[])viewportCache.set(entry.key,entry.camera);
+            if(read.state.atlasCamera)viewportCache.set('atlas',read.state.atlasCamera);
+            if(hierarchy.region&&read.state.regionCamera)viewportCache.set(regionMemoryKey(hierarchy.region,hierarchy.sourceBurgId),read.state.regionCamera);
+            if(hierarchy.local&&hierarchy.region&&read.state.localCamera)viewportCache.set(localMemoryKey(hierarchy.local,hierarchy.region,hierarchy.sourceBurgId),read.state.localCamera);
+          }catch{
+            browsingSnapshot.canWrite=retainRejectedSurveyBrowsing(browsingStorage,browsingScope);
+            setHintMessage('The saved map view no longer matches this area. Your location is unchanged.');
+          }
+        }
+      }
+    }finally{
+      // Only UI state changes here. Accepted ground/party state stays in App.
+      setViewMode(hierarchy.tier);setSelectedCellId(hierarchy.cellId);setRegionAnchorBurgId(hierarchy.sourceBurgId);
+      setRegionArtifact(hierarchy.region);setLocalArtifact(hierarchy.local);setBrowsingReadyKey(browsingKey);
+    }
+  },[browsingScope,browsingKey,browsingStorage,browsingSnapshot,atlas,gameAtlas.atlas,groundReturnReceipt,worldSeed]);
+
+  // Keep the exact inspected child while showing its parent. Reopening it
+  // must not depend on another approximate screen click or change party feet.
+  // A new Region/world selection still clears this child through its owner.
   const handleLocalAscend = () => {
     setViewMode("region");
-    setLocalArtifact(null);
   };
 
   const handleEnterGround = (focus: GroundFocus) => {
@@ -608,6 +748,7 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
     const canonicalWorldSeed = worldSeed ?? (parseInt(seed.replace(/\D/g, "")) || 42);
     const drilldown = buildAtlasGroundDrilldown({
       worldSeed: canonicalWorldSeed,
+      regionAnchorBurgId,
       atlasCellId: selectedCellId,
       region: regionArtifact,
       local: localArtifact,
@@ -651,6 +792,7 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
   const handleAscend = () => {
     setViewMode("atlas");
     setSelectedCellId(null);
+    setRegionAnchorBurgId(undefined);
     setInspectCellId(null);
     setRegionArtifact(null);
     setLocalArtifact(null);
@@ -663,6 +805,24 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
     if (embeddedInGame) return;
     handleGenerate();
   }, []);
+
+  useLayoutEffect(()=>{
+    // Capture only committed UI. Mutable camera holders keep later pan/zoom
+    // available to pagehide without dispatching gameplay or saving a position.
+    if(!browsingScope||!browsingReady||isGeneratingRegion||isGeneratingLocal||viewMode==='ground')return;
+    browsingSnapshot.current={version:1,scope:browsingScope,tier:viewMode,
+      ...(viewMode!=='atlas'&&regionArtifact&&selectedCellId!==null?{region:{cellId:selectedCellId,sourceBurgId:regionAnchorBurgId,seedPath:regionArtifact.seedPath,bounds:regionArtifact.bounds}}:{}),
+      ...((viewMode==='local'||viewMode==='region')&&localArtifact?{local:{seedPath:localArtifact.seedPath,bounds:localArtifact.bounds,
+        ...(localArtifact.townPlan?{town:{burgId:localArtifact.townPlan.burgId,layoutRevision:localRecipe(localArtifact)!}}:{})}}:{}),
+      atlasCamera:atlasViewMemory,regionCamera:regionViewMemory,localCamera:localViewMemory,
+      visitedCameras:Array.from(viewportCache,([key,camera])=>({key,camera:camera as MapViewportMemory<AtlasCamera|SurveyCamera>}))};
+  },[browsingScope,browsingReady,isGeneratingRegion,isGeneratingLocal,viewMode,regionArtifact,localArtifact,selectedCellId,regionAnchorBurgId,atlasViewMemory,regionViewMemory,localViewMemory,browsingSnapshot]);
+  useEffect(()=>{
+    const flush=()=>{if(browsingStorage&&browsingSnapshot.canWrite&&browsingSnapshot.current)writeSurveyBrowsing(browsingStorage,browsingSnapshot.current);};
+    window.addEventListener('pagehide',flush);return()=>{flush();window.removeEventListener('pagehide',flush);};
+  },[browsingStorage,browsingSnapshot]);
+  useEffect(()=>{if(browsingStorage&&browsingSnapshot.canWrite&&browsingSnapshot.current)writeSurveyBrowsing(browsingStorage,browsingSnapshot.current);},
+    [browsingStorage,browsingSnapshot,browsingReady,viewMode,regionArtifact,localArtifact]);
 
   const hierarchyCrumbs = atlasHierarchyCrumbs({
     viewMode,
@@ -677,20 +837,20 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
         onCancel={() => setPendingJourney(null)}
         onConfirm={() => { const journey = pendingJourney; setPendingJourney(null); onEnterPlayingGround?.(journey.drilldown, journey.quote); }} />}
       {/* Header Bar: on phone widths, stack the title and readouts while reserving room for the floating surface toggle. */}
-      <header className="sticky top-0 z-20 flex flex-col gap-3 border-b border-gray-900 bg-gray-950/80 px-4 py-4 pr-28 backdrop-blur-md sm:flex-row sm:items-center sm:justify-between sm:px-6">
+      <header className={`sticky top-0 z-20 flex flex-col gap-3 border-b border-gray-900 bg-gray-950/80 px-4 py-4 backdrop-blur-md sm:flex-row sm:items-center sm:justify-between sm:px-6 ${embeddedInGame?'pr-60 sm:pr-96':'pr-28'}`}>
         <div className="flex min-w-0 items-center gap-3">
-          <div className="bg-indigo-600/20 text-indigo-400 p-2 rounded-lg border border-indigo-500/30">
+          <div className={`${embeddedInGame?'hidden sm:block':''} bg-indigo-600/20 text-indigo-400 p-2 rounded-lg border border-indigo-500/30`}>
             <Map size={20} />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              {viewMode !== "atlas" && (
+              {!embeddedInGame && viewMode !== "atlas" && (
                 <span className="text-xs font-mono font-bold bg-indigo-900/60 text-indigo-300 px-2 py-0.5 rounded border border-indigo-700/40">
                   {viewMode === "region" ? "L1 REGION" : viewMode === "local" ? "L2 LOCAL" : "L3 GROUND"}
                 </span>
               )}
               <h1 className="text-lg font-bold leading-tight bg-gradient-to-r from-white via-gray-200 to-gray-400 bg-clip-text text-transparent">
-                {embeddedInGame ? "Worldforge Atlas" : "Worldforge Atlas Cartographer"}
+                {embeddedInGame ? (viewMode==='region'?'Regional map':viewMode==='local'?'Local map':viewMode==='ground'?'Ground preview':'World map') : "Worldforge Atlas Cartographer"}
               </h1>
             </div>
             <p className="text-xs text-gray-500">
@@ -698,13 +858,13 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
                 ? embeddedInGame
                   ? "The canonical atlas for this journey"
                   : "Procedural World Generation & Interactive Render Harness"
-                : `Zoom descent slice centered on Cell #${selectedCellId}`}
+                : (regionAnchorBurgId !== undefined ? `Town survey in Cell #${selectedCellId}` : `Cell-center survey in Cell #${selectedCellId}`)}
             </p>
           </div>
         </div>
 
         {/* Readout Strip */}
-        <div className="flex w-full max-w-full flex-wrap items-center gap-3 rounded-lg border border-gray-800/60 bg-gray-900/40 px-3 py-1.5 sm:w-auto sm:flex-nowrap sm:gap-6 sm:px-4">
+        <div className={`${embeddedInGame?'hidden':'flex'} w-full max-w-full flex-wrap items-center gap-3 rounded-lg border border-gray-800/60 bg-gray-900/40 px-3 py-1.5 sm:w-auto sm:flex-nowrap sm:gap-6 sm:px-4`}>
           {viewMode === "atlas" ? (
             atlas && (
               <>
@@ -790,8 +950,9 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
       {/* Main Workspace Layout — the map fills the window; controls float
           over it Azgaar-style (Remy, 2026-06-11) */}
       <main ref={workspaceRef} className="flex-1 relative bg-gray-950 overflow-hidden">
+        {!browsingReady||measuredSurveyTier!==viewMode?<div role="status" className="p-4 text-sm text-gray-300">Opening map view…</div>:<>
         {/* Foldable Options Panel — pinned top-left INSIDE the viewport */}
-        <section className="absolute top-2 left-2 right-2 z-30 flex max-h-[calc(100%-1rem)] flex-col gap-2 pointer-events-none sm:top-3 sm:left-3 sm:right-auto sm:w-80 sm:max-h-[calc(100%-1.5rem)]">
+        <section className={atlasDemoOptionsSectionClassName(viewMode)}>
           <button
             type="button"
             onClick={() => setPanelOpen((o) => !o)}
@@ -1112,8 +1273,8 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
                   </>
                 ) : (
                   <>
-                    <p>You have zoomed into the refined sub-cell heightfield map for <strong>Cell #{selectedCellId}</strong>.</p>
-                    <p>This terrain did not exist at the world level. It has been procedurally generated at L1 resolution (100 ft spacing) using hydraulic erosion and value noise.</p>
+                    <p>This regional atlas elaborates <strong>World Cell #{selectedCellId}</strong> with finer Voronoi terrain areas.</p>
+                    <p>The areas inherit their parent habitat. Contours, water, roads and town sites read the existing measured survey; inspecting them does not regenerate physical terrain or move the party.</p>
                     <p>Solid dark bands indicate refined river banks width-scaled by local upstream flux.</p>
                   </>
                 )}
@@ -1165,7 +1326,7 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
             // The world map's phone controls need their own left column.
             // Keep the hierarchy below zoom buttons and clear of Find Me;
             // Region and Local retain their existing artifact readout layout.
-            <div className={`${atlasDemoBreadcrumbClassName} ${embeddedInGame && viewMode === "atlas" ? "max-sm:left-28 max-sm:top-28" : ""}`}>
+            <div className={atlasDemoBreadcrumbPlacementClassName(viewMode, embeddedInGame)}>
               <nav className={atlasDemoBreadcrumbIdentityClassName} aria-label="World hierarchy">
                 <span className="text-[10px] uppercase tracking-wider text-slate-500">Hierarchy</span>
                 {hierarchyCrumbs.map((crumb, index) => (
@@ -1184,8 +1345,8 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
                 ))}
                 <span className="basis-full text-[10px] text-slate-500">
                   Seed {seed}
-                  {localArtifact
-                    ? ` Â· ${Math.round(localArtifact.bounds.x + localArtifact.bounds.width / 2).toLocaleString()},${Math.round(localArtifact.bounds.y + localArtifact.bounds.height / 2).toLocaleString()} ft`
+                  {localArtifact&&(viewMode==='local'||viewMode==='ground')
+                    ? ` · X ${Math.round(localArtifact.bounds.x + localArtifact.bounds.width / 2).toLocaleString()} ft · Y ${Math.round(localArtifact.bounds.y + localArtifact.bounds.height / 2).toLocaleString()} ft`
                     : ''}
                 </span>
               </nav>
@@ -1195,9 +1356,9 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
                   {viewMode === "atlas"
                     ? "Select a land cell, then use its details card to descend"
                     : viewMode === "region"
-                    ? "Click anywhere to descend into the 5 ft local area; Esc ascends"
+                    ? "Inspect a 3,000 ft area with 5 ft detail; Esc returns"
                     : viewMode === "local"
-                    ? "Choose the exact town or site to enter ground 3D"
+                    ? (embeddedInGame ? "Choose a destination to review travel on foot" : "Choose a town or site to preview Ground")
                     : "Ground renders this Local artifact; Esc returns to its map"}
                 </span>
               </div>
@@ -1240,6 +1401,7 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
                 info={describeCell(atlas, inspectCellId)}
                 onClose={() => setInspectCellId(null)}
                 onDescend={handleCellClick}
+                onSurveyTown={handleCellClick}
               />
             </div>
           )}
@@ -1251,6 +1413,7 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
               atlas ? (
                 <AtlasSvgView
                   atlas={atlas}
+                  viewMemory={atlasViewMemory}
                   width={mapSize.width}
                   height={mapSize.height}
                   prefsScope={embeddedInGame && worldSeed != null ? worldSeed : seed}
@@ -1276,9 +1439,13 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
               regionArtifact && (
                 <RegionMapView
                   region={regionArtifact}
+                  geography={regionalGeography}
+                  parentCellBoundary={parentCellBoundary}
+                  viewMemory={regionViewMemory}
                   width={mapSize.width}
                   height={mapSize.height}
                   onAscend={handleAscend}
+                  onRevisitLocal={localArtifact?()=>setViewMode('local'):undefined}
                   markers={regionMarkers}
                   onDescend={handleRegionDescend}
                   biomeColor={anchorBiomeColor}
@@ -1288,11 +1455,16 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
               localArtifact && (
                 <LocalMapView
                   local={localArtifact}
+                  geography={localGeography}
+                  townSurface={townSurface}
+                  parentCellBoundary={parentCellBoundary}
+                  viewMemory={localViewMemory}
                   width={mapSize.width}
                   height={mapSize.height}
                   onAscend={handleLocalAscend}
                   biomeColor={anchorBiomeColor}
                   onEnterGround={handleEnterGround}
+                  reviewGroundTravel={embeddedInGame}
                   markers={localMarkers}
                 />
               )
@@ -1306,6 +1478,7 @@ const AtlasDemo: React.FC<AtlasDemoProps> = ({
             )}
           </div>
         </section>
+        </>}
       </main>
     </div>
   );

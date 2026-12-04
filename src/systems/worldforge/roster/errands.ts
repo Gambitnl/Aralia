@@ -54,6 +54,9 @@ interface ErrandIndex {
   byRole: Map<string, Array<{ plotId: number; door: Point }>>;
   /** Cached choice per occupant id (null = no reachable errand place). */
   choice: Map<number, number | null>;
+  /** Street component of a qualified entrance. Separate streets are not a
+   * route, even when the two doors happen to be close together. */
+  componentByPlot: Map<number, number>;
 }
 
 // The graph is immutable once built; retired towns release their index.
@@ -70,7 +73,34 @@ function errandIndex(graph: StreetGraph): ErrandIndex {
     list.push({ plotId: entrance.plotId, door: entrance.door });
     byRole.set(entrance.role, list);
   }
-  const index = { byRole, choice: new Map<number, number | null>() };
+  // Resolve connectivity once with the existing immutable graph. The street
+  // router deliberately retains a straight-line legacy fallback; using that
+  // fallback as errand evidence would send shoppers across unconnected land.
+  // This is only street connectivity, not physical door/body/terrain admission.
+  const components = new Map<number, number>();
+  for (let start = 0; start < graph.nodes.length; start++) {
+    if (components.has(start)) continue;
+    const pending = [start];
+    components.set(start, start);
+    for (let cursor = 0; cursor < pending.length; cursor++) {
+      for (const edge of graph.adj[pending[cursor]] ?? []) {
+        if (!Number.isInteger(edge.to) || edge.to < 0 || edge.to >= graph.nodes.length
+          || components.has(edge.to)) continue;
+        components.set(edge.to, start);
+        pending.push(edge.to);
+      }
+    }
+  }
+  const componentByPlot = new Map<number, number>();
+  for (const entrance of entrances) {
+    const segment = graph.segments[entrance.streetSegmentIndex];
+    if (!segment) continue;
+    const component = components.get(segment.fromNode);
+    if (component !== undefined && component === components.get(segment.toNode)) {
+      componentByPlot.set(entrance.plotId, component);
+    }
+  }
+  const index = { byRole, choice: new Map<number, number | null>(), componentByPlot };
   indexByGraph.set(graph, index);
   return index;
 }
@@ -87,13 +117,15 @@ export function errandPlotFor(graph: StreetGraph, occupant: Occupant): number | 
 
   const home = graph.plotEntrances.get(occupant.homePlotId)?.door;
   let result: number | null = null;
-  if (home) {
+  const homeComponent = index.componentByPlot.get(occupant.homePlotId);
+  if (home && homeComponent !== undefined) {
     // Nearest few places per role, nearest first. A role with nothing near
     // still offers its single nearest place, so a far market is not ignored.
     const near = new Map<string, number[]>();
     for (const [role, places] of index.byRole) {
       const ranked = places
-        .filter((p) => p.plotId !== occupant.homePlotId)
+        .filter((p) => p.plotId !== occupant.homePlotId
+          && index.componentByPlot.get(p.plotId) === homeComponent)
         .map((p) => ({ plotId: p.plotId, d: Math.hypot(p.door[0] - home[0], p.door[1] - home[1]) }))
         .sort((a, b) => a.d - b.d || a.plotId - b.plotId);
       const inRange = ranked.filter((p) => p.d <= NEAR_ERRAND_FT).slice(0, NEAREST_PER_ROLE);

@@ -8,10 +8,10 @@
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 31/10/2026, 20:42:59
- * Dependents: systems/worldforge/bridge/institutionOccupancy.ts, systems/worldforge/interior/occupancy.ts
+ * Last Sync: 08/11/2026, 00:31:15
+ * Dependents: systems/worldforge/bridge/institutionOccupancy.ts, systems/worldforge/bridge/staffOccupancy.ts, systems/worldforge/interior/excavatedHome.ts, systems/worldforge/interior/occupancy.ts
  * Imports: 3 files
  *
  * MULTI-AGENT SAFETY:
@@ -26,6 +26,9 @@ import { furnishingFootprint } from './householdFurnish';
 import type { OccupantStation } from './occupancy';
 
 type Point = {xFt: number; yFt: number};
+/** Existing people keep their accepted source station when an additional
+ * worker seeks space. A reservation never moves a household or its furniture. */
+export interface ActivityStandingReservation extends Point {level:number;radiusFt:number}
 const RADIUS_FT = 1;
 // Supper and evening gatherings need adult shoulder/idle-arm space. Using
 // smaller allowances at19:00 packed the family back around one fire and into
@@ -39,7 +42,7 @@ const candidatesByPlan = new WeakMap<BlueprintPlan, Map<string, Point[]>>();
  * A radial gap at the hinge still allows a person to stand across the opening.
  * This is an entry-only standing rule; interior transit keeps its own policy.
  * Old tagged entries without a swing direction reserve both approach sides. */
-function blocksEntryApproach(point:Point,door:BlueprintDoor,radius:number):boolean {
+export function blocksEntryApproach(point:Point,door:BlueprintDoor,radius:number):boolean {
   if(!door.isEntry)return false;
   const dx=point.xFt-door.x,dy=point.yFt-door.y;
   // Reserve the recorded opening and leaf sweep. A wider visible door must
@@ -115,8 +118,10 @@ function sharedActivityRooms(floor: BlueprintFloor, original: BlueprintRoom): Bl
  * Supper uses its table room and evenings their hearth room before connected
  * common space. Existing beds, work and chores keep their owners. This is
  * stationary capacity only: walking routes and seated poses remain separate. */
-function allocateActivityStations(plan: BlueprintPlan, stations: OccupantStation[], members?: readonly {ageBand?: string}[]): void {
+function allocateActivityStations(plan: BlueprintPlan, stations: OccupantStation[], members?: readonly {ageBand?: string}[], reservations:readonly ActivityStandingReservation[]=[]): void {
   const used = new Map<string, Array<Point & {radius: number}>>();
+  for(const floor of plan.floors)for(const room of floor.rooms)used.set(`${floor.level}:${room.id}`,
+    reservations.filter(p=>p.level===floor.level).map(p=>({...p,radius:p.radiusFt})));
   const isSharedGathering = (station: OccupantStation) => station.activity === 'meal' || station.activity === 'hearthside';
   const radiusFor = (station: OccupantStation) => isSharedGathering(station) && members?.[station.memberIndex]?.ageBand !== 'child' ? SHARED_ACTIVITY_RADIUS_FT : RADIUS_FT;
   // Reserve adult places before filling smaller gaps with children. Sorting a
@@ -162,8 +167,8 @@ function allocateActivityStations(plan: BlueprintPlan, stations: OccupantStation
 /** Keep a valid household allocation while improving the entry approach.
  * A cramped room must keep its people visible until its layout is repaired.
  * Only a replacement that clears the entry and every retained resident is used. */
-export function placeActivityStations(plan:BlueprintPlan,stations:OccupantStation[],members?:readonly {ageBand?:string}[]):void {
- allocateActivityStations(plan,stations,members);
+export function placeActivityStations(plan:BlueprintPlan,stations:OccupantStation[],members?:readonly {ageBand?:string}[],reservations:readonly ActivityStandingReservation[]=[]):void {
+ allocateActivityStations(plan,stations,members,reservations);
  const radiusFor=(s:OccupantStation)=>(s.activity==='meal'||s.activity==='hearthside')&&members?.[s.memberIndex]?.ageBand!=='child'?SHARED_ACTIVITY_RADIUS_FT:RADIUS_FT;
  for(const station of stations){
   if(station.where!=='home'||station.activity==='sleeping'||!station.standingPosition)continue;
@@ -177,7 +182,8 @@ export function placeActivityStations(plan:BlueprintPlan,stations:OccupantStatio
    const point=[...roomCandidates(plan,floor,destination,radius)]
     .filter(p=>!entries.some(d=>blocksEntryApproach(p,d,radius)))
     .sort((a,b)=>Math.hypot(a.xFt-origin.xFt,a.yFt-origin.yFt)-Math.hypot(b.xFt-origin.xFt,b.yFt-origin.yFt)||a.yFt-b.yFt||a.xFt-b.xFt)
-    .find(p=>stations.every(other=>other===station||other.where!=='home'||other.activity==='sleeping'||!other.standingPosition||other.level!==station.level||other.roomId!==destination.id||Math.hypot(p.xFt-other.standingPosition.xFt,p.yFt-other.standingPosition.yFt)>=radius+radiusFor(other)));
+    .find(p=>reservations.every(other=>other.level!==station.level||Math.hypot(p.xFt-other.xFt,p.yFt-other.yFt)>=radius+other.radiusFt)
+      &&stations.every(other=>other===station||other.where!=='home'||other.activity==='sleeping'||!other.standingPosition||other.level!==station.level||other.roomId!==destination.id||Math.hypot(p.xFt-other.standingPosition.xFt,p.yFt-other.standingPosition.yFt)>=radius+radiusFor(other)));
    if(!point)continue;
    if(destination.id!==station.roomId){
     const kind=station.activity==='hearthside'?'hearth':'table';

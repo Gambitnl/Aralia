@@ -45,6 +45,25 @@ function outHours(o: Occupant): number[] {
 describe('errandPlotFor', () => {
   const graph = buildStreetGraph(plan);
 
+  it('chooses a reachable public place instead of crossing a disconnected street gap', () => {
+    const split = { ...plan,
+      streets: [
+        { id: 1, widthFt: 10, centerline: [[-50, 0], [500, 0]] },
+        { id: 2, widthFt: 10, centerline: [[-50, 80], [500, 80]] },
+      ],
+      plots: [plan.plots[0],
+        { id: 20, role: 'market', footprint: [[0, 85], [20, 85], [20, 105], [0, 105]] },
+        plan.plots.find(p => p.id === 30)!,
+      ],
+    } as TownPlan;
+    const splitGraph = buildStreetGraph(split);
+    for (let id = 1; id <= 50; id++) expect(errandPlotFor(splitGraph, resident(id))).toBe(30);
+    // With no public place on the home street, staying home is an honest
+    // unavailable errand; the router's legacy straight fallback is not a path.
+    const isolated = buildStreetGraph({ ...split, plots: split.plots.filter(p => p.id !== 30) });
+    expect(errandPlotFor(isolated, resident(1))).toBeUndefined();
+  });
+
   it('records each plot role on its street entrance', () => {
     expect(graph.plotEntrances.get(20)?.role).toBe('market');
     expect(graph.plotEntrances.get(30)?.role).toBe('temple');

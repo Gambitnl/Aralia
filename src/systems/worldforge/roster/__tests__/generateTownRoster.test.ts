@@ -36,6 +36,19 @@ import { generateTownRoster, houseBedroomCount } from "../generateTownRoster";
 const WORLD_SEED = 42;
 const SEED_PATH = rootSeedPath(WORLD_SEED);
 
+it('uses every existing named family member only for an explicitly prepared household home',()=>{
+  const plan=syntheticPlan(),home=plan.plots.find(p=>p.id===10)!;
+  home.pop={buildingType:'townhouse',residential:true,occupants:6,homeId:'prepared-family',district:'common'};
+  home.householdLayoutRecipe='household-demand-v1';
+  const population=householdPopulationForPlot(home)!;
+  const household=householdForPlot(population,householdPopulationsForPlan(plan),SEED_PATH)!.household;
+  const before=JSON.stringify(plan),roster=generateTownRoster(plan,SEED_PATH,{nameFor});
+  const residents=roster.occupants.filter(o=>o.homePlotId===10);
+  expect(residents.map(o=>o.householdMemberId)).toEqual(household.members.map((_,i)=>householdMemberIdentity(household,i)));
+  expect(residents.map(o=>o.name)).toEqual(household.members.map(m=>m.name));
+  expect(JSON.stringify(plan)).toBe(before);
+});
+
 function makeSite(
   envelopeSize: number,
   gateCount: number,
@@ -386,4 +399,109 @@ it("matches the frozen roster golden for a tiny mixed-use town", () => {
   const roster = generateTownRoster(syntheticPlan(), SEED_PATH, { nameFor });
 
   expect(roster).toMatchSnapshot("synthetic-roster-golden");
+});
+
+import {assignFamilies} from '../family';
+import {initTownSimState,ageOf} from '../../townsim/townSim';
+import {livingRosterAt} from '../agentLife';
+import {residentAgeBand} from '../../townsim/lifespans';
+
+function freshNamedFixture(){
+ const plan=syntheticPlan(),home=plan.plots.find(p=>p.id===10)!;
+ home.pop={buildingType:'townhouse',residential:true,occupants:6,homeId:'prepared-family',district:'common'};
+ home.householdLayoutRecipe='household-demand-v1';
+ return {plan,home};
+}
+describe('explicit fitted founding source through registration',()=>{
+ it('retains complete new urban families independently of the old shell capacity, including mixed home/work plots',()=>{
+  const plan=syntheticPlan();
+  for(const plot of plan.plots.filter(p=>[10,11,20].includes(p.id))){
+   plot.pop={homeId:`b${plot.id}`,residential:true,occupants:plot.id===10?6:4,
+    buildingType:plot.id===20?'shop':'townhouse',district:'common'};
+   // Deliberately too small to claim a furnished fit. Population is the input
+   // that later land/building planning must accommodate, never a bed-cap draw.
+   if(plot.id===10)plot.footprint=[[0,0],[10,0],[10,10],[0,10]];
+  }
+  const before=JSON.stringify(plan),policy='ancestry-lifespan-v1' as const;
+  const roster=generateTownRoster(plan,SEED_PATH,{nameFor,foundingAgePolicy:policy,foundingHouseholdScope:'urban-residential-v1'});
+  const families=assignFamilies(roster.occupants,SEED_PATH),life=initTownSimState(plan.burgId,roster,families,new Map(),0);
+  for(const home of plan.plots.filter(p=>p.pop?.residential)){
+   const expected=householdForPlot(householdPopulationForPlot(home)!,householdPopulationsForPlan(plan),SEED_PATH,policy)!.household;
+   const people=roster.occupants.filter(p=>p.homePlotId===home.id);
+   expect(people.map(p=>p.householdMemberId)).toEqual(expected.members.map((_,i)=>householdMemberIdentity(expected,i)));
+   expect(people.map(p=>p.foundingHousehold?.member)).toEqual(expected.members);
+   for(const person of people){
+    const saved=life.villagers[person.id];expect(saved.agePolicy).toBe(policy);
+    expect(ageOf(saved,0)).toBe(person.foundingHousehold!.member.age);
+    if(saved.spouseId!==undefined){
+     expect(life.villagers[saved.spouseId].spouseId).toBe(saved.occupantId);
+     expect(residentAgeBand(ageOf(saved,0),saved.race,policy)).not.toBe('child');
+    }
+   }
+  }
+  expect(roster.occupants.every(p=>p.foundingHousehold)).toBe(true);
+  expect(JSON.stringify(plan)).toBe(before);
+ });
+
+ it('refuses a complete urban scope without policy or canonical home identity',()=>{
+  expect(()=>generateTownRoster(syntheticPlan(),SEED_PATH,{nameFor,foundingHouseholdScope:'urban-residential-v1'}))
+   .toThrow(/explicit ancestry/);
+  const {plan}=freshNamedFixture();
+  expect(()=>generateTownRoster(plan,SEED_PATH,{nameFor,foundingAgePolicy:'ancestry-lifespan-v1',foundingHouseholdScope:'urban-residential-v1'}))
+   .toThrow(/home-to-plot/);
+  plan.plots.find(p=>p.id===10)!.pop!.homeId='b10';
+  for(const occupants of [0,-1,1.5,Infinity]){
+   plan.plots.find(p=>p.id===10)!.pop!.occupants=occupants;
+   expect(()=>generateTownRoster(plan,SEED_PATH,{nameFor,foundingAgePolicy:'ancestry-lifespan-v1',foundingHouseholdScope:'urban-residential-v1'}))
+    .toThrow(/positive census/);
+  }
+ });
+ it('uses the same member facts for roster, kinship, birth dates and later life after JSON reload',()=>{
+  const {plan,home}=freshNamedFixture(),before=JSON.stringify(plan),policy='ancestry-lifespan-v1' as const;
+  const expected=householdForPlot(householdPopulationForPlot(home)!,householdPopulationsForPlan(plan),SEED_PATH,policy)!.household;
+  const roster=generateTownRoster(plan,SEED_PATH,{nameFor,foundingAgePolicy:policy});
+  const selected=roster.occupants.filter(o=>o.homePlotId===10);
+  expect(selected).toHaveLength(expected.members.length);
+  expect(selected.map(o=>o.foundingHousehold?.member)).toEqual(expected.members);
+  const families=assignFamilies(roster.occupants,SEED_PATH),startDay=321;
+  const legacy=generateTownRoster(plan,SEED_PATH,{nameFor}),legacyFamilies=assignFamilies(legacy.occupants,SEED_PATH);
+  for(const o of roster.occupants.filter(o=>!o.foundingHousehold))expect(families.get(o.id)).toEqual(legacyFamilies.get(o.id));
+  const state=initTownSimState(plan.burgId,roster,families,new Map(),startDay);
+  const restored=JSON.parse(JSON.stringify(state)) as typeof state;
+  const mismatched=new Map(families);mismatched.set(selected[0].id,{...families.get(selected[0].id)!,age:0});
+  expect(()=>initTownSimState(plan.burgId,roster,mismatched,new Map(),startDay)).toThrow(/founding/i);
+  for(const person of selected){
+   const member=person.foundingHousehold!.member,v=restored.villagers[person.id];
+   expect(v.agePolicy).toBe(policy);expect(ageOf(v,startDay)).toBe(member.age);expect(v.race).toBe(member.race);
+   expect(families.get(person.id)?.age).toBe(member.age);
+   if(member.role==='servant'||member.role==='lodger'||member.role==='kin'){
+    expect(v.spouseId).toBeUndefined();expect(v.parentIds).toEqual([]);
+   }
+   if(member.role==='child'){
+    expect(v.parentIds).toEqual(selected.filter(p=>['head','spouse'].includes(p.foundingHousehold!.member.role)).map(p=>p.id));
+    for(const parent of v.parentIds)expect(restored.villagers[parent].childIds).toContain(person.id);
+   }
+  }
+  const projected=livingRosterAt(restored,roster,startDay,'legacy-human');
+  for(const p of selected)expect(projected.occupants.find(o=>o.id===p.id)?.ageBand)
+   .toBe(residentAgeBand(ageOf(restored.villagers[p.id],startDay),restored.villagers[p.id].race,policy));
+  expect(JSON.stringify(plan)).toBe(before);
+ });
+ it('refuses an incomplete, renamed, duplicate-key or chronologically altered claimed family',()=>{
+  const {plan}=freshNamedFixture(),roster=generateTownRoster(plan,SEED_PATH,{nameFor,foundingAgePolicy:'ancestry-lifespan-v1'});
+  const selected=roster.occupants.filter(o=>o.foundingHousehold);
+  expect(selected.length).toBeGreaterThan(1);
+  expect(()=>assignFamilies(roster.occupants.filter(o=>o.id!==selected[0].id),SEED_PATH)).toThrow(/founding/i);
+  for(const mutate of [
+   (people:typeof roster.occupants)=>{people.find(o=>o.foundingHousehold)!.name='Wrong person';},
+   (people:typeof roster.occupants)=>{const rows=people.filter(o=>o.foundingHousehold);rows[1].householdMemberId=rows[0].householdMemberId;},
+   (people:typeof roster.occupants)=>{people.find(o=>o.foundingHousehold?.member.role==='head')!.foundingHousehold!.member.age=0;},
+  ]){
+   const people=structuredClone(roster.occupants);mutate(people);
+   expect(()=>assignFamilies(people,SEED_PATH)).toThrow(/founding/i);
+  }
+ });
+ it('requires a fitted source before opting into complete named founding facts',()=>{
+  expect(()=>generateTownRoster(syntheticPlan(),SEED_PATH,{nameFor,foundingAgePolicy:'ancestry-lifespan-v1'})).toThrow(/fitted/i);
+ });
 });

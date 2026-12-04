@@ -8,8 +8,8 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 02/11/2026, 17:13:33
- * Dependents: components/World3D/groundWaterMovement.ts, systems/worldforge/bridge/groundChunkLoader.ts
+ * Last Sync: 08/11/2026, 03:25:47
+ * Dependents: components/World3D/groundWaterMovement.ts, systems/world3d/bridgePublicConnections.ts, systems/worldforge/bridge/groundChunkLoader.ts
  * Imports: 5 files
  *
  * MULTI-AGENT SAFETY:
@@ -44,7 +44,9 @@ export interface GroundWaterMovement {
   depthM?: number;
   reason?: 'deep-water' | 'unknown-water' | 'unknown-body';
 }
-const CONTACT_M = .05;
+/** Contact tolerance is shared by point movement and measured footprint
+ * admission; the area query must not invent a different dry-water threshold. */
+export const GROUND_WATER_CONTACT_M = .05;
 const BREATHING_CLEARANCE_M = .05;
 
 function hasUnresolvedRibbonAt(ground: GroundWorld, point: Point): boolean {
@@ -71,7 +73,7 @@ export function groundWaterMovementAt(ground: GroundWorld, feet: Feet, profile: 
   const depthM = surfaceY == null ? 0 : Math.max(0, surfaceY - feet.yM);
   // This only classifies grounded, source-supported local movement. A dry
   // published point is never a regional route or crossing certificate.
-  if (depthM <= CONTACT_M) return { mode: 'dry', multiplier: 1, depthM };
+  if (depthM <= GROUND_WATER_CONTACT_M) return { mode: 'dry', multiplier: 1, depthM };
   if (!Number.isFinite(profile.mouthHeightM) || profile.mouthHeightM! <= 0) return { mode: 'blocked', multiplier: Infinity, depthM, reason: 'unknown-body' };
   if (depthM + BREATHING_CLEARANCE_M >= profile.mouthHeightM!) return { mode: 'blocked', multiplier: Infinity, depthM, reason: 'deep-water' };
   // The existing unrestricted policy covers water. Earth Walk and Timberwalk

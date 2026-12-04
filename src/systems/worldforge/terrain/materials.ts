@@ -23,6 +23,23 @@
  * that lift is severe — linear 0.16 leaves as sRGB 0.44. Values that look like
  * reasonable soil in a color picker render as a sand dune.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
+ *
+ * Last Sync: 09/11/2026, 14:04:08
+ * Dependents: components/BattleMap/terrain/VolumeArenaGround.tsx, components/BattleMap/terrain/arenaVolume.ts, components/BattleMap/terrain/arenaVolumeWorker.ts, components/BattleMap/terrain/createArenaVolumeClient.ts, components/DesignPreview/steps/JudgeLandCompare.tsx, components/DesignPreview/steps/PreviewVolumeGround.tsx, components/DesignPreview/steps/PreviewWater.tsx, components/DesignPreview/steps/createLandVolumeClient.ts, components/DesignPreview/steps/fluidProofTerrain.ts, components/DesignPreview/steps/land/PointerRig.tsx, components/DesignPreview/steps/land/landTools.ts, components/DesignPreview/steps/land/landWorld.ts, components/DesignPreview/steps/land/waterRig.ts, components/DesignPreview/steps/landTerrainJob.ts, components/DesignPreview/steps/landTypeCards.ts, components/DesignPreview/steps/landTypesPanel.tsx, components/World3D/VolumeGroundBubble.tsx, components/World3D/World3DScene.tsx, components/World3D/createVolumeBubbleClient.ts, components/World3D/gpu/substanceGroundNode.ts, components/World3D/preparedExcavatedBubble.ts, components/World3D/terrain/substanceGroundMaterial.ts, components/World3D/volumeBubbleWorker.ts, systems/world3d/excavatedGroundObservation.ts, systems/world3d/excavatedTerrainBoundary.ts, systems/world3d/ocean/oceanBeachField.ts, systems/worldforge/terrain/excavatedVolumeMesh.ts, systems/worldforge/terrain/granularSettle.ts, systems/worldforge/terrain/groundBiomeStack.ts, systems/worldforge/terrain/groundSolid.ts, systems/worldforge/terrain/groundVolumeFromWorld.ts, systems/worldforge/terrain/volumeBubbleCore.ts, systems/worldforge/terrain/voxelBrush.ts
+ * Imports: 1 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import { Material } from './voxelVolume';
 
 export type SubstanceState = 'solid' | 'granular' | 'liquid' | 'gas';
@@ -195,6 +212,25 @@ export const SUBSTANCES: Readonly<Record<Material, Substance>> = {
     id: Material.TestPan, label: 'test pan', rgb: [0.240, 0.085, 0.055],
     densityKgM3: 1900, hardness: 0.40, permeabilityMS: 1e-6, angleOfReposeDeg: 70,
     friction: 0.65, state: 'solid',
+  },
+  // Built composites have joints and packing, so they must not inherit the
+  // near-impermeable behavior of intact granite. These are gameplay starting
+  // values, not a structural design or waterproofing certificate. Biome stacks
+  // never place them; explicit construction owns their location and quantity.
+  [Material.StoneMasonry]: {
+    id: Material.StoneMasonry, label: 'stone masonry', rgb: [0.17, 0.155, 0.13],
+    densityKgM3: 2200, hardness: 0.65, permeabilityMS: 1e-6, angleOfReposeDeg: 85,
+    friction: 0.75, state: 'solid',
+  },
+  [Material.BrickMasonry]: {
+    id: Material.BrickMasonry, label: 'brick masonry', rgb: [0.24, 0.105, 0.065],
+    densityKgM3: 1800, hardness: 0.5, permeabilityMS: 1e-6, angleOfReposeDeg: 85,
+    friction: 0.7, state: 'solid',
+  },
+  [Material.PackedGravel]: {
+    id: Material.PackedGravel, label: 'packed gravel', rgb: [0.152, 0.145, 0.133],
+    densityKgM3: 2100, hardness: 0.3, permeabilityMS: 1e-3, angleOfReposeDeg: 40,
+    friction: 0.75, state: 'granular',
   },
 };
 

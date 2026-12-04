@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { rootSeedPath } from '../../seedPath';
 import { generateBuilding } from '../generateBuilding';
 import { renderBlueprintSvg, fitLabel, LABEL_CHAR_W } from '../renderBlueprintSvg';
+import { prepareCellarConstruction } from '../cellarConstruction';
 import { generateHousehold } from '../../town/household';
 import { briefFromHousehold } from '../../town/householdBrief';
 import { computeOccupancy } from '../occupancy';
@@ -12,6 +13,19 @@ import {bedGeometry} from '../../../../components/World3D/BedDisplay';
 const CELL = 25; // px per 5 ft cell (matches the renderer)
 
 describe('renderBlueprintSvg', () => {
+  it('shows the explicit cellar lining while the ground-floor sheet remains unchanged', () => {
+    const base = generateBuilding({ buildingId: 6, type: 'cottage', seedPath: rootSeedPath(7), storeys: 1, basement: true,
+      style: { cultureType: 'Generic', climate: 'temperate', wealth: 'common', ageBand: 'old' } });
+    const result = prepareCellarConstruction(base, 'temperate'); if (!result.ok) throw Error(result.reason);
+    expect(renderBlueprintSvg(result.plan, 0)).toBe(renderBlueprintSvg(base, 0));
+    const svg = renderBlueprintSvg(result.plan, -1);
+    expect(svg).toContain('data-cellar-lining="' + result.plan.cellarConstruction!.wallMaterial + '"');
+    expect(svg).toContain(result.plan.cellarConstruction!.wallMaterial.replace(/-/g, ' ') + ' lining');
+    expect(svg).toContain(result.plan.cellarConstruction!.floorMaterial.replace(/-/g, ' '));
+    expect(svg).toContain('data-cellar-paving="' + result.plan.cellarConstruction!.floorMaterial + '"');
+    expect(svg).not.toContain('fill="url(#bpf)"');
+    expect(svg).not.toContain('NaN');
+  });
   const plan = generateBuilding({ buildingId: 1, type: 'tavern', seedPath: rootSeedPath(7), storeys: 2, basement: true });
   const ground = plan.floors.find((f) => f.level === 0)!;
 

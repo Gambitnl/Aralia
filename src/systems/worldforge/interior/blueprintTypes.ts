@@ -3,8 +3,8 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 01/11/2026, 15:55:53
- * Dependents: components/DesignPreview/steps/PreviewBlueprint.tsx, components/MapPane.tsx, components/World3D/NearbyFurnishing.tsx, components/World3D/World3DWrapper.tsx, components/World3D/groundDoorInteraction.ts, components/World3D/groundFurnishingInteraction.ts, components/World3D/groundResidentInteraction.ts, components/World3D/hooks/useWorld3DDiscovery.ts, components/World3D/publicBuildingDiscovery.ts, components/World3D/worldGenCore.ts, components/Worldforge/TownBuildingInspector.tsx, components/Worldforge/TownPlanView.tsx, components/Worldforge/townBuildingVisit.ts, devtools/buildingIdentityLab/PreviewBuilding3D.tsx, devtools/buildingIdentityLab/buildingIdentityLabModel.ts, systems/world3d/buildingModels.ts, systems/world3d/buildingSceneModel.ts, systems/world3d/types.ts, systems/worldforge/bridge/buildingEnsembleParts.ts, systems/worldforge/bridge/buildingHistoryParts.ts, systems/worldforge/bridge/buildingMaterialParts.ts, systems/worldforge/bridge/buildingMotifParts.ts, systems/worldforge/bridge/buildingOccupancy.ts, systems/worldforge/bridge/buildingPartyWalls.ts, systems/worldforge/bridge/buildingWeatheringParts.ts, systems/worldforge/bridge/forgeMaterials.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/groundProps.ts, systems/worldforge/bridge/institutionOccupancy.ts, systems/worldforge/bridge/interiorParts.ts, systems/worldforge/bridge/terrainTerraces.ts, systems/worldforge/interior/activityPositions.ts, systems/worldforge/interior/briefProgram.ts, systems/worldforge/interior/buildingEventHistory.ts, systems/worldforge/interior/buildingExtensions.ts, systems/worldforge/interior/buildingHistory.ts, systems/worldforge/interior/buildingLayoutRepair.ts, systems/worldforge/interior/buildingSource.ts, systems/worldforge/interior/doors.ts, systems/worldforge/interior/footprint.ts, systems/worldforge/interior/furnish.ts, systems/worldforge/interior/generateBuilding.ts, systems/worldforge/interior/generateInterior.ts, systems/worldforge/interior/guestCirculation.ts, systems/worldforge/interior/householdFurnish.ts, systems/worldforge/interior/householdLayoutReferences.ts, systems/worldforge/interior/householdLayoutRevision.ts, systems/worldforge/interior/householdLivingPlan.ts, systems/worldforge/interior/manifests.ts, systems/worldforge/interior/occupancy.ts, systems/worldforge/interior/partition.ts, systems/worldforge/interior/program.ts, systems/worldforge/interior/renderBlueprintSvg.ts, systems/worldforge/interior/roofPlan.ts, systems/worldforge/interior/ruralFamilyLayout.ts, systems/worldforge/interior/stairHousehold.ts, systems/worldforge/interior/stairLayout.ts, systems/worldforge/interior/tradeRooms.ts, systems/worldforge/interior/walls.ts, systems/worldforge/roster/generateTownRoster.ts, systems/worldforge/town/architectureStyle.ts, systems/worldforge/town/buildingAge.ts, systems/worldforge/town/buildingEnsembles.ts, systems/worldforge/town/buildingMaterials.ts, systems/worldforge/town/buildingMotifs.ts, systems/worldforge/town/buildingPlotInput.ts, systems/worldforge/town/buildingWeathering.ts, systems/worldforge/town/detachedParcels.ts, systems/worldforge/town/historicalTownLayout.ts, systems/worldforge/town/household.ts, systems/worldforge/town/householdBrief.ts, systems/worldforge/town/townPlanAdapter.ts, systems/worldforge/townsim/buildingHistoryCompaction.ts, systems/worldforge/townsim/townBusinessIdentity.ts, systems/worldforge/townsim/townSim.ts, systems/worldforge/townsim/townSimRegistration.ts, systems/worldforge/townsim/types.ts
+ * Last Sync: 09/11/2026, 13:24:43
+ * Dependents: components/DesignPreview/steps/PreviewBlueprint.tsx, components/MapPane.tsx, components/World3D/NearbyFurnishing.tsx, components/World3D/World3DWrapper.tsx, components/World3D/doorSourceObservation.ts, components/World3D/groundDoorInteraction.ts, components/World3D/groundFurnishingInteraction.ts, components/World3D/groundResidentInteraction.ts, components/World3D/hooks/useWorld3DDiscovery.ts, components/World3D/publicBuildingDiscovery.ts, components/World3D/residentStreetAccess.ts, components/World3D/worldGenCore.ts, components/Worldforge/TownBuildingInspector.tsx, components/Worldforge/TownPlanView.tsx, devtools/buildingIdentityLab/PreviewBuilding3D.tsx, devtools/buildingIdentityLab/buildingIdentityLabModel.ts, systems/world3d/buildingModels.ts, systems/world3d/buildingSceneModel.ts, systems/world3d/excavatedHomeSites.ts, systems/world3d/linedCellarVolume.ts, systems/world3d/types.ts, systems/worldforge/bridge/buildingEnsembleParts.ts, systems/worldforge/bridge/buildingHistoryParts.ts, systems/worldforge/bridge/buildingMaterialParts.ts, systems/worldforge/bridge/buildingMotifParts.ts, systems/worldforge/bridge/buildingOccupancy.ts, systems/worldforge/bridge/buildingPartyWalls.ts, systems/worldforge/bridge/buildingWeatheringParts.ts, systems/worldforge/bridge/forgeMaterials.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/groundProps.ts, systems/worldforge/bridge/institutionOccupancy.ts, systems/worldforge/bridge/interiorParts.ts, systems/worldforge/bridge/staffOccupancy.ts, systems/worldforge/bridge/terrainTerraces.ts, systems/worldforge/interior/activityPositions.ts, systems/worldforge/interior/briefProgram.ts, systems/worldforge/interior/buildingEntrance.ts, systems/worldforge/interior/buildingEntranceRevision.ts, systems/worldforge/interior/buildingEventHistory.ts, systems/worldforge/interior/buildingExtensions.ts, systems/worldforge/interior/buildingHistory.ts, systems/worldforge/interior/buildingLayoutRepair.ts, systems/worldforge/interior/buildingPlanSignature.ts, systems/worldforge/interior/buildingSource.ts, systems/worldforge/interior/cellarConstruction.ts, systems/worldforge/interior/doors.ts, systems/worldforge/interior/excavatedHome.ts, systems/worldforge/interior/footprint.ts, systems/worldforge/interior/furnish.ts, systems/worldforge/interior/generateBuilding.ts, systems/worldforge/interior/generateInterior.ts, systems/worldforge/interior/guestCirculation.ts, systems/worldforge/interior/householdFurnish.ts, systems/worldforge/interior/householdLayoutReferences.ts, systems/worldforge/interior/householdLayoutRevision.ts, systems/worldforge/interior/householdLivingPlan.ts, systems/worldforge/interior/manifests.ts, systems/worldforge/interior/occupancy.ts, systems/worldforge/interior/partition.ts, systems/worldforge/interior/program.ts, systems/worldforge/interior/renderBlueprintSvg.ts, systems/worldforge/interior/residentAppearanceReconciliation.ts, systems/worldforge/interior/roofPlan.ts, systems/worldforge/interior/ruralFamilyLayout.ts, systems/worldforge/interior/stairHousehold.ts, systems/worldforge/interior/stairLayout.ts, systems/worldforge/interior/stationPose.ts, systems/worldforge/interior/tradeRooms.ts, systems/worldforge/interior/walls.ts, systems/worldforge/props/exteriorPropRevision.ts, systems/worldforge/roster/generateTownRoster.ts, systems/worldforge/town/architectureStyle.ts, systems/worldforge/town/buildingAge.ts, systems/worldforge/town/buildingEnsembles.ts, systems/worldforge/town/buildingMaterials.ts, systems/worldforge/town/buildingMotifs.ts, systems/worldforge/town/buildingPlotInput.ts, systems/worldforge/town/buildingWeathering.ts, systems/worldforge/town/currentHouseholdBrief.ts, systems/worldforge/town/currentHouseholdProgram.ts, systems/worldforge/town/detachedParcels.ts, systems/worldforge/town/historicalTownLayout.ts, systems/worldforge/town/household.ts, systems/worldforge/town/householdApproachLand.ts, systems/worldforge/town/householdBrief.ts, systems/worldforge/town/householdBuildingFit.ts, systems/worldforge/town/householdDistrictSites.ts, systems/worldforge/town/householdSiteApproaches.ts, systems/worldforge/town/townBuildingVisit.ts, systems/worldforge/town/townPlanAdapter.ts, systems/worldforge/townsim/buildingHistoryCompaction.ts, systems/worldforge/townsim/townBusinessIdentity.ts, systems/worldforge/townsim/townSim.ts, systems/worldforge/townsim/townSimRegistration.ts, systems/worldforge/townsim/types.ts
  * Imports: 2 files
  *
  * MULTI-AGENT SAFETY:
@@ -144,6 +144,11 @@ export interface BuildingEnsemble {
   partyWallOwner?: 'earlier-frontage-member' | 'later-frontage-member';
   /** Group-level wall-top target that creates continuous or stepped eave lines. */
   eaveStoreys: 1 | 2 | 3;
+  /** Explicit fresh household-site agreement: use the chosen eave target as
+   * the actual floor count after source placement/re-adaptation. Omission keeps
+   * the historical detached-location variation. This preserves a design choice;
+   * it does not authorize changing an accepted building or grant extra floors. */
+  heightRecipe?: 'household-site-v1';
   /**
    * Optional current-generation footprint agreement. Attached buildings and
    * viable detached compounds use it to meet their snapped envelope limits
@@ -163,6 +168,10 @@ export interface BuildingEnsemble {
 export interface HouseholdBrief {
   homeId: string;
   slots: MemberSlot[];
+  /** Explicit current-resident sleeping groups. Every resident appears once;
+   * a group shares a room, not a bed. Omission keeps the founding-family recipe.
+   * These design requests confer no property or player access rights. */
+  bedroomGroups?: string[][];
   /** Head's trade ("blacksmith", "innkeeper", "farmer", "labourer"). */
   trade: string;
   /** True when the family runs THIS building (smithy, shop, inn, tavern). */
@@ -521,6 +530,7 @@ export type WallMaterial =
   | 'tarred-board'
   | 'timber-plaster'
   | 'brick-infill'
+  | 'brick-masonry'
   | 'round-log'
   | 'hewn-log'
   | 'wattle-daub';
@@ -606,6 +616,29 @@ export interface BuildingConstruction {
   ornamentKit: OrnamentKit;
   /** District recipe token shared even when this building uses its alternative kit. */
   constructionSignature: string;
+}
+
+/** Explicit below-grade construction over a known blueprint. Omission keeps
+ * historical geometry. This is a material/part recipe, not ground, drainage,
+ * structural admission or permission to retrofit an established household. */
+export interface CellarConstruction {
+  recipe: 'lined-cellar-v1';
+  sourcePlanSignature: string;
+  /** Stable lining shape; ordinary furniture/condition changes do not rebuild it. */
+  geometrySignature: string;
+  climate: 'temperate' | 'cold' | 'arid' | 'marsh';
+  familyId: string;
+  kitId: ConstructionKitId;
+  finishTier: BriefWealth;
+  wallMaterial: 'rubble-stone' | 'dressed-stone' | 'limewashed-stone' | 'brick-masonry';
+  floorMaterial: 'stone-flags' | 'brick-paving';
+  wallColorHex: string;
+  floorColorHex: string;
+  /** Minimum thickness; taller walls can require more outward reservation. */
+  wallThicknessFt: Feet;
+  footingDepthFt: Feet;
+  footingProjectionFt: Feet;
+  beddingDepthFt: Feet;
 }
 
 /**
@@ -722,6 +755,16 @@ export function doorClearWidthFt(door: Pick<BlueprintDoor, 'clearWidthFt'>): num
   return width;
 }
 
+/** Round a required passage up within the existing five-foot wall cell.
+ * Larger anatomy needs another structural bay, never a clamped opening or a
+ * smaller body. Callers retain their own explicit comfort/design minimum. */
+export function openingWidthFt(requiredWidthM: number, minimumFt = 3): number | undefined {
+  if (!Number.isFinite(requiredWidthM) || requiredWidthM <= 0
+    || !Number.isFinite(minimumFt) || minimumFt <= 0 || minimumFt > 5) return undefined;
+  const width = Math.ceil(Math.max(minimumFt, requiredWidthM / 0.3048) * 2) / 2;
+  return width <= 5 ? width : undefined;
+}
+
 export interface BlueprintWindow { x: Feet; y: Feet; axis: 'x' | 'y'; }
 
 export interface BlueprintFurnishing {
@@ -805,6 +848,8 @@ export interface BlueprintPlan {
   /** Opt-in source profile. Omitted saved plans retain their existing open
    * interior passages; adoption must qualify new leaves and actor continuity. */
   doorLeafProfile?: 'private-room-leaves-v1';
+  /** Opt-in fresh construction. Retained plans never gain lining on load. */
+  cellarConstruction?: CellarConstruction;
   /** Echo of the input household brief (undefined for bare v1 calls). */
   household?: HouseholdBrief;
   /** Block/row/courtyard instruction authored by the canonical town composer. */

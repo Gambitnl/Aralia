@@ -3,6 +3,7 @@
  * the exact Fenna shop that exposed the plotted-wall/real-door discrepancy. */
 import {describe, expect, it} from 'vitest';
 import {physicalResidentDoor, residentDoorRoutes} from '../residentDoorRoutes';
+import {pathLength, routeAlongStreets, type Point} from '../../roster/agentPath';
 import {allGroundAgentsAt} from '../groundAgentMotion';
 import {commuteArrivalDelayAtHour} from '../../roster/townSnapshot';
 import type {GroundWorld} from '../groundChunkLoader';
@@ -30,6 +31,23 @@ function building(plotId:number,centerFt:number,work=false):Building{
 }
 
 describe('resident physical doors',()=>{
+ it('uses explicit approach corners for both walking and arrival time without changing physical sources',()=>{
+  const input=[building(10,5),building(20,105,true)];
+  const legacy=residentDoorRoutes(plan,675,input,roster,{x:0,y:0});
+  const home=legacy.streetGraph.plotEntrances.get(10)!,work=legacy.streetGraph.plotEntrances.get(20)!;
+  const approach:Point[]=[home.door,[home.door[0],home.door[1]-1/FT],[home.door[0]+3,home.door[1]-1/FT],home.streetPoint];
+  const before=JSON.stringify({plan,roster,input});
+  const proposed=residentDoorRoutes(plan,675,input,roster,{x:0,y:0},new Map([[10,approach]]));
+  const route=routeAlongStreets(proposed.streetGraph,home.centroid,work.centroid);
+  expect(route.slice(0,4)).toEqual(approach);
+  expect(pathLength(route)).toBeGreaterThan(pathLength(routeAlongStreets(legacy.streetGraph,home.centroid,work.centroid)));
+  const delay=proposed.buildings[0].occupants![0].interiorArrivalDelayByHour![18];
+  expect(delay).toBeCloseTo(commuteArrivalDelayAtHour(proposed.streetGraph,person,18),12);
+  expect(delay).toBeGreaterThan(legacy.buildings[0].occupants![0].interiorArrivalDelayByHour![18]!);
+  expect(JSON.stringify({plan,roster,input})).toBe(before);
+  expect(legacy.streetGraph.plotEntrances.get(10)?.approach).toBeUndefined();
+ });
+
  it('uses the actual rotated Fenna leaf instead of the plot-wall midpoint',()=>{
   const b={id:'wf-plot-675-123',xM:416.65119236600026,zM:446.1379914161906,
    cornersM:[{x:422.72341813299136,z:441.8484374336891},{x:420.9407463482179,z:452.21021718318167},

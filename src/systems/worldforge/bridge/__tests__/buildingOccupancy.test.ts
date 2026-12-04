@@ -1,12 +1,16 @@
 import { describe, it, expect, test } from 'vitest';
-import { rootSeedPath, type SeedPath } from '../../seedPath';
+import { rootSeedPath, childSeedPath, streamPath, type SeedPath } from '../../seedPath';
+import {captureObservedBuildingSource,buildingPlanSignature} from '../../interior/buildingSource';
 import { blueprintForPlot, type InteriorPlotInput } from '../../interior/generateInterior';
 import { computeOccupancy } from '../../interior/occupancy';
-import { householdForPlot } from '../../town/householdBrief';
+import { householdForPlot, householdMemberIdentity, householdMemberSlot } from '../../town/householdBrief';
+import type { Household } from '../../town/household';
+import type { TownLifeState } from '../../roster/agentLife';
 import type { TownPlotPopulation } from '../../town/townEngine';
 import {
   occupancyForPlot,
   occupancyScheduleForPlot,
+  householdFromTownLife,
   windowsLitAt,
   DUSK_START_HOUR,
   DUSK_END_HOUR,
@@ -29,6 +33,80 @@ import {
 const footprint: InteriorPlotInput['footprint'] = [
   [0, 0], [40, 0], [40, 55], [0, 55],
 ];
+
+describe('saved household population in the live schedule',()=>{
+  const base:Household={homeId:'b3',surname:'Ashham',dwelling:'townhouse',ancestry:'Human',occupation:'blacksmith',summary:'Original generated description',
+    members:[
+      {name:'Faelan Ashham',role:'head',age:40,ageBand:'adult',race:'Human',occupation:'blacksmith'},
+      {name:'Extra Ashham',role:'child',age:7,ageBand:'child',race:'Human',occupation:''},
+      {name:'Pip Ashham',role:'child',age:9,ageBand:'child',race:'Human',occupation:''},
+    ]};
+  const life:TownLifeState={canonicalPopulation:true,layoutRevision:2,villagers:{
+    6:{occupantId:6,householdMemberId:'b3:head',name:'Faelan Ashham',race:'Goliath',homePlotId:3,bornDay:-40*365},
+    8:{occupantId:8,householdMemberId:'b3:child:2',name:'Pip Ashham',race:'Goliath',homePlotId:3,bornDay:-9*365},
+    9:{occupantId:9,householdMemberId:'b3:child:1',name:'Deceased Ashham',race:'Goliath',homePlotId:3,bornDay:-10*365,diedDay:0},
+    10:{occupantId:10,householdMemberId:'b3:child:3',name:'Moved Ashham',race:'Goliath',homePlotId:4,bornDay:-20*365},
+  }};
+  it('uses actual saved people, race and age without adding fresh children or changing either source',()=>{
+    const before=JSON.stringify({base,life}),out=householdFromTownLife(base,life,0);
+    expect(out.members.map(person=>person.name)).toEqual(['Faelan Ashham','Pip Ashham']);
+    expect(out.members[0]).toMatchObject({race:'Goliath',age:40,occupation:'blacksmith'});
+    expect(out.members[1]).toMatchObject({race:'Goliath',age:9,role:'child',memberId:'b3:child:2'});
+    expect(householdMemberIdentity(out,1)).toBe('b3:child:2');
+    expect(householdMemberSlot(out,1)).toBe('child:2');
+    expect(JSON.stringify({base,life})).toBe(before);
+  });
+  it('leaves sparse legacy overlays unchanged and keeps a moved identity out of another home slot',()=>{
+    expect(householdFromTownLife(base,{...life,canonicalPopulation:undefined},0)).toBe(base);
+    expect(householdFromTownLife(base,undefined,0)).toBe(base);
+    const moved={...base,homeId:'b4',members:[{...base.members[0],memberId:'b3:child:3',role:'kin' as const}]};
+    expect(householdMemberSlot(moved,0)).toBe('b3:child:3');
+  });
+  it('cannot attach an unkeyed relative with the same name to the named parent slot',()=>{
+    const duplicate={...life,villagers:{...life.villagers,99:{occupantId:99,name:'Faelan Ashham',race:'Goliath',homePlotId:3,bornDay:-3*365}}};
+    const out=householdFromTownLife(base,duplicate,0);
+    expect(out.members.filter(member=>member.name==='Faelan Ashham')).toHaveLength(1);
+    expect(out.members[0].memberId).toBe('b3:head');
+    expect(duplicate.villagers[99]).not.toHaveProperty('householdMemberId');
+  });
+  it('keeps the saved child slot attached to its actual room claim instead of renumbering it',()=>{
+    const f=makePopulatedHousePlotFixture(),plan=structuredClone(blueprintForPlot(f.plotInput,f.seedPath));
+    const bedroom=plan.floors.flatMap(floor=>floor.rooms.map(room=>({floor,room})))
+      .find(({room})=>room.purpose.includes('bedroom'))!;
+    expect(bedroom).toBeDefined();
+    for(const floor of plan.floors)for(const room of floor.rooms)delete room.forSlot;
+    bedroom.room.forSlot='child:2';
+    const out=computeOccupancy(plan,householdFromTownLife(base,life,0),{worksAtHome:false});
+    expect(out.claims.find(claim=>claim.memberName==='Pip Ashham')).toMatchObject({slotTag:'child:2',
+      roomId:bedroom.room.id,level:bedroom.floor.level});
+  });
+  it('passes the canonical family into the real full-day schedule without changing the blueprint',()=>{
+    const f=makePopulatedHousePlotFixture(),plan=blueprintForPlot(f.plotInput,f.seedPath),source=JSON.stringify(plan);
+    const original=householdForPlot(f.plotPop,f.allPlots,f.townSeed)!.household;
+    const person=original.members[0],memberId=householdMemberIdentity(original,0);
+    const canonical:TownLifeState={canonicalPopulation:true,layoutRevision:2,villagers:{6:{occupantId:6,
+      householdMemberId:memberId,name:person.name,race:'Goliath',homePlotId:3,bornDay:-40*365}}};
+    const schedule=occupancyScheduleForPlot(f.plotPop,f.allPlots,f.plotInput,f.seedPath,f.townSeed,plan,{life:canonical,day:0})!;
+    expect(schedule.household.members).toHaveLength(1);
+    expect(schedule.household.members[0]).toMatchObject({name:person.name,race:'Goliath',memberId});
+    expect(schedule.occupants.filter(occupant=>!occupant.visitor)).toHaveLength(1);
+    expect(JSON.stringify(plan)).toBe(source);
+  });
+  it('does not replace an observed household or its possessions through the live population flag',()=>{
+    const f=makePopulatedHousePlotFixture(),townSeed=streamPath(childSeedPath(rootSeedPath(7),'burg:7'),'town');
+    const plan=blueprintForPlot(f.plotInput,townSeed);
+    const source=captureObservedBuildingSource({worldSeed:7,burgId:7,plotId:f.plotInput.id,cellId:3,
+      observedAt:'0351-01-01T08:00:00.000Z',position:{tileX:3,tileY:0,xM:10,yM:0,zM:10},
+      site:{xM:10,zM:10,surfaceY:0,rotationY:0,doorZSign:-1},historySignature:'[]',plan,
+      household:base,workplaceOnly:false,manifests:plan.floors.flatMap(floor=>floor.furnishings.flatMap((piece,index)=>piece.kind==='chest'
+        ?[{level:floor.level,furnishingIndex:index,kind:piece.kind,ownerHomeId:base.homeId,entries:[{itemId:'silver_piece',qty:3}]}]:[]))},buildingPlanSignature(plan));
+    const before=JSON.stringify(source),input={...f.plotInput,eventLog:[],retainedSource:{worldSeed:7,burgId:7,source}};
+    const schedule=occupancyScheduleForPlot(f.plotPop,f.allPlots,input,townSeed,townSeed,source.plan,
+      {life:{canonicalPopulation:true,layoutRevision:2,villagers:{}},day:0})!;
+    expect(schedule.household).toEqual(base);
+    expect(JSON.stringify(source)).toBe(before);
+  });
+});
 
 /** A populated residential plot: a townhouse family working a workplace elsewhere. */
 function populatedPlot(seed: number): {
@@ -326,4 +404,52 @@ describe('windowsLitAt (pure decision)', () => {
     expect(windowsLitAt(true, -5)).toBe(true); // -5 → 19, in band
     expect(windowsLitAt(true, 12 + 24)).toBe(false); // wraps to 12, daylight
   });
+});
+
+
+describe('current ancestry age at the real household workstation',()=>{
+  it('keeps an underage owner out of the counter while preserving explicit historical reproduction',()=>{
+    const f=makePopulatedHousePlotFixture(),plan=blueprintForPlot(f.plotInput,f.seedPath);
+    const generated=householdForPlot(f.plotPop,f.allPlots,f.townSeed)!.household,head=generated.members[0];
+    const memberId=householdMemberIdentity(generated,0),homePlotId=Number(generated.homeId.slice(1));
+    const life:TownLifeState={canonicalPopulation:true,villagers:{40:{occupantId:40,name:head.name,householdMemberId:memberId,
+      race:'Dwarf',bornDay:-29*365,homePlotId}}};
+    const before=JSON.stringify({generated,life,plan});
+    const current=householdFromTownLife(generated,life,0),historical=householdFromTownLife(generated,life,0,'legacy-human');
+    expect(current.members[0]).toMatchObject({memberId,name:head.name,age:29,race:'Dwarf',ageBand:'child',occupation:head.occupation});
+    expect(historical.members[0].ageBand).toBe('adult');
+    const work=computeOccupancy(plan,current,{worksAtHome:true,workplaceOnly:true});
+    expect(work.stationsByHour.flat().some(st=>st.memberIndex===0&&st.activity==='work')).toBe(false);
+    const legacy=computeOccupancy(plan,historical,{worksAtHome:true,workplaceOnly:true});
+    expect(legacy.stationsByHour.flat().some(st=>st.memberIndex===0&&st.activity==='work')).toBe(true);
+    const schedule=occupancyScheduleForPlot(f.plotPop,f.allPlots,f.plotInput,f.seedPath,f.townSeed,plan,{life,day:0,ageBandPolicy:'legacy-human'})!;
+    expect(schedule.household.members[0].ageBand).toBe('adult');
+    expect(JSON.stringify({generated,life,plan})).toBe(before);
+  });
+});
+
+it('uses the same persisted person age policy for interior and street life',async()=>{
+ const {generateHousehold}=await import('../../town/household');
+ const {DAYS_PER_YEAR}=await import('../../townsim/constants');
+ const generated=generateHousehold(rootSeedPath(42),'b7',1);
+ const life:TownLifeState={canonicalPopulation:true,villagers:{1:{occupantId:1,
+  householdMemberId:'b7:head',name:generated.members[0].name,race:'Elf',
+  bornDay:-100*DAYS_PER_YEAR,homePlotId:7,agePolicy:'ancestry-lifespan-v1'}}};
+ const before=JSON.stringify(life),restored=JSON.parse(before) as TownLifeState;
+ expect(householdFromTownLife(generated,restored,0,'legacy-human').members[0].ageBand).toBe('adult');
+ delete (restored.villagers[1] as {agePolicy?:string}).agePolicy;
+ expect(householdFromTownLife(generated,restored,0,'ancestry').members[0].ageBand).toBe('elder');
+ expect(JSON.stringify(life)).toBe(before);
+});
+
+it('keeps a new-source moved child with a recorded co-resident parent without inventing headship',async()=>{
+ const {generateHousehold}=await import('../../town/household');
+ const {DAYS_PER_YEAR}=await import('../../townsim/constants');
+ const home=generateHousehold(rootSeedPath(42),'b7',1);
+ const life:TownLifeState={canonicalPopulation:true,villagers:{
+  1:{occupantId:1,householdMemberId:'b99:head',name:'Moved parent',race:'Human',bornDay:-30*DAYS_PER_YEAR,homePlotId:7,agePolicy:'ancestry-lifespan-v1'},
+  2:{occupantId:2,householdMemberId:'b99:child:2',name:'Moved child',race:'Human',bornDay:-5*DAYS_PER_YEAR,homePlotId:7,parentIds:[1],agePolicy:'ancestry-lifespan-v1'}}};
+ const projected=householdFromTownLife(home,life,0);
+ expect(projected.members.find(m=>m.memberId==='b99:child:2')?.role).toBe('child');
+ expect(projected.members.find(m=>m.memberId==='b99:head')?.role).toBe('lodger');
 });

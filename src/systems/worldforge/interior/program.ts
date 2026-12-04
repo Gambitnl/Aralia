@@ -14,6 +14,10 @@
  *
  * Deterministic: all randomness derives from the 'program' stream of the
  * given seed path. Pure data — no three.js, no rendering concerns.
+ * Fresh current-household requests also balance larger single-floor programs
+ * across both sides of a shared hall; otherwise refused wider sites can use
+ * a transverse hall with a real shared front passage. Retained/founding briefs keep their
+ * original planner; complete furniture and body checks still decide the fit.
  */
 
 // @dependencies-start
@@ -32,12 +36,312 @@
  */
 // @dependencies-end
 
-import type { BuildingType, RoomPurpose, Cell, BlueprintRoom } from './blueprintTypes';
+import type { BuildingType, RoomPurpose, Cell, BlueprintRoom, HouseholdBrief, ReturnStairLayout } from './blueprintTypes';
 import type { BedroomAssignment } from './briefProgram';
 import type { TradeRoomDemand } from './tradeRooms';
 import { rngFromPath, streamPath, type SeedPath } from '../seedPath';
 
 const CELL_FT = 5;
+
+interface HouseholdRoomPlan {
+  floors:Array<{level:number;rooms:BlueprintRoom[];grid:number[][]}>;
+  layout:ReturnStairLayout|undefined;
+  entry:{roomId:number;x:number;y:number};
+}
+
+/** Fresh rectangular family houses reserve shared access, and stairs where
+ * needed, BEFORE sleeping rooms. These are blueprint cells, not renderer-only halls.
+ * The caller still checks furniture, privacy and real body-width circulation.
+ * Existing sources never select this plan implicitly. Authored courts/returns
+ * trim the plan only when every room, route and stair remains supported;
+ * unsupported sites refuse without inventing rooms, floors or neighboring land. */
+export function planHouseholdDemandRooms(cols:number,rows:number,storeys:number,basement:boolean,
+  brief:HouseholdBrief,bedrooms:BedroomAssignment[],required:RoomPurpose[],
+  footprint?:readonly Cell[],stairSetback?:'front-passage-v1'):HouseholdRoomPlan|undefined {
+  if(![cols,rows,storeys].every(Number.isInteger)||cols*rows*(storeys+(basement?1:0))>4096)return;
+  // This explicit construction variant keeps the shaft behind an unfurnished
+  // front passage. No-stair homes keep their ordinary small-house program;
+  // unsupported narrow stair topology refuses without widening the parcel.
+  // Already valid v1 and multi-floor v2 sources keep their exact geometry.
+  if(stairSetback!==undefined&&(stairSetback!=='front-passage-v1'||(storeys>1||basement)&&cols<6))return;
+  if(footprint){
+    const base=planHouseholdDemandRooms(cols,rows,storeys,basement,brief,bedrooms,required,undefined,stairSetback);
+    return base&&fitHouseholdRoomsToFootprint(base,footprint,cols,rows);
+  }
+  // Only explicit current groups select this fresh distribution. Retained
+  // foundations remain the retained-source reader's responsibility.
+  if(storeys===1&&(brief.bedroomGroups!==undefined||stairSetback!==undefined)&&(bedrooms.length>2||basement)){
+    const balanced=planBalancedSingleFloorRooms(cols,rows,brief,bedrooms,required,basement,stairSetback!==undefined);
+    if(balanced)return balanced;
+    const wide=planWideSingleFloorRooms(cols,rows,brief,bedrooms,required,basement,stairSetback!==undefined);
+    if(wide)return wide;
+  }
+  if(storeys===1&&!basement)return planSingleFloorHouseholdRooms(cols,rows,brief,bedrooms,required);
+  if(cols>=3&&cols<6)return planNarrowHouseholdDemandRooms(cols,rows,storeys,basement,brief,bedrooms,required);
+  const left=Math.max(3,Math.floor((cols-1)/2)),right=cols-left-1;
+  if(cols<6||rows<6||storeys<2||left<3||right<2)return;
+  const rect=(x:number,y:number,w:number,h:number):Cell[]=>Array.from({length:w*h},(_,i)=>({cx:x+i%w,cy:y+Math.floor(i/w)}));
+  const frontRows=stairSetback?1:0,livingRow=2+frontRows;
+  const layout:ReturnStairLayout={kind:'return',origin:{x:left*5,y:livingRow*5},runDir:{dx:-1,dy:0},acrossDir:{dx:0,dy:-1},
+    shaftCells:rect(left-3,frontRows,3,2),landingCells:rect(left,frontRows,1,2),flightWidthFt:4.5,flightRunFt:10,landingDepthFt:5,risesPerFlight:10};
+  const queue=bedrooms.map(b=>({slotTags:[...b.slotTags]}));
+  const result:Array<{level:number;rooms:BlueprintRoom[];grid:number[][]}>=[];
+  for(let level=basement?-1:0;level<storeys;level++){
+    const rooms:BlueprintRoom[]=[];
+    const add=(purpose:RoomPurpose,owned:Cell[],tags?:string[])=>{
+      const r=buildRoom(rooms.length,purpose,owned,rooms.length===0,purpose==='corridor',tags?.join(','));rooms.push(r);return r;
+    };
+    add('corridor',[...rect(left,0,1,rows),...layout.shaftCells.map(c=>({...c})),
+      ...rect(0,0,left,frontRows),...(left>3?rect(0,frontRows,left-3,2):[])]);
+    // The wide shaft occupies only the front-left bay. Any space beside it
+    // belongs to circulation; it cannot become an unreachable decorative room.
+    const split=(x:number,y:number,w:number,h:number,purposes:RoomPurpose[],groups?:BedroomAssignment[])=>{
+      if(!purposes.length||h<purposes.length*2)return false;
+      let offset=0;
+      for(let i=0;i<purposes.length;i++){
+        const height=Math.floor((h-offset)/(purposes.length-i));
+        add(purposes[i],rect(x,y+offset,w,height),groups?.[i]?.slotTags);offset+=height;
+      }
+      return true;
+    };
+    if(level===0){
+      add('hall',rect(0,livingRow,left,rows-livingRow));
+      if(!split(left+1,0,right,rows,required))return;
+      const staff=rooms.find(r=>r.purpose==='servant-room');
+      if(staff)staff.forSlot=brief.slots.filter(s=>s.role==='servant').map(s=>s.tag).join(',');
+    }else if(level<0){
+      add('storage',rect(0,livingRow,left,rows-livingRow));add('cellar',rect(left+1,0,right,rows));
+    }else{
+      const floorsLeft=storeys-level,needed=Math.ceil(queue.length/floorsLeft);
+      const groups=queue.splice(0,needed),leftCount=Math.min(Math.ceil(groups.length/2),Math.floor((rows-livingRow)/2));
+      const leftGroups=groups.slice(0,leftCount),rightGroups=groups.slice(leftCount);
+      if(!split(0,livingRow,left,rows-livingRow,leftGroups.length?leftGroups.map(()=> 'bedroom' as const):['study'],leftGroups)
+        ||!split(left+1,0,right,rows,rightGroups.length?rightGroups.map(()=> 'bedroom' as const):['study'],rightGroups))return;
+    }
+    const grid=Array.from({length:rows},()=>Array<number>(cols).fill(-1));
+    for(const r of rooms)for(const c of r.cells){if(grid[c.cy][c.cx]!==-1)throw new Error('Household rooms overlap');grid[c.cy][c.cx]=r.id;}
+    result.push({level,rooms,grid});
+  }
+  if(queue.length)return;
+  return {floors:result,layout,entry:{roomId:0,x:left*5+2.5,y:0}};
+}
+
+/** Keep the authored court/return shape instead of occupying its empty cells.
+ * Rebuild each room's anchor and bounds from its surviving cells. Empty or
+ * disconnected rooms and unsupported stairs refuse; the caller still checks
+ * the complete furnishings, private leaves and body-width routes afterward. */
+function fitHouseholdRoomsToFootprint(base:HouseholdRoomPlan,footprint:readonly Cell[],cols:number,rows:number):HouseholdRoomPlan|undefined {
+  const key=(c:Cell)=>c.cx+':'+c.cy,allowed=new Set(footprint.map(key));
+  if(!allowed.size||allowed.size!==footprint.length||footprint.some(c=>!Number.isInteger(c.cx)||!Number.isInteger(c.cy)
+    ||c.cx<0||c.cy<0||c.cx>=cols||c.cy>=rows))return;
+  if(base.layout&&[...base.layout.shaftCells,...base.layout.landingCells].some(c=>!allowed.has(key(c))))return;
+  const floors:HouseholdRoomPlan['floors']=[];
+  for(const floor of base.floors){
+    const rooms:BlueprintRoom[]=[],grid=Array.from({length:rows},()=>Array<number>(cols).fill(-1));
+    for(const room of floor.rooms){
+      const cells=room.cells.filter(c=>allowed.has(key(c)));
+      if(!cells.length)return;
+      const remaining=new Set(cells.map(key)),queue=[cells[0]];remaining.delete(key(cells[0]));
+      for(let i=0;i<queue.length;i++)for(const [dx,dy]of [[1,0],[-1,0],[0,1],[0,-1]]){
+        const next={cx:queue[i].cx+dx,cy:queue[i].cy+dy};
+        if(remaining.delete(key(next)))queue.push(next);
+      }
+      if(remaining.size)return;
+      const shaped=buildRoom(room.id,room.purpose,cells,room.isMain,room.isCorridor,room.forSlot);
+      for(const c of cells){if(grid[c.cy][c.cx]!==-1)return;grid[c.cy][c.cx]=room.id;}
+      rooms.push(shaped);
+    }
+    if(footprint.some(c=>grid[c.cy][c.cx]===-1))return;
+    const shaft=new Set(base.layout?.shaftCells.map(key)??[]);
+    const shared=new Set(rooms[0].cells.filter(c=>!shaft.has(key(c))).map(key));
+    if(rooms.slice(1).some(room=>!room.cells.some(c=>[[1,0],[-1,0],[0,1],[0,-1]]
+      .some(([dx,dy])=>shared.has(key({cx:c.cx+dx,cy:c.cy+dy}))))))return;
+    floors.push({level:floor.level,rooms,grid});
+  }
+  // The street entry must still open into the exact shared room it names.
+  const ground=floors.find(f=>f.level===0),entryCell={cx:Math.floor(base.entry.x/5),cy:0};
+  if(!ground||ground.grid[entryCell.cy]?.[entryCell.cx]!==base.entry.roomId)return;
+  return {...base,floors};
+}
+
+/** A deep rowhouse keeps the street's narrow frontage. Its return stairs sit
+ * at the rear, beside the shared passage; upper chambers open off that passage.
+ * The ground hall uses the whole frontage so meals do not occupy a ten-foot
+ * strip. Extra stories must already be allocated by the town, never added here. */
+function planNarrowHouseholdDemandRooms(cols:number,rows:number,storeys:number,basement:boolean,
+  brief:HouseholdBrief,bedrooms:BedroomAssignment[],required:RoomPurpose[]){
+  const hallRows=4,landingRow=rows-4,shaftRow=rows-3;
+  if(rows<10||storeys<2||landingRow-hallRows<required.length*2)return;
+  const rect=(x:number,y:number,w:number,h:number):Cell[]=>Array.from({length:w*h},(_,i)=>({cx:x+i%w,cy:y+Math.floor(i/w)}));
+  const layout:ReturnStairLayout={kind:'return',origin:{x:10,y:shaftRow*5},runDir:{dx:0,dy:1},acrossDir:{dx:-1,dy:0},
+    shaftCells:rect(0,shaftRow,2,3),landingCells:rect(0,landingRow,2,1),flightWidthFt:4.5,flightRunFt:10,landingDepthFt:5,risesPerFlight:10};
+  const queue=bedrooms.map(b=>({slotTags:[...b.slotTags]}));
+  const result:Array<{level:number;rooms:BlueprintRoom[];grid:number[][]}>=[];
+  for(let level=basement?-1:0;level<storeys;level++){
+    const rooms:BlueprintRoom[]=[];
+    const add=(purpose:RoomPurpose,owned:Cell[],tags?:string[])=>{
+      const r=buildRoom(rooms.length,purpose,owned,rooms.length===0,purpose==='corridor',tags?.join(','));rooms.push(r);return r;
+    };
+    const front=level===0?hallRows:0;
+    add('corridor',[...rect(cols-1,front,1,landingRow-front),...rect(0,landingRow,cols,rows-landingRow)]);
+    const split=(y:number,h:number,purposes:RoomPurpose[],groups?:BedroomAssignment[])=>{
+      if(!purposes.length||h<purposes.length*2)return false;
+      let offset=0;
+      for(let i=0;i<purposes.length;i++){
+        const height=Math.floor((h-offset)/(purposes.length-i));
+        add(purposes[i],rect(0,y+offset,cols-1,height),groups?.[i]?.slotTags);offset+=height;
+      }
+      return true;
+    };
+    if(level===0){
+      add('hall',rect(0,0,cols,hallRows));
+      if(!split(hallRows,landingRow-hallRows,required))return;
+      const staff=rooms.find(r=>r.purpose==='servant-room');
+      if(staff)staff.forSlot=brief.slots.filter(s=>s.role==='servant').map(s=>s.tag).join(',');
+    }else if(level<0){
+      add('cellar',rect(0,0,cols-1,landingRow));
+    }else{
+      const groups=queue.splice(0,Math.ceil(queue.length/(storeys-level)));
+      if(!split(0,landingRow,groups.length?groups.map(()=> 'bedroom' as const):['study'],groups))return;
+    }
+    const grid=Array.from({length:rows},()=>Array<number>(cols).fill(-1));
+    for(const r of rooms)for(const c of r.cells){if(grid[c.cy][c.cx]!==-1)throw new Error('Narrow household rooms overlap');grid[c.cy][c.cx]=r.id;}
+    result.push({level,rooms,grid});
+  }
+  if(queue.length)return;
+  return {floors:result,layout,entry:{roomId:1,x:(cols-.5)*5,y:0}};
+}
+
+/** Modest households need not buy an extra floor merely to obtain private
+ * sleeping rooms. A shared entrance passage serves a front living room,
+ * sleeping chambers and cooking/work rooms on the same level. No shaft or
+ * basement connection is invented; the complete furnishing audit still decides
+ * whether this particular household can inhabit the allocated rectangle. */
+function planBalancedSingleFloorRooms(cols:number,rows:number,brief:HouseholdBrief,
+  bedrooms:BedroomAssignment[],required:RoomPurpose[],basement:boolean,stairFrontPassage=false):HouseholdRoomPlan|undefined {
+  // Moving a cellar shaft consumes real space. Retain the existing usable
+  // living bay by extending its reservation, then fit every sleeping group.
+  // A shallow lot refuses instead of losing a bedroom or inventing a story.
+  const frontRows=basement&&stairFrontPassage?1:0;
+  const corridorWidth=brief.wealth==='wealthy'?2:1,hallRows=(basement&&brief.slots.length>8?6:4)+frontRows;
+  const left=Math.max(3,Math.floor((cols-corridorWidth)/2)),right=cols-left-corridorWidth;
+  if(right<2||rows<hallRows+2||!bedrooms.length)return;
+  const leftCapacity=Math.floor((rows-hallRows)/2),rightCapacity=Math.floor(rows/2)-required.length;
+  const minimumLeft=Math.max(0,bedrooms.length-rightCapacity),maximumLeft=Math.min(bedrooms.length,leftCapacity);
+  if(minimumLeft>maximumLeft)return;
+  const leftCount=Math.max(minimumLeft,Math.min(maximumLeft,Math.ceil((bedrooms.length+required.length-2)/2)));
+  const rect=(x:number,y:number,w:number,h:number):Cell[]=>Array.from({length:w*h},(_,i)=>({cx:x+i%w,cy:y+Math.floor(i/w)}));
+  const rooms:BlueprintRoom[]=[];
+  const add=(purpose:RoomPurpose,cells:Cell[],tags?:string[])=>{
+    const room=buildRoom(rooms.length,purpose,cells,rooms.length===0,purpose==='corridor',tags?.join(','));
+    rooms.push(room);return room;
+  };
+  // Wealthy, larger homes reserve a ten-foot shared spine. Every room opens
+  // independently onto it; bedrooms never become someone else's passage.
+  const shaft=basement?rect(left-3,frontRows,3,2):[];
+  const shared=[...rect(left,0,corridorWidth,rows),...shaft,...rect(0,0,left,frontRows)];
+  const sharedKeys=new Set(shared.map(c=>c.cx+':'+c.cy));
+  add('corridor',shared);
+  // A real cellar retains the existing return stair in shared space. Keep
+  // living furniture out of its shaft; do not erase the basement to fit beds.
+  add('hall',rect(0,0,left,hallRows).filter(c=>!sharedKeys.has(c.cx+':'+c.cy)));
+  const leftGroups=bedrooms.slice(0,leftCount),rightGroups=bedrooms.slice(leftCount);
+  const split=(x:number,y:number,w:number,h:number,purposes:RoomPurpose[],groups:BedroomAssignment[])=>{
+    if(!purposes.length||h<purposes.length*2)return false;
+    let offset=0,bed=0;
+    for(let i=0;i<purposes.length;i++){
+      const height=Math.floor((h-offset)/(purposes.length-i)),purpose=purposes[i];
+      const tags=purpose==='bedroom'?groups[bed++].slotTags
+        :purpose==='servant-room'?brief.slots.filter(s=>s.role==='servant').map(s=>s.tag):undefined;
+      add(purpose,rect(x,y+offset,w,height),tags);offset+=height;
+    }
+    return true;
+  };
+  if(!split(0,hallRows,left,rows-hallRows,leftGroups.length?leftGroups.map(()=> 'bedroom' as const):['storage'],leftGroups)
+    ||!split(left+corridorWidth,0,right,rows,[...required,...rightGroups.map(()=> 'bedroom' as const)],rightGroups))return;
+  const makeFloor=(level:number,list:BlueprintRoom[])=>{
+    const grid=Array.from({length:rows},()=>Array<number>(cols).fill(-1));
+    for(const room of list)for(const cell of room.cells){if(grid[cell.cy][cell.cx]!==-1)throw Error('Current household rooms overlap.');grid[cell.cy][cell.cx]=room.id;}
+    return {level,rooms:list,grid};
+  };
+  const floors=[makeFloor(0,rooms)];
+  let layout:ReturnStairLayout|undefined;
+  if(basement){
+    const lower:BlueprintRoom[]=[];
+    const addLower=(purpose:RoomPurpose,cells:Cell[])=>lower.push(buildRoom(lower.length,purpose,cells,lower.length===0,purpose==='corridor'));
+    addLower('corridor',shared.map(c=>({...c})));
+    addLower('storage',rect(0,0,left,rows).filter(c=>!sharedKeys.has(c.cx+':'+c.cy)));
+    addLower('cellar',rect(left+corridorWidth,0,right,rows));
+    floors.unshift(makeFloor(-1,lower));
+    layout={kind:'return',origin:{x:left*5,y:(2+frontRows)*5},runDir:{dx:-1,dy:0},acrossDir:{dx:0,dy:-1},
+      shaftCells:shaft,landingCells:rect(left,frontRows,1,2),flightWidthFt:4.5,flightRunFt:10,landingDepthFt:5,risesPerFlight:10};
+  }
+  return {floors,layout,entry:{roomId:0,x:left*5+2.5,y:0}};
+}
+
+
+/** Wide current homes can turn the existing two-wing program across the plot.
+ * A full-depth shared entry passage connects the street to the transverse hall;
+ * rooms, cellar stair and ownership groups rotate together. This is only a
+ * fallback for an otherwise refused fresh current single-floor room program. */
+function planWideSingleFloorRooms(cols:number,rows:number,brief:HouseholdBrief,
+ bedrooms:BedroomAssignment[],required:RoomPurpose[],basement:boolean,stairFrontPassage=false):HouseholdRoomPlan|undefined {
+ const lane=brief.wealth==='wealthy'?2:1;
+ if(cols<=rows+lane)return;
+ const base=planBalancedSingleFloorRooms(rows,cols-lane,brief,bedrooms,required,basement,stairFrontPassage);
+ if(!base)return;
+ const cell=(c:Cell):Cell=>({cx:lane+c.cy,cy:rows-1-c.cx});
+ const passage:Cell[]=Array.from({length:lane*rows},(_,i)=>({cx:i%lane,cy:Math.floor(i/lane)}));
+ const floors=base.floors.map(f=>{
+  const rooms=f.rooms.map(r=>buildRoom(r.id,r.purpose,
+   [...r.cells.map(cell),...(r.isCorridor?passage.map(c=>({...c})):[])],r.isMain,r.isCorridor,r.forSlot));
+  const grid=Array.from({length:rows},()=>Array<number>(cols).fill(-1));
+  for(const room of rooms)for(const c of room.cells){if(grid[c.cy][c.cx]!==-1)throw Error('Wide current household rooms overlap.');grid[c.cy][c.cx]=room.id;}
+  return{level:f.level,rooms,grid};
+ });
+ const direction=(d:{dx:number;dy:number})=>({dx:d.dy,dy:-d.dx});
+ const layout=base.layout?{...base.layout,
+  origin:{x:lane*5+base.layout.origin.y,y:rows*5-base.layout.origin.x},
+  runDir:direction(base.layout.runDir),acrossDir:direction(base.layout.acrossDir),
+  shaftCells:base.layout.shaftCells.map(cell),landingCells:base.layout.landingCells.map(cell)}:undefined;
+ return{floors,layout,entry:{roomId:0,x:lane*5/2,y:0}};
+}
+
+function planSingleFloorHouseholdRooms(cols:number,rows:number,brief:HouseholdBrief,
+  bedrooms:BedroomAssignment[],required:RoomPurpose[]){
+  const left=Math.max(2,Math.floor((cols-1)/2)),right=cols-left-1;
+  if(cols<5||rows<4||right<2||bedrooms.length===0)return;
+  const rect=(x:number,y:number,w:number,h:number):Cell[]=>Array.from({length:w*h},(_,i)=>({cx:x+i%w,cy:y+Math.floor(i/w)}));
+  const rooms:BlueprintRoom[]=[];
+  const add=(purpose:RoomPurpose,cells:Cell[],tags?:string[])=>{
+    const room=buildRoom(rooms.length,purpose,cells,rooms.length===0,purpose==='corridor',tags?.join(','));
+    rooms.push(room);return room;
+  };
+  add('corridor',rect(left,0,1,rows));
+  // A shallower, wider site divides its front and rear evenly; deeper sites
+  // retain the fifteen-foot living bay. Furniture and door checks still apply.
+  // A narrow rear bay cannot hold a furnished couple's room and its door.
+  // For the compact one-bedroom program, cooking occupies that bay and the
+  // bedroom gets the full opposite wing instead. No bed or clearance is dropped.
+  const hallRows=rows===4?2:3;
+  add('hall',rect(0,0,left,hallRows));
+  if(rows-hallRows<2)return;
+  const compact=left===2&&bedrooms.length===1&&required.length===1&&required[0]==='kitchen';
+  add(compact?'kitchen':'bedroom',rect(0,hallRows,left,rows-hallRows),compact?undefined:bedrooms[0].slotTags);
+  const purposes:RoomPurpose[]=compact?['bedroom']:[...required,...bedrooms.slice(1).map(()=> 'bedroom' as const)];
+  if(!purposes.length||rows<purposes.length*2)return;
+  let offset=0,bedroom=compact?0:1;
+  for(let i=0;i<purposes.length;i++){
+    const height=Math.floor((rows-offset)/(purposes.length-i)),purpose=purposes[i];
+    const tags=purpose==='bedroom'?bedrooms[bedroom++].slotTags
+      :purpose==='servant-room'?brief.slots.filter(s=>s.role==='servant').map(s=>s.tag):undefined;
+    add(purpose,rect(left+1,offset,right,height),tags);offset+=height;
+  }
+  const grid=Array.from({length:rows},()=>Array<number>(cols).fill(-1));
+  for(const room of rooms)for(const cell of room.cells)grid[cell.cy][cell.cx]=room.id;
+  return {floors:[{level:0,rooms,grid}],layout:undefined as ReturnStairLayout|undefined,
+    entry:{roomId:0,x:left*5+2.5,y:0}};
+}
 
 /** The main-room purpose per building type — the headline the largest room
  *  gets. Exported so briefProgram can drop a trade demand the headline already

@@ -36,6 +36,23 @@
  *
  * Pure: no React, no DOM, no import of `townEngine` at run time.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * SHARED UTILITY: Multiple systems rely on these exports.
+ *
+ * Last Sync: 09/11/2026, 01:39:23
+ * Dependents: systems/world3d/groundBuildingMotion.ts, systems/world3d/publicCorridorFootprint.ts, systems/worldforge/town/householdDistrictSites.ts, systems/worldforge/town/stripFields.ts, systems/worldforge/town/townEngine.ts, systems/worldforge/town/townPlanAdapter.ts
+ * Imports: 3 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import { fnv1a, rngFromPath, streamPath, type SeedPath } from '../seedPath';
 import { pointInPolygon, type Pt } from '../submap/submapEngine';
 import type { BuildingPlot } from './townEngine';
@@ -109,6 +126,10 @@ function dedupe(poly: Pt[], eps: number): Pt[] {
 }
 
 export interface DeepLotOptions {
+  /** Optional pure fresh-source score for a lot's usable program. Larger is
+   * better; finite nonnegative values are required. It changes only which
+   * existing cut wins, not land, row depth, household identity or saved state. */
+  lotFitness?: (plot: BuildingPlot) => number;
   /** Target street frontage of one lot, in plan units, before the roll. */
   lotWidth: number;
   /** Narrowest lot. A remainder smaller than this joins the lot before it. */
@@ -516,14 +537,31 @@ export function packBlockDeep(
 }
 
 /**
- * Cut a block both ways and keep the cut with more houses (GG-563 block
- * shapes). Rectangle rows win on a near-rectangular block; the
+ * Cut a block both ways. A fresh source can compare usable capacity through
+ * its pure fitness policy; otherwise keep the cut with more houses (GG-563
+ * block shapes). Rectangle rows win on a near-rectangular block; the
  * nearest-street cut (whose wedges the engine squares later) can win on a
- * many-sided one. A tie goes to the rows, whose lots are already square.
+ * many-sided one. Equal fitness falls back to plot count, with rows winning
+ * equal counts. This selects existing cuts; it does not enlarge sites.
  */
 export function packBlockSquare(block: readonly Pt[], seedPath: SeedPath, o: DeepLotOptions): BuildingPlot[] {
   const rows = packBlockRows(block, seedPath, o);
   const deep = packBlockDeep(block, seedPath, o);
+  const fitness=o.lotFitness;
+  if(fitness!==undefined){
+    if(typeof fitness!=='function')throw new Error('Lot fitness must supply finite nonnegative scores.');
+    const total=(plots:BuildingPlot[])=>plots.reduce((sum,plot)=>{
+      const score=fitness(plot),next=sum+score;
+      if(!Number.isFinite(score)||score<0||!Number.isFinite(next))
+        throw new Error('Lot fitness must supply finite nonnegative scores.');
+      return next;
+    },0);
+    // Count alone can favor many unusable shallow parcels over a cut with
+    // fewer fully fitted family sites. The source owner supplies its actual
+    // program test; unresolved or equal fitness retains the old tie-break.
+    const rowFitness=total(rows),deepFitness=total(deep);
+    if(rowFitness!==deepFitness)return rowFitness>deepFitness?rows:deep;
+  }
   return rows.length >= deep.length ? rows : deep;
 }
 
@@ -687,8 +725,9 @@ function frontFirst(
   return { polygon: ring, frontageEdge: edge, kind: 'frontage', shape: isRect(ring) ? 'rect' : 'wedge' };
 }
 
-/** Four corners, all right angles: the adapter's plain rectangle. */
-function isRect(poly: readonly Pt[]): boolean {
+/** Four corners, all right angles. Existing cutters retain their tolerance;
+ * explicit physical household sources can request their stricter fit tolerance. */
+export function isRect(poly: readonly Pt[], tolerance = 1e-3): boolean {
   if (poly.length !== 4) return false;
   for (let k = 0; k < 4; k++) {
     const a = poly[(k + 3) % 4];
@@ -698,7 +737,7 @@ function isRect(poly: readonly Pt[]): boolean {
     const vx = c[0] - b[0], vy = c[1] - b[1];
     const lu = Math.hypot(ux, uy), lv = Math.hypot(vx, vy);
     if (lu < 1e-12 || lv < 1e-12) return false;
-    if (Math.abs((ux * vx + uy * vy) / (lu * lv)) > 1e-3) return false;
+    if (Math.abs((ux * vx + uy * vy) / (lu * lv)) > tolerance) return false;
   }
   return true;
 }

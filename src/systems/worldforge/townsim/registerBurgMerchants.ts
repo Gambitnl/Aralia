@@ -21,9 +21,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 28/10/2026, 19:47:46
+ * Last Sync: 08/11/2026, 16:49:26
  * Dependents: components/World3D/World3DWrapper.tsx, hooks/useTownMerchantRegistration.ts
- * Imports: 15 files
+ * Imports: 17 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -32,6 +32,7 @@
  */
 // @dependencies-end
 
+import {readObservedTownSourceSync} from '../town/observedTownSource';
 import type { RichNPC } from '../../../types/world';
 import type { WorldBusiness } from '../../../types/business';
 import type { NPCGenerationConfig } from '../../../services/npcGenerator';
@@ -56,6 +57,27 @@ export { businessTypeForTownPlot } from './townBusinessIdentity';
 /** The plot-keyed npc/business id scheme shared with `World3DWrapper`. */
 export const townMerchantNpcId = (burgId: number, plotId: number) => `npc_burg_${burgId}_plot_${plotId}`;
 export const townMerchantBizId = (burgId: number, plotId: number) => `biz_burg_${burgId}_plot_${plotId}`;
+
+/**
+ * Derive a well-mixed 32-bit seed from worldSeed, burgId, and plotId.
+ *
+ * Park-Miller LCGs (`SeededRandom`) leave consecutive seeds like `seed + 1`
+ * and `seed + 2` in nearly the same first-draw bucket, causing every shop in
+ * a town to roll the exact same adjective. Avalanche-mixing all 53 seed bits
+ * gives each shop its own independent starting stream.
+ */
+export function merchantPlotSeed(worldSeed: number, burgId: number, plotId: number): number {
+  const truncated = Math.trunc(worldSeed);
+  const low = truncated >>> 0;
+  const high = Math.floor(truncated / 4294967296) >>> 0;
+  let hash = (low ^ Math.imul(high, 0x27d4eb2d) ^ Math.imul(burgId | 0, 0x9e3779b1) ^ Math.imul(plotId | 0, 0x85ebca6b)) >>> 0;
+  hash ^= hash >>> 16;
+  hash = Math.imul(hash, 0x85ebca6b) >>> 0;
+  hash ^= hash >>> 13;
+  hash = Math.imul(hash, 0xc2b2ae35) >>> 0;
+  hash ^= hash >>> 16;
+  return (hash % 2147483646) + 1;
+}
 
 export interface BurgMerchants {
   npcs: RichNPC[];
@@ -111,13 +133,18 @@ export function computeBurgMerchants(
   // an already mixed-source save or infer which historical layout it used.
   if (life !== undefined && life.layoutRevision === undefined) return {npcs:[],businesses:[]};
   const atlas = getBridgeAtlas(worldSeed);
-  const enginePlan = getCanonicalTownPlan(atlas, worldSeed, burgId, life?.layoutRevision);
+  const enginePlan = getCanonicalTownPlan(atlas, worldSeed, burgId, life?.layoutRevision,life?.observedTownSource);
   // Match the 3D bake's plot ids: same canonical plan, same burg-determined scale
   // (translation is irrelevant to the sub-tile plot filter, so dx/dy = 0).
   const placeScale = townSpanFtForBurg(atlas, burgId) / CANON_TOWN_SPAN;
   const feetPlan = transformTownPlan(enginePlan, placeScale, 0, 0);
   const family = styleFamilyForCultureType(getBurgCultureType(worldSeed, burgId));
-  const adapted = toArtifactPlan(feetPlan, burgId, family);
+  const observed=life?.observedTownSource!==undefined?readObservedTownSourceSync(life.observedTownSource,
+    {worldSeed,burgId,layoutRevision:life.layoutRevision!}):undefined;
+  if(observed&&observed.status!=='ready')throw Error('The retained merchant town source is unavailable. Original people and shops were preserved.');
+  // Retained absolute feet already passed lot filtering. An origin-shifted
+  // adaptation can make different floating-point admission decisions.
+  const adapted = observed?.status==='ready'?observed.source.adapted:toArtifactPlan(feetPlan, burgId, family);
   const nameFor = getBurgNamer(worldSeed, burgId);
   const bizCell = (atlas.pack.burgs?.[burgId] as { cell?: number } | undefined)?.cell ?? 0;
 
@@ -174,7 +201,8 @@ export function computeBurgMerchants(
       continue;
     }
 
-    const rng = new SeededRandom(worldSeed + burgId + plot.id);
+    // Mix the world, town, and plot ids so adjacent shops roll distinct names and shelves.
+    const rng = new SeededRandom(merchantPlotSeed(worldSeed, burgId, plot.id));
     // This is only reached for registration; saved business/stock skips above
     // preserve old purchases and ownership rather than silently migrating history.
     const bizType = businessTypeForTownPlot(plot.role, plot.id, plot.pop?.buildingType);

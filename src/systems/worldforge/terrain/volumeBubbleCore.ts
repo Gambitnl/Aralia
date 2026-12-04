@@ -32,6 +32,23 @@
  * instead of copying them. A 256³ bubble moves about 2 MB of voxels and a few
  * MB of mesh; cloning that would hand back a good part of what the worker saved.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * SHARED UTILITY: Multiple systems rely on these exports.
+ *
+ * Last Sync: 07/11/2026, 01:52:39
+ * Dependents: components/DesignPreview/steps/createLandVolumeClient.ts, components/DesignPreview/steps/landTerrainJob.ts, components/DesignPreview/steps/landTypeCensus.ts, components/DesignPreview/steps/landVolumeWorker.ts, components/World3D/VolumeGroundBubble.tsx, components/World3D/createVolumeBubbleClient.ts, components/World3D/preparedExcavatedBubble.ts, components/World3D/volumeBubbleWorker.ts, devtools/excavatedHome/ExcavatedVolumeReview.tsx
+ * Imports: 6 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import { VoxelVolume, Material, type VolumeSnapshot } from './voxelVolume';
 import {
   fillBubbleFromGround,
@@ -41,6 +58,7 @@ import {
 } from './groundVolumeFromWorld';
 import { meshCellRange, type ChunkMeshData } from './surfaceNets';
 import { DEFAULT_STACK } from './materials';
+import { meshExcavatedVolume } from './excavatedVolumeMesh';
 import type { ColumnStack } from './groundBiomeStack';
 
 /**
@@ -79,6 +97,9 @@ export interface SlabCoord {
   cy: number;
   cz: number;
 }
+
+/** Absent retains natural surface nets. Explicit worked rock keeps box planes. */
+export type BubbleMeshRecipe = 'excavated-worked-v1';
 
 /** One slab's mesh, plus where it belongs. Every array is transferable. */
 export interface BubbleSlab extends SlabCoord {
@@ -509,7 +530,25 @@ export function meshSlab(
    * material's `uTintMix` default already makes a no-op.
    */
   tintAt?: (xM: number, zM: number) => readonly [number, number, number],
+  recipe?: BubbleMeshRecipe,
 ): BubbleSlab | null {
+  if (recipe !== undefined) {
+    if (recipe !== 'excavated-worked-v1') throw new Error('Unknown bubble mesh recipe');
+    const made = meshExcavatedVolume({ volume: vol, cellM, originM }, 8_000_000, 250_000, {
+      min: [slab.cx * BUBBLE_SLAB_CELLS, slab.cy * BUBBLE_SLAB_CELLS_Y, slab.cz * BUBBLE_SLAB_CELLS],
+      max: [Math.min(vol.cells, (slab.cx + 1) * BUBBLE_SLAB_CELLS), Math.min(vol.cellsY, (slab.cy + 1) * BUBBLE_SLAB_CELLS_Y),
+        Math.min(vol.cells, (slab.cz + 1) * BUBBLE_SLAB_CELLS)],
+    });
+    if (!made.ok) throw new Error(`Worked bubble slab refused: ${made.reason}`);
+    const mesh = made.mesh, count = mesh.positions.length / 3;
+    if (!mesh.triangles) return null;
+    const cutDepth = new Float32Array(count);
+    for (let i = 0; i < count; i++) cutDepth[i] = Math.max(0, surfaceYAt(mesh.positions[i * 3], mesh.positions[i * 3 + 2]) - mesh.positions[i * 3 + 1]);
+    // Worked faces use their actual cell substance, not a synthetic band
+    // inferred from height. Neutral AO/tint keep those colors unaltered.
+    return { ...slab, positions: mesh.positions, normals: mesh.normals, colors: mesh.colors, indices: mesh.indices,
+      triangles: mesh.triangles, cutDepth, ao: new Float32Array(count).fill(1), tint: new Float32Array(count * 3).fill(1) };
+  }
   const cn = vol.cells + 1;
   const hi = (c: number, step: number) => Math.min(cn - 1, (c + 1) * step - 1);
   const mesh: ChunkMeshData = meshCellRange(vol, cellM, originM, colorAtDepth, surfaceYAt, {

@@ -18,7 +18,26 @@
  * scripts. Depends on: systems/worldforge/artifacts (LocalArtifact shape).
  */
 
-import type { LocalArtifact, LocalFeature, TerrainMaterial } from "../../systems/worldforge/artifacts";
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 08/11/2026, 18:25:07
+ * Dependents: components/Worldforge/LocalMapView.tsx
+ * Imports: 4 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
+import type {LocalGeography} from '../../systems/worldforge/local/localGeography';
+import type { LocalArtifact, LocalFeature, TerrainMaterial, TownPlan } from "../../systems/worldforge/artifacts";
+import {createTownRiverMapMaterial} from "../../systems/worldforge/town/townSurveyMaterial";
+import type {TownSurveySurface} from "../../systems/worldforge/town/townSurveySurface";
 
 // ── Material palette ─────────────────────────────────────────────────────────
 // Indexed by the artifact's own materials array (order is an artifact
@@ -62,6 +81,8 @@ const FEATURE_STYLE: Record<LocalFeature["kind"], { fill: string; stroke: string
 };
 
 export interface LocalDrawOptions {
+  /** Finer source-owned cartography; omission preserves existing reader pixels. */
+  geography?:LocalGeography;
   /** Optional custom canvas width/height, falls back to ctx.canvas. */
   width?: number;
   height?: number;
@@ -73,6 +94,8 @@ export interface LocalDrawOptions {
   skipFeatures?: boolean;
   /** Atlas biome hue for the coherence chain — see rasterizeLocalTerrain. */
   biomeColor?: string;
+  /** Read-only canonical ground channel/decks; the source Local stays intact. */
+  townSurface?: TownSurveySurface;
 }
 
 function parseHex(hex: string): [number, number, number] | null {
@@ -93,7 +116,7 @@ function parseHex(hex: string): [number, number, number] | null {
  * forest local reads tropical and a tundra local reads tundra, while
  * material-true surfaces (sand/dirt/rock/water/paved) stay themselves.
  */
-export function rasterizeLocalTerrain(local: LocalArtifact, biomeColor?: string): ImageData {
+export function rasterizeLocalTerrain(local: LocalArtifact, biomeColor?: string, townSurface?: TownSurveySurface): ImageData {
   const { widthCells: w, heightCells: h, elevationFt, materialIndex, materials } = local.terrain;
 
   // Resolve palette through the artifact's own material order
@@ -110,6 +133,7 @@ export function rasterizeLocalTerrain(local: LocalArtifact, biomeColor?: string)
     return base;
   });
   const waterIdx = materials.indexOf("water");
+  const townMaterial = townSurface ? createTownRiverMapMaterial(townSurface) : undefined;
 
   // Local elevation range for shading amplitude
   let minE = Infinity;
@@ -127,7 +151,17 @@ export function rasterizeLocalTerrain(local: LocalArtifact, biomeColor?: string)
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const i = y * w + x;
-      const mat = materialIndex[i];
+      let mat = materialIndex[i];
+      // Ground narrows the inherited river at its authored town channel. Read
+      // that same footprint for display, without rewriting terrain or sea.
+      if (townMaterial) {
+        const projected = townMaterial(local.bounds.x + (x + .5) * local.bounds.width / w,
+          local.bounds.y + (y + .5) * local.bounds.height / h, elevationFt[i], materials[mat]);
+        if (projected !== materials[mat]) {
+          const index = materials.indexOf(projected);
+          if (index >= 0) mat = index;
+        }
+      }
       let [r, g, b] = palette[mat] ?? [255, 0, 255];
 
       if (mat === waterIdx) {
@@ -169,6 +203,45 @@ export function rasterizeLocalTerrain(local: LocalArtifact, biomeColor?: string)
  * ImageData may be passed pre-rasterized (cache path); otherwise it is
  * computed on the fly.
  */
+/** Flat material ink for the finer atlas branch. Every water/rock/shore sample
+ * retains its actual material (including the existing town-channel projection).
+ * Removing per-window hillshade changes map ink, never elevation or geometry. */
+export function rasterizeLocalAtlasTerrain(local:LocalArtifact,map:LocalGeography):ImageData {
+  if(map.source!==local)throw Error('Local geography does not describe this delivered survey');
+  const {widthCells:w,heightCells:h}=local.terrain,img=new ImageData(w,h);
+  for(let i=0;i<w*h;i++) {
+    const material=map.displayMaterials[i],base=MATERIAL_COLORS[material]??[255,0,255];
+    const area=map.areas[map.sampleAreas[i]],tint=area?parseHex(area.biomeColor):null;
+    const rgb=tint&&(material==='grass'||material==='wetland')
+      ?base.map((value,c)=>Math.round(value*.45+tint[c]*.55)):base;
+    img.data[i*4]=rgb[0];img.data[i*4+1]=rgb[1];img.data[i*4+2]=rgb[2];img.data[i*4+3]=255;
+  }
+  return img;
+}
+
+/** Fine boundaries are owned by whole regional areas. Crops never invent a
+ * new tessellation. These lines are terrain survey areas, not property walls. */
+export function drawLocalGeographicAreas(ctx:CanvasRenderingContext2D,local:LocalArtifact,map:LocalGeography,
+  view:{scale:number;offsetX:number;offsetY:number}):void {
+  if(map.source!==local)throw Error('Local geography does not describe this delivered survey');
+  ctx.save();ctx.strokeStyle='rgba(54,66,40,0.18)';ctx.lineWidth=.65;
+  for(const area of map.areas){ctx.beginPath();area.visiblePolygon.forEach(([x,y],i)=>{
+    const px=(x-local.bounds.x)*view.scale+view.offsetX,py=(y-local.bounds.y)*view.scale+view.offsetY;
+    if(i)ctx.lineTo(px,py);else ctx.moveTo(px,py);
+  });ctx.closePath();ctx.stroke();}
+  // Absolute land contours expose existing fine relief. Their level and
+  // geometry do not change with the camera; no hillshade is normalized here.
+  for(const contour of map.contours){
+    const major=contour.elevationFt%100===0;
+    ctx.strokeStyle=major?'rgba(72,62,37,0.28)':'rgba(72,62,37,0.14)';ctx.lineWidth=major?.8:.5;
+    ctx.beginPath();for(const [a,b]of contour.segments){
+      ctx.moveTo((a[0]-local.bounds.x)*view.scale+view.offsetX,(a[1]-local.bounds.y)*view.scale+view.offsetY);
+      ctx.lineTo((b[0]-local.bounds.x)*view.scale+view.offsetX,(b[1]-local.bounds.y)*view.scale+view.offsetY);
+    }ctx.stroke();
+  }
+  ctx.restore();
+}
+
 export function drawLocal(
   ctx: CanvasRenderingContext2D,
   local: LocalArtifact,
@@ -194,7 +267,7 @@ export function drawLocal(
   const ty = (yFeet: number) => (yFeet - bounds.y) * scale + offsetY;
 
   // ── Terrain blit ──────────────────────────────────────────────────────────
-  const raster = terrainRaster ?? rasterizeLocalTerrain(local, options.biomeColor);
+  const raster = terrainRaster ?? (options.geography?rasterizeLocalAtlasTerrain(local,options.geography):rasterizeLocalTerrain(local, options.biomeColor, options.townSurface));
   // putImageData ignores the transform, so stage through an offscreen canvas
   const stage = typeof document !== "undefined" ? document.createElement("canvas") : null;
   if (stage) {
@@ -211,7 +284,8 @@ export function drawLocal(
 
   // ── Feature glyphs ────────────────────────────────────────────────────────
   if (!options.skipFeatures) {
-    drawLocalFeatures(ctx, local, { scale, offsetX, offsetY });
+    if(options.geography)drawLocalGeographicAreas(ctx,local,options.geography,{scale,offsetX,offsetY});
+    drawLocalFeatures(ctx, local, { scale, offsetX, offsetY }, options.townSurface,undefined,{atlasStyle:!!options.geography});
   }
 }
 
@@ -224,6 +298,9 @@ export function drawLocalFeatures(
   ctx: CanvasRenderingContext2D,
   local: LocalArtifact,
   view: { scale: number; offsetX: number; offsetY: number },
+  townSurface?: TownSurveySurface,
+  townPlans?: readonly TownPlan[],
+  options:{atlasStyle?:boolean}={},
 ): void {
   const { bounds } = local;
   const { scale, offsetX, offsetY } = view;
@@ -233,8 +310,10 @@ export function drawLocalFeatures(
   // Draw the canonical settlement plan before foliage glyphs. These are the
   // exact artifact streets and footprints Ground 3D consumes, so water/terrain
   // stays visible underneath while the selected place reads as the same town.
-  if (local.townPlan) {
-    const plan = local.townPlan;
+  // Ground may build more than one town in this Local. Its already-built
+  // plans override the single survey plan; ordinary survey callers stay exact.
+  const plans = townPlans ?? (local.townPlan ? [local.townPlan] : []);
+  for (const plan of plans) {
     for (const street of plan.streets) {
       if (street.centerline.length < 2) continue;
       ctx.beginPath();
@@ -251,6 +330,23 @@ export function drawLocalFeatures(
       ctx.stroke();
     }
 
+  }
+
+  // Draw the ground producer's actual bridge/dock polygons, not an invented
+  // crossing icon. A road across blue water alone is not proof of a deck.
+  for (const deck of townSurface?.decks ?? []) {
+    if (deck.cornersM.length < 3) continue;
+    ctx.beginPath();
+    deck.cornersM.forEach((point,index) => {
+      const x = tx(point.x / .3048), y = ty(point.z / .3048);
+      if (index === 0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+    });
+    ctx.closePath();
+    ctx.fillStyle = deck.kind === 'bridge' ? '#c7b48e' : '#907453';
+    ctx.fill(); ctx.strokeStyle = '#473b2a'; ctx.lineWidth = Math.max(1,2*scale); ctx.stroke();
+  }
+
+  for (const plan of plans) {
     // Plot wall and roof stamps mirror the generated 3D architecture palette;
     // civic roles keep their authored footprint, making landmark cues visible
     // without building a second schematic town renderer.
@@ -273,34 +369,18 @@ export function drawLocalFeatures(
       ctx.stroke();
     }
 
-    // The town centroid is the selected-focus marker used by the entry CTA and
-    // initial Ground spawn. Its canonical name makes the correspondence visible
-    // even at fit zoom, while source id remains in the surrounding UI receipt.
-    const points = plan.plots.flatMap((plot) => plot.footprint);
-    if (points.length > 0) {
-      const centerX = points.reduce((sum, point) => sum + point[0], 0) / points.length;
-      const centerY = points.reduce((sum, point) => sum + point[1], 0) / points.length;
-      const markerX = tx(centerX);
-      const markerY = ty(centerY);
-      const markerRadius = Math.max(5, 18 * scale);
-      ctx.beginPath();
-      ctx.arc(markerX, markerY, markerRadius, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(251, 191, 36, 0.24)';
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = '#fbbf24';
-      ctx.stroke();
-      ctx.font = '600 12px Outfit, sans-serif';
-      ctx.fillStyle = '#fff7d6';
-      ctx.fillText(plan.identity?.name ?? `Town ${plan.burgId}`, markerX + markerRadius + 4, markerY - 4);
-    }
+
   }
 
   {
     for (const f of local.features) {
       const style = FEATURE_STYLE[f.kind];
       if (!style) continue;
-      const r = Math.max(1.2, style.radiusFt * scale);
+      // Tiny understory marks should not become a solid carpet at overview.
+      // This is display detail only: every object retains its source and position,
+      // and appears as zoom makes its existing symbol legible.
+      if(options.atlasStyle&&(f.kind==='fern'||f.kind==='bush'||f.kind==='sapling'||f.kind==='log')&&style.radiusFt*scale<1.5)continue;
+      const r = Math.max(options.atlasStyle ? .45 : 1.2, style.radiusFt * scale);
       const x = tx(f.x);
       const y = ty(f.y);
 
@@ -338,4 +418,31 @@ export function drawLocalFeatures(
       }
     }
   }
+
+  // Town identity is a foreground navigation cue. Plant glyphs must never
+  // cover its name or focus ring; source points and geometry stay unchanged.
+  for (const plan of plans) {
+    // The town centroid is the selected-focus marker used by the entry CTA and
+    // initial Ground spawn. Its canonical name makes the correspondence visible
+    // even at fit zoom, while source id remains in the surrounding UI receipt.
+    const points = plan.plots.flatMap((plot) => plot.footprint);
+    if (points.length > 0) {
+      const centerX = points.reduce((sum, point) => sum + point[0], 0) / points.length;
+      const centerY = points.reduce((sum, point) => sum + point[1], 0) / points.length;
+      const markerX = tx(centerX);
+      const markerY = ty(centerY);
+      const markerRadius = Math.max(5, 18 * scale);
+      ctx.beginPath();
+      ctx.arc(markerX, markerY, markerRadius, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.24)';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#fbbf24';
+      ctx.stroke();
+      ctx.font = '600 12px Outfit, sans-serif';
+      ctx.fillStyle = '#fff7d6';
+      ctx.fillText(plan.identity?.name ?? `Town ${plan.burgId}`, markerX + markerRadius + 4, markerY - 4);
+    }
+  }
+
 }

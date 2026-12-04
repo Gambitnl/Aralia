@@ -1,19 +1,3 @@
-// @dependencies-start
-/**
- * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
- *
- * Last Sync: 12/06/2026, 03:51:17
- * Dependents: systems/worldforge/world/worldStore.ts
- * Imports: 2 files
- *
- * MULTI-AGENT SAFETY:
- * If you modify exports/imports, re-run the sync tool to update this header:
- * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
- * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
- */
-// @dependencies-end
-
 /**
  * @file applyDeltas.ts - replay Worldforge save deltas over generated artifacts.
  *
@@ -23,13 +7,32 @@
  * LocalArtifact.features, and the envelope is designed so later layers can add
  * their own stable entity keys without changing the ordering contract.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 08/11/2026, 11:43:07
+ * Dependents: systems/worldforge/bridge/groundDeltas.ts, systems/worldforge/world/worldStore.ts
+ * Imports: 3 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import type {
   AnyWorldforgeArtifact,
   LocalArtifact,
   LocalFeature,
   TownPlan,
 } from '../artifacts';
+import { featureIdentityKey } from '../local/featureIdentity';
 import {
+  OWNED_FEATURE_DELTA_OPERATION_VERSION,
   WORLD_DELTA_OPERATION_VERSION,
   WORLD_DELTA_SCHEMA_VERSION,
   type DeltaWarning,
@@ -64,7 +67,11 @@ export interface ApplyDeltasResult<TArtifact extends AnyWorldforgeArtifact> {
 // ---------------------------------------------------------------------------
 
 function compareDeltas(a: WorldDelta, b: WorldDelta): number {
-  const byArtifact = a.artifactSeedPath.localeCompare(b.artifactSeedPath);
+  // Owned edits retain causal ordering when authored from different views of
+  // the same source. Legacy ordering remains byte-for-byte the original rule.
+  const scope = (delta: WorldDelta) => delta.opVersion === OWNED_FEATURE_DELTA_OPERATION_VERSION
+    ? 'owned:' + delta.featureOwnerKey : delta.artifactSeedPath;
+  const byArtifact = scope(a).localeCompare(scope(b));
   if (byArtifact) return byArtifact;
 
   const byEntity = a.entityKey.localeCompare(b.entityKey);
@@ -117,6 +124,7 @@ function cloneLocalArtifact(artifact: LocalArtifact): LocalArtifact {
       materials: [...artifact.terrain.materials],
     },
     features: artifact.features.map(cloneFeature),
+    ...(artifact.featureOwners ? { featureOwners: [...artifact.featureOwners] } : {}),
     townPlan: artifact.townPlan ? cloneTownPlan(artifact.townPlan) : undefined,
   };
 }
@@ -141,7 +149,7 @@ function cloneArtifact<TArtifact extends AnyWorldforgeArtifact>(
 
 function upsertFeature(features: LocalFeature[], next: LocalFeature): LocalFeature[] {
   const replacement = cloneFeature(next);
-  const existingIndex = features.findIndex((feature) => feature.id === next.id);
+  const existingIndex = features.findIndex((feature) => featureIdentityKey(feature) === featureIdentityKey(next));
 
   if (existingIndex === -1) return [...features, replacement];
 
@@ -155,9 +163,10 @@ function setFeatureState(
   featureId: number,
   key: string,
   value: JsonValue,
+  ownerKey?: string,
 ): LocalFeature[] {
   return features.map((feature) => {
-    if (feature.id !== featureId) return feature;
+    if (feature.id !== featureId || feature.ownerKey !== ownerKey) return feature;
 
     return {
       ...feature,
@@ -399,7 +408,8 @@ export function applyDeltas<TArtifact extends AnyWorldforgeArtifact>(
   const nextArtifact = cloneArtifact(artifact);
 
   for (const delta of [...deltas].sort(compareDeltas)) {
-    if (delta.artifactSeedPath !== artifact.seedPath) continue;
+    const owned = delta.opVersion === OWNED_FEATURE_DELTA_OPERATION_VERSION;
+    if (!owned && delta.artifactSeedPath !== artifact.seedPath) continue;
 
     if (delta.schemaVersion !== WORLD_DELTA_SCHEMA_VERSION) {
       warnings.push({
@@ -409,7 +419,7 @@ export function applyDeltas<TArtifact extends AnyWorldforgeArtifact>(
       continue;
     }
 
-    if (delta.opVersion !== WORLD_DELTA_OPERATION_VERSION) {
+    if (delta.opVersion !== WORLD_DELTA_OPERATION_VERSION && !owned) {
       warnings.push({
         deltaId: delta.id,
         message: `Skipped delta with unsupported operation version ${delta.opVersion}.`,
@@ -425,6 +435,29 @@ export function applyDeltas<TArtifact extends AnyWorldforgeArtifact>(
       continue;
     }
 
+    // Source ownership is opt-in and feature-only. Inspection cannot enroll an
+    // old artifact in a new source, and an old unscoped edit cannot hit an owned
+    // plant just because its numeric id matches. Preserve every original delta.
+    if (owned) {
+      if (typeof delta.featureOwnerKey !== 'string' || !delta.featureOwnerKey.length
+        || !['remove-feature', 'set-feature-state', 'add-feature'].includes(delta.operation.kind)) {
+        warnings.push({ deltaId: delta.id, message: 'Skipped malformed source-owned feature delta.' });
+        continue;
+      }
+      const featureId = delta.operation.kind === 'add-feature' ? delta.operation.feature.id
+        : 'featureId' in delta.operation ? delta.operation.featureId : NaN;
+      if (!Number.isSafeInteger(featureId)
+        || delta.entityKey !== featureIdentityKey({ id: featureId, ownerKey: delta.featureOwnerKey })) {
+        warnings.push({ deltaId: delta.id, message: 'Skipped source-owned feature delta with mismatched entity identity.' });
+        continue;
+      }
+      if (!nextArtifact.featureOwners?.includes(delta.featureOwnerKey)) continue;
+    } else if (delta.featureOwnerKey !== undefined
+      || (delta.operation.kind === 'add-feature' && delta.operation.feature.ownerKey !== undefined)) {
+      warnings.push({ deltaId: delta.id, message: 'Skipped owned feature edit without operation version2.' });
+      continue;
+    }
+
     // A ground-shape edit changes the ground's heights, not the artifact: the
     // ground world replays it after generation (groundRecord.ts, GG-533).
     if (delta.operation.kind === 'shape-ground') continue;
@@ -432,12 +465,24 @@ export function applyDeltas<TArtifact extends AnyWorldforgeArtifact>(
     if (delta.operation.kind === 'remove-feature') {
       const featureId = delta.operation.featureId;
       nextArtifact.features = nextArtifact.features.filter(
-        (feature) => feature.id !== featureId,
+        (feature) => feature.id !== featureId || feature.ownerKey !== delta.featureOwnerKey,
       );
       continue;
     }
 
     if (delta.operation.kind === 'add-feature') {
+      if (owned) {
+        const feature = delta.operation.feature;
+        if (feature.ownerKey !== delta.featureOwnerKey || !Number.isFinite(feature.x) || !Number.isFinite(feature.y)) {
+          warnings.push({ deltaId: delta.id, message: 'Skipped added feature with mismatched source ownership or position.' });
+          continue;
+        }
+        const bounds = nextArtifact.bounds;
+        // A saved source edit may be outside this particular crop. It remains
+        // saved and will appear in the view that actually contains its point.
+        if (feature.x < bounds.x || feature.y < bounds.y
+          || feature.x >= bounds.x + bounds.width || feature.y >= bounds.y + bounds.height) continue;
+      }
       nextArtifact.features = upsertFeature(
         nextArtifact.features,
         delta.operation.feature,
@@ -451,6 +496,7 @@ export function applyDeltas<TArtifact extends AnyWorldforgeArtifact>(
         delta.operation.featureId,
         delta.operation.key,
         delta.operation.value,
+        delta.featureOwnerKey,
       );
       continue;
     }

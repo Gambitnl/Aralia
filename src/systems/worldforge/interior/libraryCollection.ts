@@ -90,7 +90,9 @@ export function currentLibraryCollection(state:GameState):LibraryCollection|null
  if(JSON.stringify(events??null)!==proof.historySignature)return null;
  const retained=state.townSim?.[place.burgId]?.buildingSources?.[proof.plotId];
  const layoutRevision=state.townSim?.[place.burgId]?.layoutRevision;
- const key=JSON.stringify([proof.worldSeed,place.burgId,proof.plotId,layoutRevision,proof.historySignature,retained?.planSignature,retained?.furnishingRepair?.recipe,retained?.circulationRepair?.planSignature,retained?.householdRevision?.planSignature]);
+ // A changed opening invalidates this source visit without changing books or rights.
+ const key=JSON.stringify([proof.worldSeed,place.burgId,proof.plotId,layoutRevision,proof.historySignature,retained?.planSignature,retained?.furnishingRepair?.recipe,retained?.circulationRepair?.planSignature,retained?.householdRevision?.planSignature,
+  ...(retained?.entranceRevision?[retained.entranceRevision.planSignature]:[])]);
  let source=cache.get(key);
  if(!source){
   const visit=townBuildingVisit(proof.worldSeed,place.burgId,proof.plotId,events,retained, layoutRevision);
