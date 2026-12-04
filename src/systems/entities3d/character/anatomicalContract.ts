@@ -41,6 +41,16 @@
 //     and the cross-section profile parameters are authoritative. Collision
 //     capsules, bounding boxes, and layer clearance envelopes are deterministically
 //     derived from those exact cross-sections.
+//
+// READING GUIDE (WHERE TO FIND THINGS):
+//   - Core Types & Enumerations: interfaces for contracts, joints, layers, and parameters.
+//   - Independent Body Parameters & Bounds: min/max slider clamps per race.
+//   - Race Anatomy Registry: per-race presets and proportions across all 116 Aralia races.
+//   - Skeletal Landmarks, Joint Frames & Movement Envelopes: shoulder/hip/hand/foot anchors & limits.
+//   - Contract Builder (`buildAnatomicalContract`): produces the full blueprint (`finger*2` allows
+//     [-2.40, 2.40] rad on Z for combined PIP+DIP fist closure on non-thumb digits).
+//   - Cross-Section Sampler (`sampleBodyCrossSection`): anatomical shape slices for skin & armor.
+//   - Collider Derivation & Layer Clearance: capsule collision shapes and armor thickness offsets.
 // ============================================================================
 
 import { ALL_RACES_DATA } from '../../../data/races';
@@ -1643,7 +1653,11 @@ export function buildAnatomicalContract(
         `finger${f.id}2.${side}`,
         `finger${f.id}1.${side}`,
         p2,
-        env(-1.65, 1.65, -0.55, 0.55, -1.65, 1.65),
+        // Non-thumb `finger*2` combines human PIP (~105 deg) + DIP (~75 deg) flexion on a
+        // 2-segment procedural finger, so it needs up to +-2.40 rad on Z to close a flush fist.
+        f.id === 'Thumb'
+          ? env(-1.65, 1.65, -0.55, 0.55, -1.65, 1.65)
+          : env(-1.65, 1.65, -0.55, 0.55, -2.40, 2.40),
       );
       addJoint(
         `finger${f.id}Tip.${side}`,

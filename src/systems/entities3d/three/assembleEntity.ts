@@ -1,19 +1,3 @@
-// @dependencies-start
-/**
- * ARCHITECTURAL ADVISORY:
- * SHARED UTILITY: Multiple systems rely on these exports.
- *
- * Last Sync: 04/08/2026, 02:01:12
- * Dependents: components/BattleMap/characters/characterActor/EntityModel.tsx, components/DesignPreview/steps/EntityDebugScene.tsx, components/World3D/OccupantFigure.tsx, components/World3D/PlayerAvatar.tsx, systems/entities3d/three/Entity3D.tsx
- * Imports: 8 files
- *
- * MULTI-AGENT SAFETY:
- * If you modify exports/imports, re-run the sync tool to update this header:
- * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
- * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
- */
-// @dependencies-end
-
 /**
  * @file assembleEntity.ts — blueprint → live entity (body v2: segments).
  *
@@ -33,6 +17,23 @@
  *
  * Framework-agnostic: no React. Entity3D.tsx wraps this for R3F scenes.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
+ *
+ * Last Sync: 22/11/2026, 20:09:48
+ * Dependents: components/BattleMap/characters/characterActor/EntityModel.tsx, components/DesignPreview/steps/EntityDebugScene.tsx, components/DesignPreview/steps/PartLabScene.tsx, components/World3D/GroundCarriedTorch.tsx, components/World3D/OccupantFigure.tsx, components/World3D/PlayerAvatar.tsx, components/World3D/SceneCast.tsx, components/World3D/initialTownEntry.ts, components/World3D/measureEntranceResidents.ts, components/entities3d/Entity3D.tsx, systems/entities3d/three/crowdBake.ts
+ * Imports: 17 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import {
   BoxGeometry,
   CatmullRomCurve3,
@@ -62,13 +63,14 @@ import { createSkinnedClipPlayer, type SkinnedClipPlayer } from './skinnedClipPl
 import type { AnimationClip } from 'three';
 import { buildHeadForm, buildHumanoidHead, HUMANOID_EYE, PLAN_EYE_STATION } from './headForms';
 import { bipedRestPose, bipedSkullRadiusM, type BipedBoneName } from './skeletonBuilder';
-import { bipedClothColliders, defaultClothMargins } from './cloth/bodyColliders';
-import { capePanel } from './cloth/garmentPanels';
+import { bipedClothColliders, defaultClothMargins, slungGearColliders } from './cloth/bodyColliders';
+import { capePanel, hoodPanel, robePanel, skirtPanel, sleevePanel, tabardPanel, trouserPanel, type ClothPanel } from './cloth/garmentPanels';
 import { ClothGarment } from './cloth/clothGarment';
 import type { PartChoice } from './partVariants';
 import type { SkinnedMesh } from 'three';
 import { HAFT_WEAPON_IDS } from '../parts/gearWeapons';
 import type { WingJointPose } from '../parts/wingParts';
+import { assembleProceduralCharacter, type SharedEquipmentId } from '../character';
 import {
   blobShadowMaterial,
   outlineMaterial,
@@ -103,7 +105,7 @@ export interface EntityHandle {
  * unchanged behavior). 'skinned' — a THREE.Bone hierarchy driving one
  * rigid-weight SkinnedMesh + one ink-shell SkinnedMesh (biped, solid only for
  * now; the segment renderer still draws chain parts like tails). */
-export type BodyTech = 'segments' | 'skinned';
+export type BodyTech = 'segments' | 'skinned' | 'engine6';
 
 export interface AssembleOptions {
   /** @deprecated Body v2 has no field to scale — accepted and ignored. */
@@ -146,7 +148,15 @@ export interface AssembleOptions {
 }
 
 /** Body-part ids that become simulated cloth when garments is 'cloth'. */
-const CLOTH_PART_IDS: ReadonlySet<string> = new Set(['capeCloak']);
+const CLOTH_PART_IDS: ReadonlySet<string> = new Set([
+  'capeCloak',
+  'robeSkirt',
+  'skirtCloth',
+  'tabardCloth',
+  'hoodUp',
+  'looseSleeves',
+  'looseTrousers',
+]);
 
 const IDLE: LocomotionState = {
   position: new Vector3(),
@@ -168,6 +178,36 @@ export function gameBodyOptions(blueprint: EntityBlueprint): Pick<AssembleOption
   return { bodyTech: 'skinned', skinnedWeights: blueprint.gait === 'biped' ? 'smooth' : 'rigid' };
 }
 
+export interface LiveClothLodOptions {
+  /** True for foreground/near live figures (PlayerAvatar, near OccupantFigure);
+   * false for distant crowd LOD so 300-NPC towns incur 0 ms cloth sim cost. */
+  nearLod?: boolean;
+  /** True when the world runs on WebGPU (ClothSystem is WebGL2-only). */
+  webGpu?: boolean;
+}
+
+/**
+ * Tiered live-game assembly options (GG-627): enables WebGL2 GPU cloth
+ * (garments: 'cloth') on near skinned smooth bipeds wearing cloth parts,
+ * while staying on cheap rigid meshes for distant crowds, non-bipeds, and
+ * WebGPU renderers.
+ */
+export function gameGarmentOptions(
+  blueprint: EntityBlueprint,
+  lod: LiveClothLodOptions = {},
+): Pick<AssembleOptions, 'bodyTech' | 'skinnedWeights' | 'garments'> {
+  const base = gameBodyOptions(blueprint);
+  const canCloth =
+    lod.nearLod !== false &&
+    !lod.webGpu &&
+    base.bodyTech === 'skinned' &&
+    base.skinnedWeights === 'smooth' &&
+    blueprint.gait === 'biped' &&
+    !blueprint.planSpec &&
+    blueprint.parts.some((p) => CLOTH_PART_IDS.has(p.partId));
+  return canCloth ? { ...base, garments: 'cloth' } : base;
+}
+
 export function assembleEntity(blueprint: EntityBlueprint, options: AssembleOptions = {}): EntityHandle {
   const { frame, palette, gait } = blueprint;
   const hM = heightM(frame);
@@ -176,6 +216,91 @@ export function assembleEntity(blueprint: EntityBlueprint, options: AssembleOpti
   const renderMode = options.renderMode ?? ENTITY_RENDER_MODE;
   const wireframe = renderMode === 'wireframe';
   const bodyTech = options.bodyTech ?? 'segments';
+  if (bodyTech === 'engine6') {
+    const labelParts = (blueprint.label || 'human').toLowerCase().split(/\s+/);
+    const raceId = labelParts[0] || 'human';
+    const eqIds: SharedEquipmentId[] = ['shirtTunic', 'trousers'];
+    for (const p of blueprint.parts) {
+      if (p.partId === 'chestplate' || p.partId === 'pauldrons') {
+        if (!eqIds.includes('plateChest')) eqIds.push('plateChest');
+      }
+      if (p.partId === 'pauldrons') {
+        if (!eqIds.includes('articulatedLimbArmor')) eqIds.push('articulatedLimbArmor');
+      }
+      if (p.partId === 'helmet' || p.partId === 'wizardHat' || p.partId === 'hood') {
+        if (!eqIds.includes('helmetGlovesBoots')) eqIds.push('helmetGlovesBoots');
+      }
+      if (p.partId === 'capeCloak') {
+        if (!eqIds.includes('cloak')) eqIds.push('cloak');
+      }
+      if (p.partId === 'swordMain' || p.partId === 'axeMain' || p.partId === 'belt') {
+        if (!eqIds.includes('beltAndWeapon')) eqIds.push('beltAndWeapon');
+      }
+      if (p.partId === 'shieldOff' || p.partId === 'bowMain') {
+        if (!eqIds.includes('backQuiverShield')) eqIds.push('backQuiverShield');
+      }
+    }
+    const charHandle = assembleProceduralCharacter({
+      raceId,
+      sex: 'male',
+      seed: blueprint.label,
+      bodyOverrides: {
+        statureFt: frame.heightFt,
+        build: frame.bulk,
+      },
+      palette: {
+        skinHex: palette.skinHex,
+        hairHex: palette.hairHex,
+        eyeIrisHex: palette.eyeHex,
+      },
+      equipmentIds: eqIds,
+    });
+    const e6Group = new Group();
+    e6Group.name = `entity:${blueprint.label}`;
+    e6Group.add(charHandle.root);
+    const fallbackDriver: GaitDriver = createGaitDriver(gait, frame);
+    let refCount = 0;
+    let disposed = false;
+    return {
+      group: e6Group,
+      blueprint,
+      get pose() {
+        return fallbackDriver.pose;
+      },
+      setGaitPhase(phase: number) {
+        charHandle.setTime(phase);
+      },
+      update(t: number, _dt: number, loco: LocomotionState = IDLE) {
+        const speed = loco.speed ?? 0;
+        charHandle.setMotion(speed > 2.2 ? 'run' : speed > 0.08 ? 'walk' : 'idle');
+        charHandle.setTime(t);
+        if (loco.position) {
+          e6Group.position.set(loco.position.x, loco.position.y, loco.position.z);
+        }
+        if (loco.heading && (loco.heading.x !== 0 || loco.heading.z !== 0)) {
+          e6Group.rotation.y = Math.atan2(loco.heading.x, loco.heading.z);
+        }
+      },
+      stats() {
+        return {
+          segments: charHandle.contract.joints.length,
+          triangles: charHandle.body.triangleCount + charHandle.wardrobe.totalTriangles,
+          renderMode,
+        };
+      },
+      retain() {
+        refCount += 1;
+      },
+      release() {
+        refCount = Math.max(0, refCount - 1);
+      },
+      dispose() {
+        if (disposed || refCount > 0) return;
+        disposed = true;
+        charHandle.dispose();
+      },
+    };
+  }
   // Scope guards — fail honestly instead of falling back:
   // slice 1 skinned the biped, slice 4 the plan creatures, slice 5 the five
   // SPECIES gaits (quad/hexapod/hopper/flyer/float). Every gait in the Gait
@@ -440,16 +565,59 @@ export function assembleEntity(blueprint: EntityBlueprint, options: AssembleOpti
   if (clothParts.length > 0 && skinnedBody) {
     const skeleton = skinnedBody.skinnedMesh.skeleton;
     const boneIndex = new Map(skeleton.bones.map((b, i) => [b.name as BipedBoneName, i]));
-    const colliders = bipedClothColliders(frame, bipedRestPose(frame), boneIndex, skinnedBody.skinnedMesh.geometry, defaultClothMargins(hM));
+    const margins = defaultClothMargins(hM);
+    const bodyCols = bipedClothColliders(frame, bipedRestPose(frame), boneIndex, skinnedBody.skinnedMesh.geometry, margins);
+    // Back-slung gear colliders (quiver, lute, slung shield — GG-624) so capes
+    // drape over carried gear instead of passing through it.
+    const gearCols = slungGearColliders(frame, bodyCols, boneIndex, blueprint.parts, margins);
+    const colliders = gearCols.length > 0 ? [...bodyCols, ...gearCols] : bodyCols;
+    const hasInnerLayer = clothParts.some((p) => p.partId !== 'capeCloak' && p.partId !== 'hoodUp');
+
+    const builtPanels: Array<{ panel: ClothPanel; colorHex: string; liningHex: string; layerCols: typeof colliders }> = [];
+    const outer = new Color(palette.accentHex);
+    const secondary = new Color(palette.secondaryHex);
+    const outerHex = `#${outer.getHexString()}`;
+    const outerLiningHex = `#${outer.clone().multiplyScalar(0.55).getHexString()}`;
+    const secHex = `#${secondary.getHexString()}`;
+    const secLiningHex = `#${secondary.clone().multiplyScalar(0.6).getHexString()}`;
+
     for (const instance of clothParts) {
-      if (instance.partId !== 'capeCloak') throw new Error(`assembleEntity: no cloth cut for part "${instance.partId}"`);
-      const panel = capePanel(colliders, hM, { length: 'calf' });
-      const outer = new Color(palette.accentHex);
-      const garment = new ClothGarment(panel, skinnedBody.skinnedMesh, colliders, group, {
-        colorHex: `#${outer.getHexString()}`,
-        // the lining: the same dye, a value step darker (target lineup)
-        liningHex: `#${outer.clone().multiplyScalar(0.55).getHexString()}`,
+      if (instance.partId === 'capeCloak') {
+        // When wearing an inner simulated garment (robe/skirt/tabard), give outer
+        // cloth a 4 mm layer clearance offset so outer and inner sheets stack cleanly.
+        const capeCols = hasInnerLayer
+          ? colliders.map((c) => (c.id.startsWith('torso.') || c.id.startsWith('leg')
+              ? { ...c, hx: c.hx.map((v) => v + 0.004), hz: c.hz.map((v) => v + 0.004) }
+              : c))
+          : colliders;
+        builtPanels.push({ panel: capePanel(capeCols, hM, { length: 'calf' }), colorHex: outerHex, liningHex: outerLiningHex, layerCols: capeCols });
+      } else if (instance.partId === 'robeSkirt') {
+        builtPanels.push({ panel: robePanel(colliders, hM, { length: 'ankle' }), colorHex: outerHex, liningHex: outerLiningHex, layerCols: colliders });
+      } else if (instance.partId === 'skirtCloth') {
+        builtPanels.push({ panel: skirtPanel(colliders, hM, { length: 'knee' }), colorHex: secHex, liningHex: secLiningHex, layerCols: colliders });
+      } else if (instance.partId === 'tabardCloth') {
+        builtPanels.push({ panel: tabardPanel(colliders, hM, { side: 'front', length: 'knee' }), colorHex: outerHex, liningHex: outerLiningHex, layerCols: colliders });
+        builtPanels.push({ panel: tabardPanel(colliders, hM, { side: 'back', length: 'knee' }), colorHex: outerHex, liningHex: outerLiningHex, layerCols: colliders });
+      } else if (instance.partId === 'hoodUp') {
+        builtPanels.push({ panel: hoodPanel(colliders, hM), colorHex: outerHex, liningHex: outerLiningHex, layerCols: colliders });
+      } else if (instance.partId === 'looseSleeves') {
+        builtPanels.push({ panel: sleevePanel(colliders, hM, { side: 'L' }), colorHex: secHex, liningHex: secLiningHex, layerCols: colliders });
+        builtPanels.push({ panel: sleevePanel(colliders, hM, { side: 'R' }), colorHex: secHex, liningHex: secLiningHex, layerCols: colliders });
+      } else if (instance.partId === 'looseTrousers') {
+        builtPanels.push({ panel: trouserPanel(colliders, hM, { side: 'L' }), colorHex: secHex, liningHex: secLiningHex, layerCols: colliders });
+        builtPanels.push({ panel: trouserPanel(colliders, hM, { side: 'R' }), colorHex: secHex, liningHex: secLiningHex, layerCols: colliders });
+      } else {
+        throw new Error(`assembleEntity: no cloth cut for part "${instance.partId}"`);
+      }
+    }
+
+    builtPanels.sort((a, b) => (a.panel.layer ?? 0) - (b.panel.layer ?? 0));
+    for (const entry of builtPanels) {
+      const garment = new ClothGarment(entry.panel, skinnedBody.skinnedMesh, entry.layerCols, group, {
+        colorHex: entry.colorHex,
+        liningHex: entry.liningHex,
       });
+      garment.mesh.renderOrder = entry.panel.layer ?? 0;
       group.add(garment.mesh);
       garments.push(garment);
     }

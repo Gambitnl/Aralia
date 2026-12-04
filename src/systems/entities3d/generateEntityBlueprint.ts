@@ -8,6 +8,13 @@
  *   anatomy  — per-individual creature proportion jitter, identity picks,
  *              and garnish part variants (horns/ears); humanoids never draw
  * Gear and features are data joins (race profile + class kit), not draws.
+ *
+ * Race appearance customizer (2026-11-05): a humanoid recipe may carry an
+ * EntityAppearance. The draws above still happen in the same order (so an
+ * unset field keeps today's seeded value), then each chosen field replaces
+ * its draw: height and build land inside the species band, the three colors
+ * replace the palette picks, and the part list takes the chosen hair, beard
+ * and horn builds (appearance.ts). NPCs carry no appearance and are unchanged.
  */
 import { ALL_RACES_DATA } from '../../data/races';
 import { CLASSES_DATA } from '../../data/classes';
@@ -16,6 +23,7 @@ import type { SeedPath } from '../worldforge/seedPath';
 import type { EntityBlueprint, EntityRecipe } from './types';
 import { deriveFrame } from './types';
 import { profileForRace } from './raceMap';
+import { appearanceOptionsForRace, applyAppearanceParts, assertHexColor, lerpBand } from './appearance';
 import { kitForClass } from './classKits';
 import { profileForCreature } from './creatureProfiles';
 import { bellyToneFor, CREATURE_PART_VARIANTS, PLAN_REPLACED_PARTS, planForCreature } from './creaturePlans';
@@ -57,8 +65,12 @@ export function generateEntityBlueprint(recipe: EntityRecipe): EntityBlueprint {
     }
     const profile = profileForRace(recipe.raceId);
     const kit = kitForClass(recipe.classId);
+    const look = recipe.appearance;
+    const options = look ? appearanceOptionsForRace(recipe.raceId) : null;
     let heightFt = uniform(frameRng, profile.heightRangeFt[0], profile.heightRangeFt[1]);
     let bulk = uniform(frameRng, profile.bulkRange[0], profile.bulkRange[1]);
+    if (look?.height !== undefined) heightFt = lerpBand(profile.heightRangeFt, look.height);
+    if (look?.build !== undefined) bulk = lerpBand(profile.bulkRange, look.build);
     let headScale = profile.headScale;
     if (recipe.ageBand === 'child') {
       heightFt *= 0.62;
@@ -77,19 +89,28 @@ export function generateEntityBlueprint(recipe: EntityRecipe): EntityBlueprint {
     }
     // round 18 (humanoid-anatomy): per-species idle posture (orc hunch)
     if (profile.hunch) frame.hunch = profile.hunch;
+    // the palette draws run first and in their old order, so a look with
+    // one color set still leaves the other seeded colors as they were
+    const seededSkin = pick(paletteRng, profile.skinTones);
+    const seededEye = pick(paletteRng, profile.eyeTones);
+    const seededHair = profile.hairTones ? pick(paletteRng, profile.hairTones) : undefined;
+    const skinHex = look?.skinHex !== undefined ? assertHexColor(look.skinHex, 'skinHex') : seededSkin;
+    const eyeHex = look?.eyeHex !== undefined ? assertHexColor(look.eyeHex, 'eyeHex') : seededEye;
+    const hairHex = look?.hairHex !== undefined && options && options.hairTones.length > 0 ? assertHexColor(look.hairHex, 'hairHex') : seededHair;
+    const features = options ? applyAppearanceParts(profile.features, look, options, hairHex) : profile.features;
     return {
       gait: profile.gait,
       frame,
       palette: {
-        skinHex: pick(paletteRng, profile.skinTones),
-        eyeHex: pick(paletteRng, profile.eyeTones),
+        skinHex,
+        eyeHex,
         accentHex: kit.accentHex,
         secondaryHex: kit.secondaryHex,
-        hairHex: profile.hairTones ? pick(paletteRng, profile.hairTones) : undefined,
+        hairHex,
         leatherHex: kit.leatherHex,
         metalHex: kit.metalHex,
       },
-      parts: [...profile.features, ...(recipe.gearOverride ?? kit.gear)],
+      parts: [...features, ...(recipe.gearOverride ?? kit.gear)],
       label: `${race.name} ${cls.name}`,
     };
   }

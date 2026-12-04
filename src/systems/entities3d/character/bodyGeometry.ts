@@ -28,6 +28,15 @@
 //   Consumes `AnatomicalContract` from `./anatomicalContract.ts` and produces
 //   a ready-to-animate `CharacterBodyAssembly` used by `./equipmentEngine.ts`,
 //   `./motionDriver.ts`, and `assembleEntity.ts`.
+//
+// READING GUIDE (WHERE TO FIND THINGS):
+//   - Types & Skeleton Setup (`buildCharacterSkeleton`): joints with world-matrix inverse binds.
+//   - Mesh Accumulator & Skin Weight Helpers: builds vertices, bones, colors, and detail UVs.
+//   - Torso & Neck Builder (`appendTorsoAndNeck`): sternal/back planes and chest/waist shaping.
+//   - Craniofacial Head (`appendCraniofacialHead`, nose, lips, mustache, whiskers, eyebrows).
+//   - Arms & 5-Digit Hands (`appendUpperLimbsAndHands`, `appendReferenceHandMesh`, fingernails).
+//   - Lower Limbs, Race Feet & Centaur Body (`appendLowerLimbsAndFeet`).
+//   - Public Assembly Entry (`buildCharacterBody`): combines body mesh + grounded PBR textures.
 // ============================================================================
 
 import * as THREE from 'three';

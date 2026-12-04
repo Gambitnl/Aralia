@@ -1,19 +1,3 @@
-// @dependencies-start
-/**
- * ARCHITECTURAL ADVISORY:
- * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
- *
- * Last Sync: 27/07/2026, 22:30:18
- * Dependents: components/BattleMap/characters/characterActor/CharacterActor.tsx, components/BattleMap/characters/characterActor/EntityModel.tsx, components/DesignPreview/steps/EntityDebugScene.tsx, components/DesignPreview/steps/EntityForgeScene.tsx, components/DesignPreview/steps/PreviewEntityDebug.tsx, components/DesignPreview/steps/PreviewEntityForge.tsx, components/World3D/PlayerAvatar.tsx, components/World3D/SceneCast.tsx, systems/entities3d/classKits.ts, systems/entities3d/creaturePlans.ts, systems/entities3d/creatureProfiles.ts, systems/entities3d/generateEntityBlueprint.ts, systems/entities3d/library/acceptedEntities.ts, systems/entities3d/parts/chainParts.ts, systems/entities3d/parts/gearArmor.ts, systems/entities3d/parts/gearWeapons.ts, systems/entities3d/parts/headParts.ts, systems/entities3d/parts/organicParts.ts, systems/entities3d/parts/wingParts.ts, systems/entities3d/raceMap.ts, systems/entities3d/recipeFromCharacter.ts, systems/entities3d/recipeFromCombatant.ts, systems/entities3d/recipeFromOccupant.ts, systems/entities3d/registry.ts, systems/entities3d/speciesProfiles.ts, systems/entities3d/textPlan/compilePlan.ts, systems/entities3d/textPlan/planSize.ts, systems/entities3d/three/Entity3D.tsx, systems/entities3d/three/assembleEntity.ts, systems/entities3d/three/crowdBake.ts, systems/entities3d/three/gaits.ts, systems/entities3d/three/segmentBody.ts, systems/entities3d/three/skeletonBuilder.ts, systems/entities3d/three/skinnedBody.ts
- * Imports: None
- *
- * MULTI-AGENT SAFETY:
- * If you modify exports/imports, re-run the sync tool to update this header:
- * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
- * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
- */
-// @dependencies-end
-
 /**
  * @file types.ts — contracts for the procedural 3D entity generator.
  *
@@ -28,6 +12,22 @@
  * Canon: every authored length is in FEET (worldforge SPEC decision #12);
  * only the assembler converts to meters via FT_TO_M.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
+ *
+ * Last Sync: 05/11/2026, 22:57:44
+ * Dependents: components/BattleMap/BattleMap3DGpuScene.tsx, components/BattleMap/characters/characterActor/CharacterActor.tsx, components/BattleMap/characters/characterActor/EntityModel.tsx, components/BattleMap/dungeon/DungeonCreatureFigure.tsx, components/BattleMap/dungeon/DungeonPartyFigure.tsx, components/BattleMap/dungeon/dungeonCreatureActors.ts, components/CharacterCreator/AppearancePreview3D.tsx, components/CharacterCreator/CharacterCreator.tsx, components/CharacterCreator/VisualsSelection.tsx, components/DesignPreview/steps/EntityDebugScene.tsx, components/DesignPreview/steps/EntityForgeScene.tsx, components/DesignPreview/steps/PartLabScene.tsx, components/DesignPreview/steps/PreviewEntityDebug.tsx, components/DesignPreview/steps/PreviewEntityForge.tsx, components/DesignPreview/steps/PreviewHeroLab.tsx, components/DesignPreview/steps/PreviewPartLab.tsx, components/DesignPreview/steps/handFusion.ts, components/DesignPreview/steps/partSpecimen.tsx, components/World3D/PlayerAvatar.tsx, components/World3D/SceneCast.tsx, components/World3D/initialTownEntry.ts, components/entities3d/Entity3D.tsx, systems/character/characterCreatorState.ts, systems/companions/companionWhereabouts.ts, systems/entities3d/anim/clipStore.ts, systems/entities3d/appearance.ts, systems/entities3d/classKits.ts, systems/entities3d/compatibilityFixtures.ts, systems/entities3d/creatureAppearance.ts, systems/entities3d/creaturePlans.ts, systems/entities3d/creatureProfiles.ts, systems/entities3d/generateEntityBlueprint.ts, systems/entities3d/library/acceptedEntities.ts, systems/entities3d/parts/celestialParts.ts, systems/entities3d/parts/chainParts.ts, systems/entities3d/parts/gearArmor.ts, systems/entities3d/parts/gearWeapons.ts, systems/entities3d/parts/hairParts.ts, systems/entities3d/parts/headParts.ts, systems/entities3d/parts/organicParts.ts, systems/entities3d/parts/wingParts.ts, systems/entities3d/raceMap.ts, systems/entities3d/recipeFromCharacter.ts, systems/entities3d/recipeFromCombatant.ts, systems/entities3d/recipeFromOccupant.ts, systems/entities3d/registry.ts, systems/entities3d/sceneCastUtils.ts, systems/entities3d/speciesProfiles.ts, systems/entities3d/textPlan/compilePlan.ts, systems/entities3d/textPlan/planSize.ts, systems/entities3d/three/assembleEntity.ts, systems/entities3d/three/chainSkeleton.ts, systems/entities3d/three/cloth/bodyColliders.ts, systems/entities3d/three/crowdBake.ts, systems/entities3d/three/gaits.ts, systems/entities3d/three/gaits/airborneDriver.ts, systems/entities3d/three/gaits/baseDriver.ts, systems/entities3d/three/gaits/bipedDriver.ts, systems/entities3d/three/gaits/hopperDriver.ts, systems/entities3d/three/gaits/multiLegDriver.ts, systems/entities3d/three/gaits/planDriver.ts, systems/entities3d/three/gaits/poseUtils.ts, systems/entities3d/three/mergeReferenceHand.ts, systems/entities3d/three/planSkeleton.ts, systems/entities3d/three/segmentBody.ts, systems/entities3d/three/skeletonBuilder.ts, systems/entities3d/three/skinnedBody.ts, systems/entities3d/three/smoothBipedGeometry.ts, systems/entities3d/three/speciesSkeleton.ts, systems/entities3d/three/toon.ts
+ * Imports: None
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
 
 /** Feet → meters. The one conversion constant; renderers apply it, data never does. */
 export const FT_TO_M = 0.3048;
@@ -129,6 +129,40 @@ export type SizeCategory = 'Tiny' | 'Small' | 'Medium' | 'Large' | 'Huge' | 'Gar
 
 export type AgeBand = 'child' | 'adult' | 'elder';
 
+/** Hair builds the race appearance customizer offers. 'bald' adds no part
+ * (today's look). Each other id names one mesh part in parts/hairParts.ts. */
+export type HairStyleId = 'bald' | 'short' | 'long' | 'ponytail' | 'topknot' | 'mohawk';
+/** 'short' = the plain beardField wedge; 'full' = the dwarf beardMesh. */
+export type BeardStyleId = 'none' | 'short' | 'full';
+/** Horn builds; each names one of the horns* head parts. */
+export type HornStyleId = 'curved' | 'straight' | 'ram';
+
+/**
+ * A player's chosen look on top of the species profile (race appearance
+ * customizer, 2026-11-05). Pure data, saved on the PlayerCharacter and
+ * carried by the humanoid recipe. Rules:
+ *   - every field is optional; an absent field keeps the seeded species pick;
+ *   - height and build are 0..1 positions INSIDE the species band, so a
+ *     saved value stays valid when the race changes;
+ *   - colors are '#rrggbb'; the species profile offers swatches but the data
+ *     carries any hex;
+ *   - hair, beard and horn fields apply only where the species offers them
+ *     (appearance.ts appearanceOptionsForRace); a hairless species ignores
+ *     hair fields.
+ */
+export interface EntityAppearance {
+  skinHex?: string;
+  eyeHex?: string;
+  hairHex?: string;
+  /** 0 = shortest of the species, 1 = tallest. */
+  height?: number;
+  /** 0 = slightest of the species, 1 = heaviest. */
+  build?: number;
+  hairStyle?: HairStyleId;
+  beard?: BeardStyleId;
+  horns?: HornStyleId;
+}
+
 export type EntityRecipe =
   | {
       kind: 'humanoid';
@@ -139,6 +173,10 @@ export type EntityRecipe =
       gearOverride?: PartInstance[];
       /** Scales the frame: children come out small with bigger heads. Default adult. */
       ageBand?: AgeBand;
+      /** Player-chosen look (race appearance customizer, 2026-11-05). Every
+       * field is optional: an absent field keeps the seed pick, so NPCs and
+       * older saves render exactly as before. See appearance.ts. */
+      appearance?: EntityAppearance;
     }
   | {
       kind: 'creature';

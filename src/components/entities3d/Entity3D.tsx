@@ -89,6 +89,13 @@ export interface Entity3DProps {
   heroStyle?: boolean;
   /** The painted ink outline (review toggle, 2026-08-22). Default on. */
   showOutline?: boolean;
+  /**
+   * Optional elapsed milliseconds of this figure's per-frame `update` call
+   * (gait, pose, chain builds, skinning, gear). A diagnostics surface such as
+   * the Entity Forge perf module sums it across the cast; when omitted, the
+   * clock read and callback cost nothing, so game surfaces are unchanged.
+   */
+  onFrameCost?: (ms: number) => void;
 }
 
 export function Entity3D({
@@ -109,6 +116,7 @@ export function Entity3D({
   heroStyle = false,
   showOutline = true,
   adaptMaterials,
+  onFrameCost,
 }: Entity3DProps) {
   // Keep the numeric performance settings as explicit dependencies. Callers
   // can tune a foreground hero differently from a conversational crowd
@@ -190,7 +198,9 @@ export function Entity3D({
       handle.group.rotation.y = yaw;
       l.heading.set(Math.sin(yaw), 0, Math.cos(yaw));
     }
+    const started = onFrameCost ? performance.now() : 0;
     handle.update(t, dt, l);
+    if (onFrameCost) onFrameCost(performance.now() - started);
   });
 
   return <primitive object={handle.group} />;

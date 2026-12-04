@@ -46,6 +46,50 @@ function armorCategoryOf(item: Item | undefined): string {
     : '';
 }
 
+/**
+ * Canonical 8 D&D 5e armor visual types (GG-625) resolved from an equipped
+ * torso item's name/id and `armorCategory`.
+ */
+export type ArmorVisualType =
+  | 'plate'
+  | 'chain'
+  | 'half_plate'
+  | 'scale'
+  | 'studded_leather'
+  | 'leather'
+  | 'padded'
+  | 'hide';
+
+/** Map any equipped torso armor item to one of the 8 distinct armor types. */
+export function resolveArmorVisualType(item: Item | undefined): ArmorVisualType | null {
+  if (!item) return null;
+  const cat = armorCategoryOf(item);
+  const text = `${item.id ?? ''} ${item.name ?? ''}`.toLowerCase();
+  if (/half[\s_-]?plate|breastplate/.test(text)) return 'half_plate';
+  if (/plate|splint/.test(text)) return 'plate';
+  if (/chain|ring[\s_-]?mail/.test(text)) return 'chain';
+  if (/scale/.test(text)) return 'scale';
+  if (/studded/.test(text)) return 'studded_leather';
+  if (/padded|gambeson|quilted/.test(text)) return 'padded';
+  if (/hide|pelt|fur/.test(text)) return 'hide';
+  if (/leather/.test(text)) return 'leather';
+  if (cat === 'Heavy') return 'plate';
+  if (cat === 'Medium') return 'half_plate';
+  if (cat === 'Light') return 'leather';
+  return null;
+}
+
+const ARMOR_PART_BY_TYPE: Record<ArmorVisualType, string> = {
+  plate: 'armorPlate',
+  chain: 'armorChain',
+  half_plate: 'armorHalfPlate',
+  scale: 'armorScale',
+  studded_leather: 'armorStuddedLeather',
+  leather: 'armorLeather',
+  padded: 'armorPadded',
+  hide: 'armorHide',
+};
+
 /** Visible gear from the equipped-items slot map. */
 export function gearFromEquippedItems(
   equippedItems: PlayerCharacter['equippedItems'] | undefined,
@@ -62,16 +106,24 @@ export function gearFromEquippedItems(
       gear.push({ partId: 'daggerOff', anchor: 'handL' });
     }
   }
-  const torsoCategory = armorCategoryOf(equippedItems.Torso);
-  if (torsoCategory === 'Heavy') {
-    gear.push({ partId: 'pauldrons', anchor: 'chest' }, { partId: 'helmet', anchor: 'head' });
-  } else if (torsoCategory === 'Medium') {
-    gear.push({ partId: 'pauldrons', anchor: 'chest' });
+  const torsoItem = equippedItems.Torso;
+  const torsoCategory = armorCategoryOf(torsoItem);
+  const armorType = resolveArmorVisualType(torsoItem);
+  if (armorType) {
+    gear.push({ partId: ARMOR_PART_BY_TYPE[armorType], anchor: 'chest' });
+    if (armorType === 'plate' || armorType === 'chain' || armorType === 'half_plate' || armorType === 'scale') {
+      gear.push({ partId: 'pauldrons', anchor: 'chest' });
+    }
+    if (torsoCategory === 'Heavy' || armorType === 'plate') {
+      gear.push({ partId: 'helmet', anchor: 'head' });
+    }
   } else if (torsoCategory === 'Light') {
     gear.push({ partId: 'capeCloak', anchor: 'back' });
   }
   if (equippedItems.Head && !gear.some((g) => g.anchor === 'head')) {
-    gear.push({ partId: 'helmet', anchor: 'head' });
+    const headName = equippedItems.Head.name.toLowerCase();
+    const headPart = /hood|cowl/.test(headName) ? 'hoodUp' : /hat|cap/.test(headName) ? 'hatWide' : 'helmet';
+    gear.push({ partId: headPart, anchor: 'head' });
   }
   if (equippedItems.Cloak && !gear.some((g) => g.partId === 'capeCloak')) {
     gear.push({ partId: 'capeCloak', anchor: 'back' });
@@ -90,6 +142,9 @@ export function recipeFromCharacter(pc: PlayerCharacter, seed?: string): EntityR
     // Empty hands are a real equipment choice. Omitting this override would
     // restore the class kit, so a stowed staff could still block a low doorway.
     gearOverride: gear,
+    // race appearance customizer (2026-11-05): the player's chosen look rides
+    // the recipe; an older save without one renders exactly as before
+    ...(pc.appearance ? { appearance: pc.appearance } : {}),
   };
 }
 

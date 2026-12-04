@@ -1,19 +1,3 @@
-// @dependencies-start
-/**
- * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
- *
- * Last Sync: 29/08/2026, 15:06:40
- * Dependents: components/World3D/GroundAgents.tsx, components/World3D/OccupantFigure.tsx
- * Imports: 4 files
- *
- * MULTI-AGENT SAFETY:
- * If you modify exports/imports, re-run the sync tool to update this header:
- * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
- * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
- */
-// @dependencies-end
-
 /**
  * @file recipeFromOccupant.ts — interior villager render packet → entity recipe.
  *
@@ -31,6 +15,22 @@
  * Called by: OccupantFigure.tsx, GroundAgents.tsx
  * Depends on: SeededRandom, generateEntityBlueprint, bakeCrowdArchetype
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 07/11/2026, 21:26:39
+ * Dependents: components/World3D/GroundAgents.tsx, components/World3D/OccupantFigure.tsx, components/World3D/crowdInstancePlan.ts
+ * Imports: 4 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
 
 import { SeededRandom } from '../../utils/random/seededRandom';
 import type { AgeBand, EntityRecipe } from './types';
@@ -140,12 +140,22 @@ const archetypeCache = new Map<string, CrowdArchetype>();
  * bakes. GG-574: GroundAgents bakes one group per task and draws only the
  * groups this returns, so the first crowd does not freeze the page.
  */
-export function peekCrowdArchetype(group: string): CrowdArchetype | null {
-  return archetypeCache.get(group) ?? null;
+export function peekCrowdArchetype(group: string, walkSpeedMps?: number): CrowdArchetype | null {
+  return archetypeCache.get(crowdGaitCacheKey(group, walkSpeedMps)) ?? null;
 }
 
-export function crowdArchetypeForGroup(group: string): CrowdArchetype {
-  const cached = archetypeCache.get(group);
+/** Keep slower real gaits separate while retaining the original default cache.
+ * Identity, anatomy, equipment and idle geometry still come from the same
+ * resident recipe. No caller may obtain a smaller person by changing speed. */
+function crowdGaitCacheKey(group: string, walkSpeedMps?: number): string {
+  if (walkSpeedMps === undefined) return group;
+  if (!Number.isFinite(walkSpeedMps) || walkSpeedMps <= 0) throw new RangeError('Crowd walking speed must be finite and positive');
+  return JSON.stringify([group, walkSpeedMps]);
+}
+
+export function crowdArchetypeForGroup(group: string, walkSpeedMps?: number): CrowdArchetype {
+  const key = crowdGaitCacheKey(group, walkSpeedMps);
+  const cached = archetypeCache.get(key);
   if (cached) return cached;
 
   // Adapt the group name to a standard adult occupant recipe.
@@ -155,10 +165,10 @@ export function crowdArchetypeForGroup(group: string): CrowdArchetype {
   const blueprint = generateEntityBlueprint(recipe);
 
   // Bake the blueprint into idle and walking phase geometries.
-  const arch = bakeCrowdArchetype(blueprint);
+  const arch = bakeCrowdArchetype(blueprint, { walkSpeedMps });
 
   // Cache the resulting geometries for future lookups.
-  archetypeCache.set(group, arch);
+  archetypeCache.set(key, arch);
   return arch;
 }
 

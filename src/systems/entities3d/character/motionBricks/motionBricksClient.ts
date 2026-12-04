@@ -1,3 +1,19 @@
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * SHARED UTILITY: Multiple systems rely on these exports.
+ *
+ * Last Sync: 26/11/2026, 00:46:27
+ * Dependents: systems/entities3d/character/index.ts, systems/entities3d/character/motionBricks/footLockIk.ts, systems/entities3d/character/motionBricks/propCollisionMath.ts, systems/entities3d/character/motionBricks/somaRetarget.ts, systems/entities3d/character/motionBricks/stagePropTypes.ts, systems/entities3d/character/motionBricks/stageProps.ts
+ * Imports: 2 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 // ============================================================================
 // FILE HEADER
 // ============================================================================
@@ -32,11 +48,14 @@ export type MotionBricksActionName =
   | 'idle_look_around'
   | 'idle_warmup'
   | 'idle_legs_relax'
+  | 'idle_playlist'
   | 'crouch_idle'
   | 'sit_stand'
   | 'jump_0_5m'
   | 'jump_0_75m'
-  | 'duck_under';
+  | 'jump_no_hand_0_75m'
+  | 'duck_under'
+  | 'duck_under_jog';
 
 export type MotionBricksLocomotionMode =
   | 'linear'
@@ -205,6 +224,20 @@ export async function checkMotionBricksHealth(
   timeoutMs = 5000,
 ): Promise<MotionBricksHealth | null> {
   try {
+    // In local Vite dev, route default health checks through the dev middleware
+    // (`/Aralia/api/motionbricks-health`) so an offline optional sidecar returns
+    // `{ ok: false }` cleanly instead of emitting Chromium ERR_CONNECTION_REFUSED
+    // console errors every 2.5s; fall back to direct `baseUrl` in standalone hosts.
+    if (baseUrl === MOTIONBRICKS_SIDECAR_URL && typeof window !== 'undefined') {
+      const proxyRes = await fetch('/Aralia/api/motionbricks-health', {
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const ct = proxyRes.headers.get('content-type') ?? '';
+      if (proxyRes.ok && ct.includes('application/json')) {
+        const data = (await proxyRes.json()) as MotionBricksHealth;
+        return data.ok ? data : null;
+      }
+    }
     const res = await fetch(`${baseUrl}/health`, {
       signal: AbortSignal.timeout(timeoutMs),
     });

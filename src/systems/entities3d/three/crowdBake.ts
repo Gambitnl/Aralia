@@ -1,19 +1,3 @@
-// @dependencies-start
-/**
- * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
- *
- * Last Sync: 29/08/2026, 15:06:21
- * Dependents: components/World3D/GroundAgents.tsx, components/World3D/crowdInstancePlan.ts, systems/entities3d/recipeFromOccupant.ts
- * Imports: 6 files
- *
- * MULTI-AGENT SAFETY:
- * If you modify exports/imports, re-run the sync tool to update this header:
- * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
- * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
- */
-// @dependencies-end
-
 /**
  * @file crowdBake.ts — crowd stand-ins: bake a generated entity into static
  * walk-cycle keyframe geometries so hundreds of street commuters render as
@@ -27,8 +11,29 @@
  * buckets agents by (group, phase) and swaps instances between phase
  * geometries as their gait advances — the blobfolk look at instancing cost.
  *
+ * An explicit slower speed uses the same gait driver, anatomy and attachments
+ * to bake shorter real steps. It is not a smaller body or a static idle mesh
+ * moved through a wall. Callers still have to measure these poses, admit every
+ * physical step and render the matching animation before using that gait.
  * Bake-time only: nothing here runs per frame.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 07/11/2026, 18:47:06
+ * Dependents: components/World3D/GroundAgents.tsx, components/World3D/crowdInstancePlan.ts, systems/entities3d/recipeFromOccupant.ts
+ * Imports: 8 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import {
   BufferAttribute,
   BufferGeometry,
@@ -64,6 +69,10 @@ export interface CrowdArchetype {
   /** [idle, walk phase 0 … walk phase N-1] — feet at y=0, meters. */
   geometries: BufferGeometry[];
   heightM: number;
+  /** Source gait speed and measured phase rate, before instance scaling.
+   * Playback and physical budgets must agree with these baked steps. */
+  walkSpeedMps: number;
+  cycleHz: number;
 }
 
 
@@ -93,7 +102,7 @@ function partMeshToGeometry(mesh: Mesh): BufferGeometry {
 }
 
 /** Bake one pose (idle, or a specific walk phase in [0,1)). */
-function bakePose(blueprint: EntityBlueprint, walkPhase: number | null): BufferGeometry {
+function bakePose(blueprint: EntityBlueprint, walkPhase: number | null, walkSpeedMps = WALK_SPEED): BufferGeometry {
   const { frame, palette, gait } = blueprint;
 
   // same wing-garnish hint as the assembler — baked walk phases sample the
@@ -103,7 +112,7 @@ function bakePose(blueprint: EntityBlueprint, walkPhase: number | null): BufferG
   const loco: LocomotionState = {
     position: new Vector3(),
     heading: new Vector3(0, 0, 1),
-    speed: walkPhase === null ? 0 : WALK_SPEED,
+    speed: walkPhase === null ? 0 : walkSpeedMps,
   };
   if (walkPhase === null) {
     driver.update(0.35, 1 / 60, loco); // settle a neutral stance
@@ -207,13 +216,28 @@ function bakePose(blueprint: EntityBlueprint, walkPhase: number | null): BufferG
 // geometries.
 // ============================================================================
 
-/** Bake the full keyframe set for one blueprint. */
-export function bakeCrowdArchetype(blueprint: EntityBlueprint): CrowdArchetype {
+/** Default crowds retain their existing stride. Slower source animations can
+ * support measured short-step approaches, but this function grants no route,
+ * collision clearance, body resize or progress to a resident. */
+export function bakeCrowdArchetype(blueprint: EntityBlueprint, options: {walkSpeedMps?: number} = {}): CrowdArchetype {
+  const walkSpeedMps = options.walkSpeedMps ?? WALK_SPEED;
+  // A zero-speed "walk" requests no stride. Refuse bad
+  // inputs before baking rather than presenting a standing animation as genuine short steps.
+  if (!Number.isFinite(walkSpeedMps) || walkSpeedMps <= 0) throw new RangeError('Crowd walking speed must be finite and positive');
   const geometries: BufferGeometry[] = [bakePose(blueprint, null)];
   for (let p = 0; p < CROWD_WALK_PHASES; p++) {
-    geometries.push(bakePose(blueprint, p / CROWD_WALK_PHASES));
+    geometries.push(bakePose(blueprint, p / CROWD_WALK_PHASES, walkSpeedMps));
   }
-  return { geometries, heightM: heightM(blueprint.frame) };
+  // Read cadence from the same driver that made the meshes. A fixed renderer
+  // rate would play a short stride at an unrelated speed, especially across
+  // ancestries with different leg lengths. This measures; it changes no gait.
+  const driver = createGaitDriver(blueprint.gait, blueprint.frame, blueprint.planSpec,
+    { winged: blueprint.parts.some(p => p.partId.startsWith('wings')) });
+  const dt = 1 / 120;
+  driver.update(0, dt, { position: new Vector3(), heading: new Vector3(0, 0, 1), speed: walkSpeedMps });
+  const cycleHz = driver.gaitPhase / dt;
+  if (!Number.isFinite(cycleHz) || cycleHz <= 0) throw new RangeError('Crowd gait must have a finite positive cadence');
+  return { geometries, heightM: heightM(blueprint.frame), walkSpeedMps, cycleHz };
 }
 
 // ============================================================================

@@ -3,9 +3,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 22/11/2026, 20:09:48
+ * Last Sync: 26/11/2026, 00:46:27
  * Dependents: systems/entities3d/character/index.ts
- * Imports: 9 files
+ * Imports: 13 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -41,6 +41,28 @@
 //   Called by: `CharacterEngine6Studio.tsx` when `wildkinId !== 'none'`
 //   Depends on: `Three.js` (`GLTFLoader`, `SkeletonUtils`), `anatomicalContract.ts`,
 //              `bodyGeometry.ts`, `motionDriver.ts`, and `index.ts` types.
+//
+// READING GUIDE (WHERE TO FIND THINGS):
+//   1. Catalog & Piece Visibility (~L107) — `WILDKIN_METAHUMAN_CATALOG` (`wildkin_male_3817`,
+//      `wildkin_female_3817`), fitted mesh toggles (tunic, belt, trousers, boots, hair),
+//      and `WildkinCharacterHandle` / `WildkinClothCapeInfo` contracts.
+//   2. Template Loading & 3-Axis Rest Alignment (~L322) — One-time GLTF load + metric
+//      measurement (`measureWildkinTemplateMetrics`) and `computeM5ThreeAxisRestQuat`,
+//      which aligns M5's twisted A-pose forearm/wrist frames (`< 0.5 deg` twist error)
+//      to Engine #6's canonical vertical I-pose (`-Y` distal, `±X` palmar, `+Z` thumb).
+//   3. Driver Contract Synthesis (~L650) — `buildWildkinDriverContract` builds a hidden
+//      57-joint Engine #6 driver skeleton matching M5's exact bone heights and segment
+//      lengths so MotionBricks, foot-lock IK, and stage props work unchanged.
+//   4. M5 5-Digit Hand Curl Solver (~L791) — `M5_HAND_CURL_PRESETS` and
+//      `applyM5HandCurlWeights` keep `metacarpal1`/`metacarpal2` rigid, curl 3-joint
+//      fingers around local `+X`, and drive true `finger1-1..3` thumb opposition.
+//   5. Character Assembly & Runtime Rig Follower (~L949) — `assembleWildkinMetaHumanCharacter`
+//      and `syncM5ToEngine6Rig` (~L1143) transfer driver poses onto all 163 M5 bones,
+//      slerp forearm twist (`lowerarm02`), sync live hand weights, and seat `hand.R`/`hand.L`
+//      weapon sockets inside M5's palm pocket.
+//   6. Simulated Cloth Cape & SDF/Skin Shells (~L1404) — `withNeutralBakePose`,
+//      `buildClothCape`, 3D SDF collider shells (`ensureColliderShell`), exact per-garment
+//      surface shells (`ensureSkinShell`), and flush upper-back brooch clasps.
 // ============================================================================
 
 import * as THREE from 'three';
@@ -72,10 +94,10 @@ import {
 } from './equipmentEngine';
 import {
   CharacterMotionController,
-  parseHandPoseMode,
   type CharacterMotionId,
   type ExternalMotionClip,
   type HandPoseMode,
+  type HandPoseWeights,
   type MotionEvaluationResult,
 } from './motionDriver';
 import type { QualityGateReport } from './acceptanceFixtures';
@@ -84,12 +106,27 @@ import type {
   ProceduralCharacterHandle,
 } from './index';
 import { ClothGarment, type ClothClearance } from '../three/cloth/clothGarment';
+import {
+  createLiveSdfShellOverlay,
+  type LiveSdfShellOverlay,
+} from '../three/cloth/liveSkinnedSdf';
+import { JoltClothGarment } from '../three/cloth/joltClothGarment';
 import type { ClothPanel } from '../three/cloth/garmentPanels';
+import type { ClothCollider } from '../three/cloth/bodyColliders';
+import type { ClothSdfColliderSet } from '../three/cloth/sdfColliders';
+import {
+  createColliderShellOverlay,
+  createSdfColliderShellOverlay,
+  type ColliderShellOverlay,
+} from '../three/cloth/colliderShellOverlay';
+import { createSkinShell, type SkinShell, type SkinShellSurface } from '../three/cloth/skinShell';
 import {
   WILDKIN_CAPE_COLORS,
   buildWildkinCape,
   canonicalM5Name,
   wildkinBoneResolver,
+  wildkinClothColliders,
+  wildkinSdfColliders,
   type WildkinColliderCoverage,
 } from './wildkinCloth';
 
@@ -120,6 +157,18 @@ export interface WildkinEquipmentPieceInfo {
   meshName: string;
   zoneLabel: string;
 }
+
+/** Line colour per exact-shell layer: the body green the fitted grid uses, so
+ * the two overlays read as one language, then one hue per garment so a layer
+ * can be named at a glance in the studio. */
+const SKIN_SHELL_COLORS: Readonly<Record<string, number>> = {
+  body: 0x22c55e,
+  tunic: 0x38bdf8,
+  belt: 0xf59e0b,
+  pants: 0xa78bfa,
+  leftBoot: 0xf472b6,
+  rightBoot: 0xfb7185,
+};
 
 export const WILDKIN_EQUIPMENT_PIECES: ReadonlyArray<WildkinEquipmentPieceInfo> = [
   { id: 'tunic', label: 'Viking Tunic', meshName: 'Viking tunic', zoneLabel: 'Torso & Arms' },
@@ -216,10 +265,28 @@ export interface WildkinCharacterHandle extends ProceduralCharacterHandle {
    * the GLB itself is never reloaded, so the toggle is cheap after that.
    */
   setClothCape(enabled: boolean): void;
+  setClothEngine(engine: 'gpu' | 'jolt'): void;
+  /** Drop the cut and rebuild it on the CURRENT pose, which also re-initialises
+   * the cloth from its rest drape. `setClothCape(false)` then `(true)` is not
+   * enough: the worn signature is unchanged, so `buildClothCape` hands back the
+   * same garment and the sheet keeps its state. The rendered check uses this as
+   * its start line (2026-11-23). */
+  resetClothCape(): boolean;
   getClothCapeInfo(): WildkinClothCapeInfo;
   /** Live clearance + motion readback for the rendered check. Null until the
    * cape has been built. */
   getClothCapeReadout(): WildkinClothCapeReadout | null;
+  /** Toggle live 3D X-ray visualization of cloth triangles clipping body/clothing (Jolt only). */
+  setClothClipViz(enabled: boolean): void;
+  /** Toggle auto-freeze of cloak + model callback the instant a clip is detected (Jolt only). */
+  setClothPauseOnClip(
+    enabled: boolean,
+    onDetected?: ((stats: { clippedTris: number; tightVerts: number; worstDepthMm: number }) => void) | null,
+  ): void;
+  /** Freeze or unfreeze the Jolt cloth simulation (used when resuming after a clip-pause). */
+  setClothClipFrozen(frozen: boolean): void;
+  /** Live counts from the cloth clipping visualizer (null when Jolt cape is not active). */
+  getClothClipVizStats(): { clippedTris: number; tightVerts: number; worstDepthMm: number } | null;
 }
 
 /** One frame's answer from the cape: what the check needs, nothing more. */
@@ -265,6 +332,23 @@ export interface WildkinClothCapeInfo {
    * against these colliders, so this is the only number that can see a HOLE in
    * the shell (the 2026-11-24 torso/back clipping). */
   coverage: WildkinColliderCoverage | null;
+  /** Where each clasp sits against the DRAWN back, measured at build time on
+   * the fitted worn skin: the rear-most surface near it, the clasp's own rest z,
+   * and the gap between them (m; positive = the clasp floats behind the back,
+   * ~0 = lying on it). A clasp held off by the collider shell rather than the
+   * tunic is exactly what "the brooches float" looked like from behind, and
+   * no clearance number can see it (2026-11-24). */
+  claspSeat: { index: number; rearZ: number; restZ: number; gapM: number }[] | null;
+  /** The drawn collision shell (studio debug toggle): null until it is built.
+   * `sections` is how many fitted colliders the grid is made of. */
+  shell: { visible: boolean; sections: number } | null;
+  /** The EXACT shells (studio debug toggle): one lattice per drawn surface,
+   * sampled from that surface's own mesh. Null until built. */
+  skinShell: {
+    visible: boolean;
+    samples: number;
+    layers: { id: string; label: string; sections: number; samples: number }[];
+  } | null;
 }
 
 export function isWildkinCharacterHandle(
@@ -303,15 +387,66 @@ interface WildkinTemplateMetrics {
   footLengthM: number;
   hipMidBindInScene: Vec3;
   rootPosBindInScene: Vec3;
+  palmKnuckleDistM: number;
+  palmWidthM: number;
   boneBindWorldQuats: Record<string, [number, number, number, number]>;
   boneBindLocalPositions: Record<string, Vec3>;
   boneBindLocalQuats: Record<string, [number, number, number, number]>;
-  /** World bind quaternion composed with shortest-arc chord -> -Y alignment for I-pose limbs. */
+  /** World bind quaternion composed with I-pose limb / 3-axis hand-forearm alignment. */
   chordRestQuats: Record<string, [number, number, number, number]>;
   /** Triangle counts recorded per named piece mesh in the GLB. */
   meshTriangles: Record<string, number>;
   bodyVertexCount: number;
   bodyTriangleCount: number;
+}
+
+const _mBasis = new THREE.Matrix4();
+const _mDist = new THREE.Vector3();
+const _mRad = new THREE.Vector3();
+const _mPalm = new THREE.Vector3();
+const _mX = new THREE.Vector3();
+const _mY = new THREE.Vector3();
+const _mZ = new THREE.Vector3();
+
+/**
+ * Computes an exact 3-axis orthonormal I-pose rest quaternion for an M5 forearm or wrist bone.
+ * Unlike single-axis chord alignment (`setFromUnitVectors`), which leaves ~17-20 degrees of
+ * twist error around the bone axis, aligning both distal limb direction (`-Y`) and the
+ * ulnar->radial palm vector (`+Z`) guarantees true medial palm orientation (`-X` L / `+X` R)
+ * for finger curls, forearm twist blending, and held weapon sockets.
+ */
+export function computeM5ThreeAxisRestQuat(
+  side: 'L' | 'R',
+  chordDir: THREE.Vector3,
+  ulnToRadDir: THREE.Vector3,
+  bindWorldQuat: THREE.Quaternion,
+): THREE.Quaternion {
+  _mDist.copy(chordDir);
+  if (_mDist.lengthSq() < 1e-10) return bindWorldQuat.clone();
+  _mDist.normalize();
+
+  _mRad.copy(ulnToRadDir).addScaledVector(_mDist, -ulnToRadDir.dot(_mDist));
+  if (_mRad.lengthSq() < 1e-10) {
+    // Degenerate radial hint fallback: preserve single-axis alignment safely.
+    const fallbackAlign = new THREE.Quaternion().setFromUnitVectors(_mDist, _downVec);
+    return fallbackAlign.multiply(bindWorldQuat).normalize();
+  }
+  _mRad.normalize();
+
+  // Left palm medial normal points toward -X (`dist x rad`); right points toward +X (`rad x dist`).
+  if (side === 'L') {
+    _mPalm.crossVectors(_mDist, _mRad).normalize();
+    _mX.copy(_mPalm).negate();
+  } else {
+    _mPalm.crossVectors(_mRad, _mDist).normalize();
+    _mX.copy(_mPalm);
+  }
+  _mY.copy(_mDist).negate();
+  _mZ.copy(_mRad);
+
+  _mBasis.makeBasis(_mX, _mY, _mZ);
+  const qAlignFull = new THREE.Quaternion().setFromRotationMatrix(_mBasis).invert();
+  return qAlignFull.multiply(bindWorldQuat).normalize();
 }
 
 interface CachedWildkinTemplate {
@@ -397,10 +532,15 @@ function measureWildkinTemplateMetrics(
   const shL = wPos('upperarm01.L');
   const elL = wPos('lowerarm01.L');
   const wrL = wPos('wrist.L');
-  const tipL = wPos('finger3-3.L');
+  const f2L = wPos('finger2-1.L');
+  const f3L = wPos('finger3-1.L');
+  const f5L = wPos('finger5-1.L');
   const upperArmLenM = shL.distanceTo(elL);
   const foreArmLenM = elL.distanceTo(wrL);
-  const handLenM = wrL.distanceTo(tipL) * 1.15;
+  const palmKnuckleDistM = Math.max(0.06, wrL.distanceTo(f3L));
+  const palmWidthM = Math.max(0.04, f2L.distanceTo(f5L));
+  // Anatomical wrist-to-fingertip ratio (~1.66x wrist-to-middle-MCP distance) matches M5's actual skin mesh.
+  const handLenM = palmKnuckleDistM * 1.66;
 
   const spineWorldY = wPos('spine04').y + deltaHipY;
   const chestWorldY = wPos('spine02').y + deltaHipY;
@@ -434,9 +574,10 @@ function measureWildkinTemplateMetrics(
     ];
   });
 
-  // Precompute chord-aligned I-pose rest quaternions for upper limbs, lower limbs, and hands:
-  // rotating the bone chord (joint -> child) onto Engine #6's vertical (-Y) axis ensures
-  // every animated rotation produces identical world limb positions on M5 and Engine #6.
+  // Precompute chord-aligned I-pose rest quaternions:
+  // - Legs and upper arms match Engine #6 vertical (-Y) limb direction cleanly.
+  // - Forearms (`lowerarm01`) and wrists (`wrist`) use full 3-axis orthonormal basis alignment
+  //   anchored to M5's index-vs-pinky palm vector so palms and held weapons never twist ~20 deg off-axis.
   const chordRestQuats: Record<string, [number, number, number, number]> = {};
   const chordPairs: ReadonlyArray<readonly [string, string]> = [
     ['upperleg01.L', 'lowerleg01.L'],
@@ -444,11 +585,7 @@ function measureWildkinTemplateMetrics(
     ['upperleg01.R', 'lowerleg01.R'],
     ['lowerleg01.R', 'foot.R'],
     ['upperarm01.L', 'lowerarm01.L'],
-    ['lowerarm01.L', 'wrist.L'],
-    ['wrist.L', 'finger3-1.L'],
     ['upperarm01.R', 'lowerarm01.R'],
-    ['lowerarm01.R', 'wrist.R'],
-    ['wrist.R', 'finger3-1.R'],
   ];
 
   for (const [bName, childName] of chordPairs) {
@@ -463,6 +600,18 @@ function measureWildkinTemplateMetrics(
     } else {
       const bq = wQuat(bName);
       chordRestQuats[bName] = [bq.x, bq.y, bq.z, bq.w];
+    }
+  }
+
+  for (const side of ['L', 'R'] as const) {
+    const ulnToRad = _tmpV2.subVectors(wPos(`finger2-1.${side}`), wPos(`finger5-1.${side}`));
+    for (const [bName, childName] of [
+      [`lowerarm01.${side}`, `wrist.${side}`],
+      [`wrist.${side}`, `finger3-1.${side}`],
+    ] as const) {
+      const chordDir = _tmpV1.subVectors(wPos(childName), wPos(bName));
+      const rest3 = computeM5ThreeAxisRestQuat(side, chordDir, ulnToRad, wQuat(bName));
+      chordRestQuats[bName] = [rest3.x, rest3.y, rest3.z, rest3.w];
     }
   }
 
@@ -486,6 +635,8 @@ function measureWildkinTemplateMetrics(
     foreArmLenM,
     handLenM,
     footLengthM,
+    palmKnuckleDistM,
+    palmWidthM,
     hipMidBindInScene: [hipMidBind.x, hipMidBind.y, hipMidBind.z],
     rootPosBindInScene: [rootWorldPos.x, rootWorldPos.y, rootWorldPos.z],
     boneBindWorldQuats,
@@ -689,6 +840,7 @@ const _wDesired = new THREE.Quaternion();
 const _wSlerp = new THREE.Quaternion();
 const _wOffset = new THREE.Vector3();
 const _wLocalX = new THREE.Vector3(1, 0, 0);
+const _wLocalY = new THREE.Vector3(0, 1, 0);
 const _wLocalZ = new THREE.Vector3(0, 0, 1);
 const _wHandRot = new THREE.Quaternion();
 const _wOutwardTilt = new THREE.Quaternion();
@@ -696,24 +848,138 @@ const _wChestFwd = new THREE.Vector3();
 const _wChestUp = new THREE.Vector3();
 const _wChestLeft = new THREE.Vector3();
 
-// Per-pose 5-digit hand shaping (radians). `finger` is the proximal (MCP) curl,
-// `midMul` scales the middle-phalanx (PIP) curl over it, `thumb` the thumb chain,
-// `spread` fans the four fingers apart (negative converges them), and `oppose`
-// rotates the thumb metacarpal across the palm to close M5's bind-pose thumb fan.
-//
-// M5's bind hand is splayed: with no opposition the thumb sits 47 deg out from the
-// index at `open` and 35 deg at `relaxed`, and a straight-finger preset leaves the
-// walk reading as a fanned starfish. Curl values below are tuned against measured
-// inter-segment angles on the live rig, not chosen on paper.
-const HAND_CURL_PRESETS: Record<
-  HandPoseMode,
-  { finger: number; midMul: number; distMul: number; thumb: number; spread: number; oppose: number }
-> = {
-  open: { finger: 0.0, midMul: 0.85, distMul: 0.5, thumb: 0.05, spread: 0.05, oppose: 0.1 },
-  relaxed: { finger: 0.22, midMul: 1.25, distMul: 0.55, thumb: 0.22, spread: 0.0, oppose: 0.28 },
-  grasp: { finger: 0.5, midMul: 1.1, distMul: 0.4, thumb: 0.45, spread: -0.015, oppose: 0.3 },
-  fist: { finger: 0.85, midMul: 1.0, distMul: 0.4, thumb: 0.55, spread: -0.03, oppose: 0.28 },
+/**
+ * Calibration parameters (radians) for MetaHuman M5's 163-joint hand rig.
+ * Driven by true `finger1-1..3` thumb opposition (never `metacarpal1`, which is M5's
+ * index metacarpal!) plus gentle ulnar cupping on `metacarpal3..4` and natural cascade
+ * curls across `finger2..5` (`index < middle < ring < pinky`).
+ */
+export interface M5HandCurlPreset {
+  mcp: number;
+  pip: number;
+  dip: number;
+  spread: number;
+  cup: number;
+  thumbOpp: number;
+  thumbFlex: number;
+  thumbMid: number;
+  thumbDist: number;
+  thumbRoll: number;
+}
+
+export const M5_HAND_CURL_PRESETS: Readonly<Record<HandPoseMode, M5HandCurlPreset>> = {
+  open: { mcp: -0.18, pip: -0.10, dip: -0.05, spread: 0.14, cup: 0.00, thumbOpp: -0.06, thumbFlex: -0.14, thumbMid: -0.06, thumbDist: -0.05, thumbRoll: 0.00 },
+  relaxed: { mcp: 0.16, pip: 0.34, dip: 0.22, spread: 0.02, cup: 0.04, thumbOpp: 0.04, thumbFlex: 0.22, thumbMid: 0.18, thumbDist: 0.12, thumbRoll: 0.10 },
+  grasp: { mcp: 0.62, pip: 0.94, dip: 0.48, spread: -0.03, cup: 0.14, thumbOpp: 0.28, thumbFlex: 0.42, thumbMid: 0.44, thumbDist: 0.34, thumbRoll: 0.32 },
+  fist: { mcp: 1.18, pip: 1.45, dip: 0.88, spread: -0.06, cup: 0.22, thumbOpp: 0.40, thumbFlex: 0.68, thumbMid: 0.72, thumbDist: 0.52, thumbRoll: 0.48 },
 };
+
+const M5_DIGIT_CASCADE: ReadonlyArray<number> = [0, 1.0, 0.92, 1.0, 1.08, 1.16];
+const M5_PRESET_KEYS: ReadonlyArray<HandPoseMode> = ['open', 'relaxed', 'grasp', 'fist'];
+
+/**
+ * Applies blended `HandPoseWeights` onto a Wildkin M5 hand (`L` or `R`) relative to its
+ * exact bind-pose local quaternions: keeps index/middle metacarpals rigid, adds subtle
+ * ulnar palm cupping on `metacarpal3..4`, opposes & flexes the real thumb (`finger1-1..3`),
+ * and fans/curls fingers `2..5` with natural cascade ratios.
+ */
+export function applyM5HandCurlWeights(
+  side: 'L' | 'R',
+  weights: HandPoseWeights,
+  getBone: (name: string) => THREE.Object3D | undefined,
+  getBindLocalQuat: (name: string) => readonly [number, number, number, number] | undefined,
+): void {
+  const sx = side === 'L' ? 1 : -1;
+  const wSum = Math.max(1e-6, weights.open + weights.relaxed + weights.grasp + weights.fist);
+  let mcp = 0;
+  let pip = 0;
+  let dip = 0;
+  let spread = 0;
+  let cup = 0;
+  let thumbOpp = 0;
+  let thumbFlex = 0;
+  let thumbMid = 0;
+  let thumbDist = 0;
+  let thumbRoll = 0;
+
+  for (const mode of M5_PRESET_KEYS) {
+    const w = (weights[mode] ?? 0) / wSum;
+    const p = M5_HAND_CURL_PRESETS[mode];
+    mcp += p.mcp * w;
+    pip += p.pip * w;
+    dip += p.dip * w;
+    spread += p.spread * w;
+    cup += p.cup * w;
+    thumbOpp += p.thumbOpp * w;
+    thumbFlex += p.thumbFlex * w;
+    thumbMid += p.thumbMid * w;
+    thumbDist += p.thumbDist * w;
+    thumbRoll += p.thumbRoll * w;
+  }
+
+  // Always restore all 4 metacarpals to bind pose first so index (`metacarpal1`) never
+  // twists across the palm; apply gentle transverse palm arch only on ring & pinky (`3`, `4`).
+  for (let m = 1; m <= 4; m++) {
+    const mName = `metacarpal${m}.${side}`;
+    const mBone = getBone(mName);
+    const lq = getBindLocalQuat(mName);
+    if (!mBone || !lq) continue;
+    mBone.quaternion.set(lq[0], lq[1], lq[2], lq[3]);
+    if (m >= 3 && Math.abs(cup) > 1e-4) {
+      const cupMul = m === 3 ? 0.45 : 1.0;
+      _wSlerp.setFromAxisAngle(_wLocalZ, -cup * cupMul);
+      mBone.quaternion.multiply(_wSlerp);
+    }
+  }
+
+  // True thumb opposition & flexion on `finger1-1..3` (anatomical TMC + MCP + IP).
+  for (const seg of [1, 2, 3] as const) {
+    const tName = `finger1-${seg}.${side}`;
+    const tBone = getBone(tName);
+    const lq = getBindLocalQuat(tName);
+    if (!tBone || !lq) continue;
+    tBone.quaternion.set(lq[0], lq[1], lq[2], lq[3]);
+    if (seg === 1) {
+      _wSlerp.setFromAxisAngle(_wLocalZ, -thumbFlex);
+      tBone.quaternion.multiply(_wSlerp);
+      if (Math.abs(thumbOpp) > 1e-4) {
+        _wSlerp.setFromAxisAngle(_wLocalX, sx * thumbOpp);
+        tBone.quaternion.multiply(_wSlerp);
+      }
+      if (Math.abs(thumbRoll) > 1e-4) {
+        _wSlerp.setFromAxisAngle(_wLocalY, sx * thumbRoll);
+        tBone.quaternion.multiply(_wSlerp);
+      }
+    } else {
+      const bend = seg === 2 ? thumbMid : thumbDist;
+      _wSlerp.setFromAxisAngle(_wLocalZ, -bend);
+      tBone.quaternion.multiply(_wSlerp);
+    }
+  }
+
+  // Four fingers (`finger2..5`): cascade curl (`index < middle < ring < pinky`) + radial/ulnar fan.
+  for (let d = 2; d <= 5; d++) {
+    const cascade = M5_DIGIT_CASCADE[d];
+    const splayBias = (3 - d) * spread * 0.42;
+    for (const [seg, baseCurl] of [
+      [1, mcp],
+      [2, pip],
+      [3, dip],
+    ] as const) {
+      const fName = `finger${d}-${seg}.${side}`;
+      const fBone = getBone(fName);
+      const lq = getBindLocalQuat(fName);
+      if (!fBone || !lq) continue;
+      fBone.quaternion.set(lq[0], lq[1], lq[2], lq[3]);
+      _wSlerp.setFromAxisAngle(_wLocalZ, -baseCurl * cascade);
+      fBone.quaternion.multiply(_wSlerp);
+      if (seg === 1 && Math.abs(splayBias) > 1e-4) {
+        _wHandRot.setFromAxisAngle(_wLocalX, sx * splayBias);
+        fBone.quaternion.multiply(_wHandRot);
+      }
+    }
+  }
+}
 
 /**
  * Loads, clones, and wraps a Wildkin M5 MetaHuman fitted model in a full
@@ -726,6 +992,7 @@ export async function assembleWildkinMetaHumanCharacter(
     handPose?: HandPoseMode;
     /** Build the simulated cape once the handle is composed. */
     clothCape?: boolean;
+  clothEngine?: 'gpu' | 'jolt';
   } = {},
 ): Promise<WildkinCharacterHandle> {
   const t0 = performance.now();
@@ -776,6 +1043,24 @@ export async function assembleWildkinMetaHumanCharacter(
   const debugGroup = new THREE.Group();
   debugGroup.name = 'engine6:debugOverlays';
   root.add(debugGroup);
+
+  // Collision-shell overlay (studio debug toggle). Parented to `root`, NOT to
+  // `debugGroup`: `applyDebugOverlays` clears that group on every skeleton
+  // frame, and the shell must survive that. `ensureColliderShell` builds it
+  // once the cloth colliders exist (Wildkin M5 only — the procedural contract
+  // has no cloth shell, so its overlay stays the capsule picture).
+  let colliderShell: ColliderShellOverlay | null = null;
+  let liveSdfShell: LiveSdfShellOverlay | null = null;
+  /** Build/outfit signature the drawn shell was made from. */
+  let colliderShellKey = '';
+  /** Colliders fitted for the shell alone, when no cape garment exists. */
+  let colliderShellStandalone: ClothCollider[] | null = null;
+  let colliderShellStandaloneSdf: ClothSdfColliderSet | null = null;
+  let colliderShellStandaloneWorn = '';
+  /** The EXACT shells: one lattice per drawn surface, sampled from that mesh. */
+  let skinShell: SkinShell | null = null;
+  /** Cape builds + worn set the exact shells were sampled from. */
+  let skinShellKey = '';
 
   const primaryBodyMesh =
     (m5Meshes.get(metrics.rootName) as THREE.SkinnedMesh | undefined) ?? m5SkinnedMeshes[0];
@@ -839,7 +1124,6 @@ export async function assembleWildkinMetaHumanCharacter(
   const initialMotion: CharacterMotionId = options.initialMotion || 'idle';
   motionController.setMotion(initialMotion, 0.01);
 
-  let currentHandPose: HandPoseMode | undefined = parseHandPoseMode(options.handPose);
   let elapsedSec = 0;
   let currentDebugOpts: CharacterDebugOverlayOptions = {};
 
@@ -892,11 +1176,25 @@ export async function assembleWildkinMetaHumanCharacter(
     }
   };
 
+  // Stores un-tilted driver `hand.L`/`hand.R` local quaternions from `motionController` so repeated
+  // paused `syncExternalRig()` calls never feed M5 outward tunic tilt back into the next frame.
+  const savedE6HandLocalQuats: Record<'L' | 'R', THREE.Quaternion | null> = { L: null, R: null };
+
   // Transfers all active Engine #6 driver joint poses onto the 163-joint M5 skeleton.
   const syncM5ToEngine6Rig = () => {
     if (motionController.getMotion() === 'bind_tpose') {
+      savedE6HandLocalQuats.L = null;
+      savedE6HandLocalQuats.R = null;
       restoreM5BindPose();
       return;
+    }
+
+    for (const side of ['L', 'R'] as const) {
+      const savedQ = savedE6HandLocalQuats[side];
+      const e6HandBone = rig.boneByName.get(`hand.${side}`);
+      if (savedQ && e6HandBone) {
+        e6HandBone.quaternion.copy(savedQ);
+      }
     }
 
     rig.rootBone.updateMatrixWorld(true);
@@ -969,6 +1267,9 @@ export async function assembleWildkinMetaHumanCharacter(
     _wChestLeft.set(1, 0, 0).applyQuaternion(e6Chest).normalize();
     _wChestUp.set(0, 1, 0).applyQuaternion(e6Chest).normalize();
     _wChestFwd.set(0, 0, 1).applyQuaternion(e6Chest).normalize();
+    const activeHandWeights = motionController.getActiveHandWeights();
+    const getM5Bone = (n: string) => m5Bones.get(n);
+    const getM5BindLq = (n: string) => metrics.boneBindLocalQuats[n];
 
     for (const side of ['L', 'R'] as const) {
       const sx = side === 'L' ? 1 : -1;
@@ -994,13 +1295,6 @@ export async function assembleWildkinMetaHumanCharacter(
         applyChordMapped(`upperarm01.${side}`, e6UpperArm, _wOutwardTilt);
         applyChordMapped(`lowerarm01.${side}`, e6ForeArm, _wOutwardTilt);
         applyChordMapped(`wrist.${side}`, e6Hand, _wOutwardTilt);
-        const e6HandBone = rig.boneByName.get(`hand.${side}`);
-        if (e6HandBone && e6HandBone.parent) {
-          e6HandBone.parent.updateWorldMatrix(true, false);
-          e6HandBone.parent.getWorldQuaternion(_wParentQuat);
-          _wSlerp.multiplyQuaternions(_wOutwardTilt, e6Hand);
-          e6HandBone.quaternion.copy(_wParentQuat.invert().multiply(_wSlerp)).normalize();
-        }
       } else {
         applyChordMapped(`upperarm01.${side}`, e6UpperArm);
         applyChordMapped(`lowerarm01.${side}`, e6ForeArm);
@@ -1026,65 +1320,11 @@ export async function assembleWildkinMetaHumanCharacter(
         setM5WorldQuat(lowerTwistName, _wDesired);
       }
 
-      // 5-digit finger curls driven by explicit hand override or active motion default
-      // (gripping chest latches, war hammers, drawn weapons, and well cranks; open palms by the fire).
-      const activeMotion = motionController.getMotion();
-      const motionDefault: HandPoseMode =
-        activeMotion === 'combat_attack' ||
-        activeMotion === 'forge_hammer' ||
-        activeMotion === 'equip_weapon_rack' ||
-        activeMotion === 'crank_well' ||
-        activeMotion === 'open_chest'
-          ? 'grasp'
-          : activeMotion === 'warm_at_campfire' || activeMotion === 'arms_overhead'
-            ? 'open'
-            : 'relaxed';
-      const activeHandMode = currentHandPose ?? motionDefault;
-      const preset = HAND_CURL_PRESETS[activeHandMode] ?? HAND_CURL_PRESETS.relaxed;
-
-      // Thumb opposition. M5's bind hand holds the thumb metacarpal fanned away from
-      // the palm, and the finger loop below never writes metacarpals, so that fan
-      // survives every pose (57 deg at open, still 40 deg at relaxed). Rotating the
-      // thumb metacarpal about its local X by the side sign brings it across the
-      // palm before the finger chain curls on top of it.
-      const thumbMetaName = `metacarpal1.${side}`;
-      const thumbMetaBone = m5Bones.get(thumbMetaName);
-      const thumbMetaLq = metrics.boneBindLocalQuats[thumbMetaName];
-      if (thumbMetaBone && thumbMetaLq) {
-        thumbMetaBone.quaternion.set(
-          thumbMetaLq[0],
-          thumbMetaLq[1],
-          thumbMetaLq[2],
-          thumbMetaLq[3],
-        );
-        _wSlerp.setFromAxisAngle(_wLocalX, sx * preset.oppose);
-        thumbMetaBone.quaternion.multiply(_wSlerp);
-      }
-
-      for (let d = 1; d <= 5; d++) {
-        const splayBias = (d - 3) * preset.spread * 0.35;
-        const proxCurl = d === 1 ? preset.thumb : preset.finger;
-        const midCurl = d === 1 ? preset.thumb * 0.55 : preset.finger * preset.midMul;
-        const distCurl = d === 1 ? preset.thumb * 0.3 : preset.finger * preset.distMul;
-
-        for (const [seg, curl] of [
-          [1, proxCurl],
-          [2, midCurl],
-          [3, distCurl],
-        ] as const) {
-          const fName = `finger${d}-${seg}.${side}`;
-          const fBone = m5Bones.get(fName);
-          const lq = metrics.boneBindLocalQuats[fName];
-          if (!fBone || !lq) continue;
-          fBone.quaternion.set(lq[0], lq[1], lq[2], lq[3]);
-          _wSlerp.setFromAxisAngle(_wLocalZ, -curl);
-          fBone.quaternion.multiply(_wSlerp);
-          if (seg === 1 && d !== 1 && Math.abs(splayBias) > 1e-4) {
-            _wHandRot.setFromAxisAngle(_wLocalX, sx * splayBias);
-            fBone.quaternion.multiply(_wHandRot);
-          }
-        }
-      }
+      // 5-digit finger curls driven per side by `motionController`'s live smoothed
+      // hand weights (supporting continuous `hand_articulation`, `open_chest` transitions,
+      // manual overrides, and independent 1H weapon grips vs relaxed off-hand).
+      const sideWeights = side === 'L' ? activeHandWeights.left : activeHandWeights.right;
+      applyM5HandCurlWeights(side, sideWeights, getM5Bone, getM5BindLq);
 
       // Lower limbs (legs + level boot soles + toe flex).
       applyChordMapped(`upperleg01.${side}`, e6Thigh);
@@ -1103,22 +1343,33 @@ export async function assembleWildkinMetaHumanCharacter(
     }
 
     // Snap Engine #6 `hand.R` and `hand.L` driver sockets directly to M5's posed
-    // palm/wrist position so held weapons and bucklers ride accurately inside M5's hands!
+    // 3-axis palm orientation and measured grip pocket so weapons and bucklers seat
+    // squarely inside M5's fingers with zero twist or knuckle overhang.
+    const handScale = metrics.palmKnuckleDistM / 0.1063;
     for (const side of ['L', 'R'] as const) {
       const m5Palm = m5Bones.get(`wrist.${side}`);
+      const qWristRestI = chordRestQuats.get(`wrist.${side}`);
       const e6HandBone = rig.boneByName.get(`hand.${side}`);
-      if (m5Palm && e6HandBone && e6HandBone.parent) {
+      if (m5Palm && qWristRestI && e6HandBone && e6HandBone.parent) {
+        if (!savedE6HandLocalQuats[side]) {
+          savedE6HandLocalQuats[side] = e6HandBone.quaternion.clone();
+        }
         m5Palm.getWorldPosition(_wPos);
         m5Palm.getWorldQuaternion(_wHandRot);
-        // Translate weapon socket slightly toward palm center if metacarpal exists.
-        const m5Meta = m5Bones.get(`metacarpal2.${side}`);
-        if (m5Meta) {
-          m5Meta.getWorldPosition(_tmpV2);
-          _wPos.lerp(_tmpV2, 0.55);
+        _wDesired.copy(_wHandRot).multiply(_tmpQ1.copy(qWristRestI).invert()).normalize();
+
+        if (side === 'R') {
+          // Shift socket slightly palmar (+X on R) and proximal (+Y) so `buildHeldWeaponMesh`'s
+          // grip sits dead-center inside M5's flexed finger/thumb loop rather than behind knuckles.
+          _wOffset.set(0.017 * handScale, 0.003 * handScale, -0.001 * handScale).applyQuaternion(_wDesired);
+          _wPos.add(_wOffset);
         }
+
         e6HandBone.parent.updateWorldMatrix(true, false);
         e6HandBone.parent.worldToLocal(_wPos);
         e6HandBone.position.copy(_wPos);
+        e6HandBone.parent.getWorldQuaternion(_wParentQuat);
+        e6HandBone.quaternion.copy(_wParentQuat.invert().multiply(_wDesired)).normalize();
       }
     }
     rig.rootBone.updateMatrixWorld(true);
@@ -1166,6 +1417,10 @@ export async function assembleWildkinMetaHumanCharacter(
       lines.renderOrder = 999;
       debugGroup.add(lines);
     }
+    // The shell lives on `root` and is built by the cloth block below, so this
+    // only mirrors the toggle (building here would run before that block).
+    if (colliderShell) colliderShell.setVisible(Boolean(currentDebugOpts.showColliderShell));
+    if (skinShell) skinShell.setVisible(Boolean(currentDebugOpts.showSkinShell));
   };
 
   // Run initial alignment before returning the handle so frame 0 renders cleanly.
@@ -1193,19 +1448,40 @@ export async function assembleWildkinMetaHumanCharacter(
   // reads, and maps the panel's bone names onto M5 joints. Built lazily: the
   // collider fit walks the GLB's skin once and most sessions never ask for it.
   let clothCapeEnabled = false;
-  let clothCapeGarment: ClothGarment | null = null;
+  let clothCapeEngine: 'gpu' | 'jolt' = options.clothEngine ?? 'gpu';
+  let clothCapeGarment: ClothGarment | JoltClothGarment | null = null;
   let clothCapePanel: ClothPanel | null = null;
   let clothCapeError: string | null = null;
   let clothCapeBuilds = 0;
   /** How much of the drawn skin the last build's colliders miss. */
   let clothCapeCoverage: WildkinColliderCoverage | null = null;
+  /** Where the last build seated each clasp on the drawn back (see
+   * WildkinClothCapeInfo.claspSeat). */
+  let clothCapeClaspSeat: WildkinClothCapeInfo['claspSeat'] = null;
   /** Worn-piece signature the current colliders were fitted to. */
   let clothCapeWorn = '';
+  /** Whether the live cloth-clipping X-ray overlay is toggled on (persists across rebuilds). */
+  let clothClipVizEnabled = false;
+  /** Whether auto-pause on cloth clipping is enabled (persists across rebuilds). */
+  let clothPauseOnClipEnabled = false;
+  let clothClipDetectedCb:
+    | ((stats: { clippedTris: number; tightVerts: number; worstDepthMm: number }) => void)
+    | null = null;
   const claspProps: THREE.Mesh[] = [];
-  const claspAnchors: { boneIndex: number; rest: THREE.Vector3 }[] = [];
+  /** Per clasp: the bone whose skin matrix holds it, its rest point, and the
+   * OUTWARD surface direction at that point in bind space (see updateClaspProps). */
+  const claspAnchors: { boneIndex: number; rest: THREE.Vector3; outward: THREE.Vector3 }[] = [];
+  let collarCordProp: THREE.Mesh | null = null;
+  let collarCordBoneIndex = -1;
   const claspMatrix = new THREE.Matrix4();
+  /** rootInverse × skin matrix: puts a bind-space point AND its direction into
+   * the root's space in one transform. */
+  const claspLocal = new THREE.Matrix4();
   const claspPoint = new THREE.Vector3();
+  const claspNormal = new THREE.Vector3();
   const rootInverse = new THREE.Matrix4();
+  /** The brooch's own axis (a cylinder stands on Y), turned onto the surface. */
+  const CLASP_AXIS = new THREE.Vector3(0, 1, 0);
 
   const wornPieceSignature = (): string =>
     WILDKIN_EQUIPMENT_PIECES.filter((p) => p.id !== 'hair' && p.id !== 'eyebrows')
@@ -1220,6 +1496,7 @@ export async function assembleWildkinMetaHumanCharacter(
     clothCapeGarment = null;
     clothCapePanel = null;
     clothCapeCoverage = null;
+    clothCapeClaspSeat = null;
     clothCapeWorn = '';
     for (const prop of claspProps) {
       prop.parent?.remove(prop);
@@ -1228,10 +1505,26 @@ export async function assembleWildkinMetaHumanCharacter(
     }
     claspProps.length = 0;
     claspAnchors.length = 0;
+    if (collarCordProp) {
+      collarCordProp.parent?.remove(collarCordProp);
+      collarCordProp.geometry.dispose();
+      (collarCordProp.material as THREE.Material).dispose();
+      collarCordProp = null;
+    }
+    collarCordBoneIndex = -1;
   };
 
   /** Place both clasp props where their pin actually holds the cloth: the same
-   * skin matrix the solver uses, applied to the same rest point. */
+   * skin matrix the solver uses, applied to the same rest point.
+   *
+   * FLUSH ON THE SURFACE (2026-11-24). A brooch is not a floating dot: it lies
+   * against the cloth it pins. Its AXIS is therefore turned onto the outward
+   * surface normal at the pin (computed from the chest section's own centre line
+   * at the build, so it is a bind-space direction), and that normal is carried
+   * through the SAME skin matrix as the position. A clasp on a turning torso
+   * turns with the back instead of staying world-aligned, which is what made the
+   * two discs read as stickers hovering over the cape.
+   */
   const updateClaspProps = (): void => {
     if (claspProps.length === 0 || claspAnchors.length !== claspProps.length) return;
     const skeleton = (primaryBodyMesh as THREE.SkinnedMesh | undefined)?.skeleton;
@@ -1243,13 +1536,77 @@ export async function assembleWildkinMetaHumanCharacter(
         skeleton.bones[anchor.boneIndex].matrixWorld,
         skeleton.boneInverses[anchor.boneIndex],
       );
-      claspPoint.copy(anchor.rest).applyMatrix4(claspMatrix).applyMatrix4(rootInverse);
+      claspLocal.multiplyMatrices(rootInverse, claspMatrix);
+      claspPoint.copy(anchor.rest).applyMatrix4(claspLocal);
+      claspNormal.copy(anchor.outward).transformDirection(claspLocal).normalize();
       claspProps[i].position.copy(claspPoint);
+      // the disc faces out of the back it is pinned to
+      claspProps[i].quaternion.setFromUnitVectors(CLASP_AXIS, claspNormal);
+    }
+    if (collarCordProp && collarCordBoneIndex >= 0) {
+      claspMatrix.multiplyMatrices(
+        skeleton.bones[collarCordBoneIndex].matrixWorld,
+        skeleton.boneInverses[collarCordBoneIndex],
+      );
+      collarCordProp.matrix.multiplyMatrices(rootInverse, claspMatrix);
+      collarCordProp.matrixWorldNeedsUpdate = true;
     }
   };
 
-  const buildClothCape = (): ClothGarment | null => {
-    const worn = wornPieceSignature();
+  /** The worn meshes the collider fit reads: a cape over the tunic must clear
+   * the tunic. Shared by the garment build and the shell overlay so both see
+   * the same body (the outfit toggle changes the shell, not only the cloth). */
+  const wornSkinPieces = (): THREE.SkinnedMesh[] =>
+    WILDKIN_EQUIPMENT_PIECES.filter((p) => p.id !== 'hair' && p.id !== 'eyebrows' && visibility[p.id])
+      .map((p) => m5Meshes.get(p.meshName))
+      .filter((m): m is THREE.Mesh => Boolean((m as THREE.SkinnedMesh | undefined)?.isSkinnedMesh))
+      .map((m) => m as THREE.SkinnedMesh);
+
+  /**
+   * Temporarily places the Engine #6 driver skeleton into its pure neutral
+   * standing I-pose (arms straight down, legs vertical, soles flat on `y = 0`),
+   * syncs the M5 deform skeleton to that pose, runs `fn()` (which bakes the 18
+   * Tier-0 3D SDF bricks and cape seating), and restores the exact live frame
+   * pose afterward without disturbing `motionController`'s internal timers.
+   */
+  const withNeutralBakePose = <T>(fn: () => T): T => {
+    const savedPos = new Map<string, THREE.Vector3>();
+    const savedQuat = new Map<string, THREE.Quaternion>();
+    for (const [bName, bObj] of rig.boneByName.entries()) {
+      savedPos.set(bName, bObj.position.clone());
+      savedQuat.set(bName, bObj.quaternion.clone());
+    }
+    const savedHandL = savedE6HandLocalQuats.L ? savedE6HandLocalQuats.L.clone() : null;
+    const savedHandR = savedE6HandLocalQuats.R ? savedE6HandLocalQuats.R.clone() : null;
+    try {
+      for (const [bName, bObj] of rig.boneByName.entries()) {
+        const jSpec = contract.jointMap[bName];
+        if (jSpec) {
+          bObj.position.set(jSpec.localOffset[0], jSpec.localOffset[1], jSpec.localOffset[2]);
+        }
+        bObj.quaternion.identity();
+      }
+      savedE6HandLocalQuats.L = null;
+      savedE6HandLocalQuats.R = null;
+      syncM5ToEngine6Rig();
+      root.updateMatrixWorld(true);
+      return fn();
+    } finally {
+      for (const [bName, bObj] of rig.boneByName.entries()) {
+        const p = savedPos.get(bName);
+        const q = savedQuat.get(bName);
+        if (p) bObj.position.copy(p);
+        if (q) bObj.quaternion.copy(q);
+      }
+      savedE6HandLocalQuats.L = savedHandL;
+      savedE6HandLocalQuats.R = savedHandR;
+      syncM5ToEngine6Rig();
+      root.updateMatrixWorld(true);
+    }
+  };
+
+  const buildClothCape = (): ClothGarment | JoltClothGarment | null => {
+    const worn = `${clothCapeEngine}|${wornPieceSignature()}`;
     // The colliders are fitted to the garments the figure actually DRAWS, so a
     // tunic/belt/pants toggle changes the body under the cape. Colliders kept
     // from the previous outfit then sit where the cloth used to be: the cape
@@ -1263,47 +1620,95 @@ export async function assembleWildkinMetaHumanCharacter(
       return null;
     }
     try {
-      // Everything the figure actually draws: a cape worn over the fitted
-      // tunic must clear the tunic, not the skin underneath it.
-      const wornPieces = WILDKIN_EQUIPMENT_PIECES.filter(
-        (p) => p.id !== 'hair' && p.id !== 'eyebrows' && visibility[p.id],
-      )
-        .map((p) => m5Meshes.get(p.meshName))
-        .filter((m): m is THREE.Mesh => Boolean((m as THREE.SkinnedMesh | undefined)?.isSkinnedMesh))
-        .map((m) => m as THREE.SkinnedMesh);
-      const built = buildWildkinCape(bodyMesh, spec.heightM, wornPieces);
-      const garment = new ClothGarment(built.panel, bodyMesh, built.colliders, root, {
-        colorHex: WILDKIN_CAPE_COLORS.outer,
-        liningHex: WILDKIN_CAPE_COLORS.lining,
-        boneNameOf: wildkinBoneResolver(bodyMesh),
+      // Bake the cape cut, 18 Tier-0 bone-local 3D SDF bricks, exterior-surface
+      // collider culling, and Jolt's over-the-shoulder rest drape ALL in neutral
+      // standing pose so rebuilding mid-walk (e.g. toggling Base Body or tunic)
+      // never bakes a swung arm or kicked leg into the cape's rest geometry!
+      const wornMeshes = wornSkinPieces();
+      // Include visible hair in Jolt's live-skinned collider list (without changing
+      // `wornMeshes`, `built.sdf`, or `wornPieceSignature`) so longer hair or crouched
+      // head tilts never clip through the cloak collar.
+      const hairPiece = WILDKIN_EQUIPMENT_PIECES.find((p) => p.id === 'hair');
+      const hairMesh =
+        hairPiece && visibility.hair
+          ? (m5Meshes.get(hairPiece.meshName) as THREE.SkinnedMesh | undefined)
+          : undefined;
+      const joltMeshes: THREE.SkinnedMesh[] = hairMesh?.isSkinnedMesh
+        ? [bodyMesh, ...wornMeshes, hairMesh]
+        : [bodyMesh, ...wornMeshes];
+      const { built, garment } = withNeutralBakePose(() => {
+        const b = buildWildkinCape(bodyMesh, spec.heightM, wornMeshes, root.matrixWorld);
+        const g =
+          clothCapeEngine === 'jolt'
+            ? new JoltClothGarment(b.panel, bodyMesh, b.colliders, root, {
+                colorHex: WILDKIN_CAPE_COLORS.outer,
+                liningHex: WILDKIN_CAPE_COLORS.lining,
+                sdfColliders: b.sdf,
+                colliderMeshes: joltMeshes,
+                liveClothMargin: Math.max(0.0052, 0.0032 * spec.heightM),
+                boneNameOf: wildkinBoneResolver(bodyMesh),
+              })
+            : new ClothGarment(b.panel, bodyMesh, b.colliders, root, {
+                colorHex: WILDKIN_CAPE_COLORS.outer,
+                liningHex: WILDKIN_CAPE_COLORS.lining,
+                sdfColliders: b.sdf,
+                colliderMeshes: [bodyMesh, ...wornMeshes],
+                liveClothMargin: Math.max(0.0055, 0.0034 * spec.heightM),
+                boneNameOf: wildkinBoneResolver(bodyMesh),
+              });
+        return { built: b, garment: g };
       });
       garment.mesh.name = `cloth:wildkin-cape:${spec.id}`;
       garment.mesh.visible = false;
       root.add(garment.mesh);
+      if (clothClipVizEnabled && garment instanceof JoltClothGarment) {
+        garment.setShowClipViz(true);
+      }
+      if (clothPauseOnClipEnabled && garment instanceof JoltClothGarment) {
+        garment.setPauseOnClip(true, clothClipDetectedCb);
+      }
 
-      // Clasp props: a brass boss at each of the two pins. They ride the same
-      // skin matrix as the pin, so a prop can never drift off the cloth edge.
+      // Clasp props: a brass boss at each of the two pins, oriented by the true
+      // upper-back 3D SDF surface normal (`clasp.outward`) rather than spine-radial X/Z.
       built.clasps.forEach((clasp, i) => {
         const prop = new THREE.Mesh(
           new THREE.CylinderGeometry(0.019, 0.019, 0.008, 18),
           new THREE.MeshStandardMaterial({ color: '#c9a24a', metalness: 0.85, roughness: 0.32 }),
         );
-        // a disc whose axis runs along the figure's front/back, so it reads as
-        // a round brooch from both sides
-        prop.rotation.x = Math.PI / 2;
         prop.name = `cloth:wildkin-clasp:${i}`;
-        // a rebuild can happen while the cape is already on; the props it
-        // created must inherit the cape's current visibility
         prop.visible = clothCapeEnabled;
         root.add(prop);
         claspProps.push(prop);
-        claspAnchors.push({ boneIndex: garment.pinBone[i], rest: new THREE.Vector3(...clasp.rest) });
+        claspAnchors.push({
+          boneIndex: garment.pinBone[i],
+          rest: new THREE.Vector3(...clasp.rest),
+          outward: new THREE.Vector3(...clasp.outward),
+        });
       });
+      if (built.collarCord.length >= 3 && garment.pinBone.length > 0) {
+        const curve = new THREE.CatmullRomCurve3(
+          built.collarCord.map(([x, y, z]) => new THREE.Vector3(x, y, z)),
+        );
+        const cordGeo = new THREE.TubeGeometry(curve, 24, 0.0032, 8, false);
+        const cordMat = new THREE.MeshStandardMaterial({
+          color: '#4a3222',
+          metalness: 0.25,
+          roughness: 0.72,
+        });
+        collarCordProp = new THREE.Mesh(cordGeo, cordMat);
+        collarCordProp.name = `cloth:wildkin-collar-cord:${spec.id}`;
+        collarCordProp.matrixAutoUpdate = false;
+        collarCordProp.frustumCulled = false;
+        collarCordProp.visible = clothCapeEnabled;
+        collarCordBoneIndex = garment.pinBone[0];
+        root.add(collarCordProp);
+      }
       updateClaspProps();
 
       clothCapePanel = built.panel;
       clothCapeGarment = garment;
       clothCapeCoverage = built.coverage;
+      clothCapeClaspSeat = built.claspSeat;
       clothCapeWorn = worn;
       clothCapeBuilds += 1;
       clothCapeError = null;
@@ -1313,6 +1718,198 @@ export async function assembleWildkinMetaHumanCharacter(
       console.warn(`Wildkin cloth cape unavailable: ${clothCapeError}`);
       return null;
     }
+  };
+
+  /**
+   * Build (or refresh) the drawn collision shell.
+   *
+   * The colliders come from the live cape when there is one, so the picture is
+   * the set the solver is actually testing against; without a cape the same
+   * fitter runs on the same worn skin, cached until the outfit changes. Geometry
+   * is rebuilt only when the cape build count or the worn set moves. Null when
+   * the toggle is off or the GLB body is not skinned.
+   */
+  const ensureColliderShell = (): ColliderShellOverlay | null => {
+    if (!currentDebugOpts.showColliderShell) {
+      colliderShell?.setVisible(false);
+      liveSdfShell?.setVisible(false);
+      return colliderShell;
+    }
+    // When GPU Sim is active with a Live 96x144x96 3D SDF, visualize THAT exact
+    // live-posed GPU SDF directly so what you see is 1:1 faithful to what the
+    // cloak collides against (zero rigid-brick ghost limbs in extreme poses!).
+    const liveSdf =
+      clothCapeGarment instanceof ClothGarment && clothCapeGarment.mesh.visible
+        ? clothCapeGarment.getLiveSdf()
+        : null;
+    if (liveSdf) {
+      colliderShell?.setVisible(false);
+      if (!liveSdfShell) {
+        liveSdfShell = createLiveSdfShellOverlay(() =>
+          clothCapeGarment instanceof ClothGarment && clothCapeGarment.mesh.visible
+            ? clothCapeGarment.getLiveSdf()
+            : null,
+        );
+        root.add(liveSdfShell.group);
+      }
+      liveSdfShell.setVisible(true);
+      liveSdfShell.sync(liveSdf);
+      return colliderShell;
+    }
+    liveSdfShell?.setVisible(false);
+    const skeleton = primaryBodyMesh?.skeleton;
+    if (!skeleton) return null;
+    const key = `${clothCapeBuilds}|${wornPieceSignature()}`;
+    if (!colliderShell || colliderShellKey !== key) {
+      let sdf: ClothSdfColliderSet | null = clothCapeGarment?.sdfColliders ?? null;
+      if (!sdf) {
+        const bodyMesh = primaryBodyMesh as THREE.SkinnedMesh | undefined;
+        if (!bodyMesh?.isSkinnedMesh) return null;
+        try {
+          const worn = wornPieceSignature();
+          if (!colliderShellStandaloneSdf || colliderShellStandaloneWorn !== worn) {
+            const baked = withNeutralBakePose(() => ({
+              cols: wildkinClothColliders(bodyMesh, spec.heightM, wornSkinPieces()),
+              sdf: wildkinSdfColliders(bodyMesh, spec.heightM, wornSkinPieces(), root.matrixWorld),
+            }));
+            colliderShellStandalone = baked.cols;
+            colliderShellStandaloneSdf = baked.sdf;
+            colliderShellStandaloneWorn = worn;
+          }
+          sdf = colliderShellStandaloneSdf;
+        } catch (err) {
+          console.warn(
+            `Wildkin collider shell unavailable: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          return null;
+        }
+      }
+      if (colliderShell) {
+        root.remove(colliderShell.group);
+        colliderShell.dispose();
+      }
+      colliderShell = sdf ? createSdfColliderShellOverlay(sdf) : createColliderShellOverlay(colliderShellStandalone ?? []);
+      colliderShellKey = key;
+      root.add(colliderShell.group);
+    }
+    colliderShell.setVisible(true);
+    rootInverse.copy(root.matrixWorld).invert();
+    colliderShell.update(skeleton.bones, skeleton.boneInverses, rootInverse);
+    return colliderShell;
+  };
+
+  /** Re-pose the drawn shell after the skeleton moved — no rebuild, one matrix
+   * per section (the same transform `poseClothColliders` gives the solver). */
+  const updateColliderShellPose = (): void => {
+    if (currentDebugOpts.showColliderShell) {
+      const liveSdf =
+        clothCapeGarment instanceof ClothGarment && clothCapeGarment.mesh.visible
+          ? clothCapeGarment.getLiveSdf()
+          : null;
+      if (liveSdf) {
+        colliderShell?.setVisible(false);
+        if (!liveSdfShell) {
+          liveSdfShell = createLiveSdfShellOverlay(() =>
+            clothCapeGarment instanceof ClothGarment && clothCapeGarment.mesh.visible
+              ? clothCapeGarment.getLiveSdf()
+              : null,
+          );
+          root.add(liveSdfShell.group);
+        }
+        liveSdfShell.setVisible(true);
+        liveSdfShell.sync(liveSdf);
+        return;
+      }
+      liveSdfShell?.setVisible(false);
+    }
+    if (!colliderShell?.group.visible) return;
+    const skeleton = primaryBodyMesh?.skeleton;
+    if (!skeleton) return;
+    rootInverse.copy(root.matrixWorld).invert();
+    colliderShell.update(skeleton.bones, skeleton.boneInverses, rootInverse);
+  };
+
+  /**
+   * Build (or refresh) the EXACT shells: one lattice per DRAWN surface, each
+   * sampled from that surface's own mesh.
+   *
+   * The owner asked for this in two steps (2026-11-24): "i want the shell to fit
+   * exactly to the metahuman body", then "the clothes ontop get their OWN
+   * collider properties as well". So the same body mesh, the tunic, the belt,
+   * the trousers and each boot are handed in as separate surfaces, each with its
+   * own colour, and each lattice is sampled from its own triangles. The section
+   * list is the fitted set the solver uses — it only decides WHICH limb a patch
+   * of surface belongs to; the SHAPE of every ring comes from the mesh.
+   *
+   * Rebuilt only when the cape build count or the worn set moves, exactly like
+   * the fitted shell, so toggling a garment re-samples the layers instead of
+   * letting a stale tunic grid float over bare skin.
+   */
+  const ensureSkinShell = (): SkinShell | null => {
+    if (!currentDebugOpts.showSkinShell) {
+      skinShell?.setVisible(false);
+      return skinShell;
+    }
+    const bodyMesh = primaryBodyMesh as THREE.SkinnedMesh | undefined;
+    const skeleton = bodyMesh?.isSkinnedMesh ? bodyMesh.skeleton : undefined;
+    if (!bodyMesh || !skeleton) return null;
+    const key = `${clothCapeBuilds}|${wornPieceSignature()}`;
+    if (!skinShell || skinShellKey !== key) {
+      let colliders: ClothCollider[] | null = clothCapeGarment ? [...clothCapeGarment.colliders] : null;
+      if (!colliders) {
+        const worn = wornPieceSignature();
+        if (!colliderShellStandalone || colliderShellStandaloneWorn !== worn) {
+          try {
+            colliderShellStandalone = wildkinClothColliders(bodyMesh, spec.heightM, wornSkinPieces());
+            colliderShellStandaloneWorn = worn;
+          } catch (err) {
+            console.warn(
+              `Wildkin skin shell unavailable: ${err instanceof Error ? err.message : String(err)}`,
+            );
+            return null;
+          }
+        }
+        colliders = colliderShellStandalone;
+      }
+      const surfaces: SkinShellSurface[] = [
+        { id: 'body', label: 'Body skin', color: SKIN_SHELL_COLORS.body, geometry: bodyMesh.geometry },
+      ];
+      for (const piece of WILDKIN_EQUIPMENT_PIECES) {
+        // hair and eyebrows are not cloth surfaces: nothing wears them and they
+        // are not part of the collider fit either
+        if (piece.id === 'hair' || piece.id === 'eyebrows' || !visibility[piece.id]) continue;
+        const mesh = m5Meshes.get(piece.meshName) as THREE.SkinnedMesh | undefined;
+        if (!mesh?.isSkinnedMesh) continue;
+        surfaces.push({
+          id: piece.id,
+          label: piece.label,
+          color: SKIN_SHELL_COLORS[piece.id] ?? SKIN_SHELL_COLORS.body,
+          geometry: mesh.geometry,
+        });
+      }
+      if (skinShell) {
+        root.remove(skinShell.group);
+        skinShell.dispose();
+      }
+      skinShell = createSkinShell(surfaces, colliders);
+      skinShellKey = key;
+      root.add(skinShell.group);
+    }
+    skinShell.setVisible(true);
+    rootInverse.copy(root.matrixWorld).invert();
+    skinShell.update(skeleton.bones, skeleton.boneInverses, rootInverse);
+    return skinShell;
+  };
+
+  /** Re-pose the exact shells after the skeleton moved. Every sample rides the
+   * skin's own four weights, so this is a full linear blend per surface rather
+   * than one matrix per section — that is what keeps it ON a bending joint. */
+  const updateSkinShellPose = (): void => {
+    if (!skinShell?.group.visible) return;
+    const skeleton = primaryBodyMesh?.skeleton;
+    if (!skeleton) return;
+    rootInverse.copy(root.matrixWorld).invert();
+    skinShell.update(skeleton.bones, skeleton.boneInverses, rootInverse);
   };
 
   const handle: WildkinCharacterHandle = {
@@ -1344,9 +1941,39 @@ export async function assembleWildkinMetaHumanCharacter(
         if (mesh) mesh.visible = visible;
       }
       handle.wardrobe = buildWardrobeSummary();
-      // The body under the cape just changed; rebuild its colliders on the
-      // next enable (buildClothCape compares the worn signature).
+      // Sync M5 skeleton immediately (tunic sleeve clearance `didTiltHand` changes
+      // arm angle when `visibility.tunic` toggles, even while the studio is paused!).
+      syncM5ToEngine6Rig();
+      root.updateMatrixWorld(true);
       if (clothCapeEnabled) handle.setClothCape(true);
+      ensureColliderShell();
+      ensureSkinShell();
+      updateClaspProps();
+    },
+
+    resetClothCape(): boolean {
+      if (!clothCapeEnabled) return false;
+      clearClothCape();
+      const garment = buildClothCape();
+      if (garment) garment.mesh.visible = true;
+      for (const prop of claspProps) prop.visible = Boolean(garment);
+      if (collarCordProp) collarCordProp.visible = Boolean(garment);
+      updateClaspProps();
+      ensureColliderShell();
+      ensureSkinShell();
+      return Boolean(garment);
+    },
+
+    setClothEngine(engine: 'gpu' | 'jolt'): void {
+      if (clothCapeEngine === engine) return;
+      clothCapeEngine = engine;
+      if (clothCapeEnabled) {
+        const garment = buildClothCape();
+        if (garment) garment.mesh.visible = true;
+        for (const prop of claspProps) prop.visible = Boolean(garment);
+        if (collarCordProp) collarCordProp.visible = Boolean(garment);
+        updateClaspProps();
+      }
     },
 
     setClothCape(enabled: boolean): void {
@@ -1357,12 +1984,19 @@ export async function assembleWildkinMetaHumanCharacter(
         // shown they hang in the air behind the neck with no cape (review
         // 2026-11-22).
         for (const prop of claspProps) prop.visible = false;
+        if (collarCordProp) collarCordProp.visible = false;
+        // the shell is the body's, not the cape's: keep it drawn if it is on
+        ensureColliderShell();
+      ensureSkinShell();
         return;
       }
       const garment = buildClothCape();
       if (garment) garment.mesh.visible = true;
       for (const prop of claspProps) prop.visible = Boolean(garment);
+      if (collarCordProp) collarCordProp.visible = Boolean(garment);
       updateClaspProps();
+      ensureColliderShell();
+      ensureSkinShell();
     },
 
     getClothCapeInfo(): WildkinClothCapeInfo {
@@ -1376,6 +2010,22 @@ export async function assembleWildkinMetaHumanCharacter(
         builds: clothCapeBuilds,
         error: clothCapeError,
         coverage: clothCapeCoverage,
+        claspSeat: clothCapeClaspSeat,
+        shell: colliderShell
+          ? { visible: colliderShell.group.visible, sections: colliderShell.sections }
+          : null,
+        skinShell: skinShell
+          ? {
+              visible: skinShell.group.visible,
+              samples: skinShell.samples,
+              layers: skinShell.layers.map((l) => ({
+                id: l.id,
+                label: l.label,
+                sections: l.sections,
+                samples: l.samples,
+              })),
+            }
+          : null,
       };
     },
 
@@ -1386,7 +2036,14 @@ export async function assembleWildkinMetaHumanCharacter(
       let pinDrift: number | null = null;
       const panel = clothCapePanel;
       const firstPin = panel?.pins[0];
-      if (positions && panel && firstPin) {
+      // The pin target the solver last SET, not one re-derived from the live
+      // bones: the studio can tick the pose after the cloth frame, and the
+      // re-derived target made a correctly seated pin read as 2.5 mm of drift
+      // (2026-11-23). The bone-matrix path stays as the pre-first-frame fallback.
+      const solvedPins = clothCapeGarment.readPinTargets();
+      if (positions && solvedPins) {
+        pinDrift = Math.hypot(positions[0] - solvedPins[0], positions[1] - solvedPins[1], positions[2] - solvedPins[2]);
+      } else if (positions && panel && firstPin) {
         const bi = clothCapeGarment.pinBone[0];
         const skin = new THREE.Matrix4().multiplyMatrices(
           clothCapeGarment.bones[bi].matrixWorld,
@@ -1419,6 +2076,39 @@ export async function assembleWildkinMetaHumanCharacter(
       };
     },
 
+    setClothClipViz(enabled: boolean): void {
+      clothClipVizEnabled = enabled;
+      if (clothCapeGarment instanceof JoltClothGarment) {
+        clothCapeGarment.setShowClipViz(enabled);
+      }
+    },
+
+    setClothPauseOnClip(
+      enabled: boolean,
+      onDetected?: ((stats: { clippedTris: number; tightVerts: number; worstDepthMm: number }) => void) | null,
+    ): void {
+      clothPauseOnClipEnabled = enabled;
+      if (onDetected !== undefined) {
+        clothClipDetectedCb = onDetected;
+      }
+      if (clothCapeGarment instanceof JoltClothGarment) {
+        clothCapeGarment.setPauseOnClip(enabled, clothClipDetectedCb);
+      }
+    },
+
+    setClothClipFrozen(frozen: boolean): void {
+      if (clothCapeGarment) {
+        clothCapeGarment.setClipFrozen(frozen);
+      }
+    },
+
+    getClothClipVizStats(): { clippedTris: number; tightVerts: number; worstDepthMm: number } | null {
+      if (clothCapeGarment instanceof JoltClothGarment) {
+        return clothCapeGarment.getClipVizStats();
+      }
+      return null;
+    },
+
     setEquipment(_itemIds: SharedEquipmentId[]): EquippedWardrobeAssembly {
       return handle.wardrobe;
     },
@@ -1435,23 +2125,34 @@ export async function assembleWildkinMetaHumanCharacter(
       motionController.setExternalClip(clip);
     },
 
-    setHandPose(mode?: HandPoseMode): void {
-      currentHandPose = parseHandPoseMode(mode);
-      motionController.setHandPoseOverride(mode);
-      motionController.applyAtTime(elapsedSec, 0);
+    setHandPose(mode?: HandPoseMode, rightMode?: HandPoseMode): void {
+      if (arguments.length <= 1) {
+        motionController.setHandPoseOverride(mode);
+      } else {
+        motionController.setHandPoseOverride(mode, rightMode);
+      }
+      savedE6HandLocalQuats.L = null;
+      savedE6HandLocalQuats.R = null;
+      motionController.applyAtTime(elapsedSec, 0.25);
       syncM5ToEngine6Rig();
     },
 
     syncExternalRig(): void {
       syncM5ToEngine6Rig();
       updateClaspProps();
+      updateColliderShellPose();
+      updateSkinShellPose();
     },
 
     tick(dtSec: number): MotionEvaluationResult {
       elapsedSec += dtSec;
+      savedE6HandLocalQuats.L = null;
+      savedE6HandLocalQuats.R = null;
       const res = motionController.applyAtTime(elapsedSec, dtSec);
       syncM5ToEngine6Rig();
       updateClaspProps();
+      updateColliderShellPose();
+      updateSkinShellPose();
       if (currentDebugOpts.showSkeleton) {
         applyDebugOverlays(currentDebugOpts);
       }
@@ -1460,9 +2161,17 @@ export async function assembleWildkinMetaHumanCharacter(
 
     setTime(timeSec: number): MotionEvaluationResult {
       elapsedSec = timeSec;
-      const res = motionController.applyAtTime(timeSec, 0.25);
+      savedE6HandLocalQuats.L = null;
+      savedE6HandLocalQuats.R = null;
+      // A scrub lands EXACTLY on `timeSec` (snapToTime, 2026-12-04, GG-686):
+      // `applyAtTime` only completes a cross-fade after enough `dt`, so a page
+      // still mid-blend wrote a pose the load history chose. The rebuilt cape is
+      // cut on this pose's chest matrix, so that leak reached the cloth.
+      const res = motionController.snapToTime(timeSec);
       syncM5ToEngine6Rig();
       updateClaspProps();
+      updateColliderShellPose();
+      updateSkinShellPose();
       if (currentDebugOpts.showSkeleton) {
         applyDebugOverlays(currentDebugOpts);
       }
@@ -1471,6 +2180,8 @@ export async function assembleWildkinMetaHumanCharacter(
 
     setDebugOverlays(opts: CharacterDebugOverlayOptions): void {
       applyDebugOverlays(opts);
+      ensureColliderShell();
+      ensureSkinShell();
     },
 
     setWeightHeatmapBone(_boneName: string | null): void {
@@ -1497,6 +2208,16 @@ export async function assembleWildkinMetaHumanCharacter(
       // release them before the clone goes away, or the shared cloth atlas
       // keeps the slot.
       clearClothCape();
+      if (colliderShell) {
+        root.remove(colliderShell.group);
+        colliderShell.dispose();
+        colliderShell = null;
+      }
+      if (skinShell) {
+        root.remove(skinShell.group);
+        skinShell.dispose();
+        skinShell = null;
+      }
       // Shared GLTF geometries/materials/textures stay cached in `cachedWildkinTemplates`;
       // only dispose overlay geometries created for this clone instance.
       while (debugGroup.children.length > 0) {

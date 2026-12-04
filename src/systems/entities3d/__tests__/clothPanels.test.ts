@@ -11,15 +11,46 @@ import { generateEntityBlueprint } from '../generateEntityBlueprint';
 import { buildBipedSkeleton } from '../three/skeletonBuilder';
 import { buildSmoothBipedGeometry } from '../three/smoothBipedGeometry';
 import { heightM } from '../types';
-import { CLOTH_COLLIDER_STRIDE, bipedClothColliders, colliderClearance, defaultClothMargins, packRestColliders } from '../three/cloth/bodyColliders';
-import { capePanel, type CapeLength } from '../three/cloth/garmentPanels';
+import {
+  CLOTH_COLLIDER_STRIDE,
+  bipedClothColliders,
+  colliderClearance,
+  defaultClothMargins,
+  packRestColliders,
+  slungGearColliders,
+  type ClothCollider,
+} from '../three/cloth/bodyColliders';
+import {
+  capePanel,
+  hoodPanel,
+  robePanel,
+  skirtPanel,
+  sleevePanel,
+  tabardPanel,
+  trouserPanel,
+  type CapeLength,
+  type ClothPanel,
+} from '../three/cloth/garmentPanels';
 
 function body(raceId: string) {
   const frame = generateEntityBlueprint({ kind: 'humanoid', raceId, classId: 'fighter', seed: 'cloth-panels' }).frame;
   const skel = buildBipedSkeleton(frame);
   const skin = buildSmoothBipedGeometry(skel.restPose, skel.index, frame);
-  const colliders = bipedClothColliders(frame, skel.restPose, skel.index, skin, defaultClothMargins(heightM(frame)));
-  return { h: heightM(frame), colliders };
+  const margins = defaultClothMargins(heightM(frame));
+  const colliders = bipedClothColliders(frame, skel.restPose, skel.index, skin, margins);
+  return { frame, skel, margins, h: heightM(frame), colliders };
+}
+
+function assertPanelClearsColliders(panel: ClothPanel, colliders: readonly ClothCollider[]) {
+  const used = colliders.filter((c) => panel.colliders.includes(c.id));
+  expect(used.length).toBe(panel.colliders.length);
+  const caps = new Float32Array(used.length * CLOTH_COLLIDER_STRIDE);
+  packRestColliders(used, caps);
+  let worst = Infinity;
+  for (let i = 0; i < panel.rows * panel.cols; i++) {
+    worst = Math.min(worst, colliderClearance(caps, used.length, panel.rest[i * 3], panel.rest[i * 3 + 1], panel.rest[i * 3 + 2]));
+  }
+  expect(worst).toBeGreaterThanOrEqual(0);
 }
 
 describe('cape panel', () => {
@@ -71,5 +102,74 @@ describe('cape panel', () => {
       return c.rest[(c.cols - 1) * 3] - c.rest[0];
     };
     expect(width('half_orc')).toBeGreaterThan(width('lightfoot_halfling') * 1.5);
+  });
+});
+
+describe('additional cloth garments (GG-623) and slung gear colliders (GG-624)', () => {
+  it.each(['lightfoot_halfling', 'hill_dwarf', 'human', 'half_orc'])(
+    'builds clear skirt, robe, tabard, hood, sleeves, and trousers on %s',
+    (raceId) => {
+      const { h, colliders } = body(raceId);
+
+      const skirt = skirtPanel(colliders, h, { length: 'knee' });
+      expect(skirt.kind).toBe('skirt');
+      expect(skirt.wrap).toBe(true);
+      expect(skirt.pins.length).toBe(skirt.cols);
+      assertPanelClearsColliders(skirt, colliders);
+
+      const robe = robePanel(colliders, h, { length: 'ankle' });
+      expect(robe.kind).toBe('robe');
+      expect(robe.wrap).toBe(true);
+      assertPanelClearsColliders(robe, colliders);
+
+      const tabardFront = tabardPanel(colliders, h, { side: 'front', length: 'knee' });
+      const tabardBack = tabardPanel(colliders, h, { side: 'back', length: 'knee' });
+      expect(tabardFront.kind).toBe('tabard');
+      expect(tabardFront.wrap).toBe(false);
+      assertPanelClearsColliders(tabardFront, colliders);
+      assertPanelClearsColliders(tabardBack, colliders);
+
+      const hood = hoodPanel(colliders, h);
+      expect(hood.kind).toBe('hood');
+      expect(hood.wrap).toBe(false);
+      assertPanelClearsColliders(hood, colliders);
+
+      const sleeveL = sleevePanel(colliders, h, { side: 'L' });
+      const sleeveR = sleevePanel(colliders, h, { side: 'R' });
+      expect(sleeveL.kind).toBe('sleeve');
+      expect(sleeveL.wrap).toBe(true);
+      assertPanelClearsColliders(sleeveL, colliders);
+      assertPanelClearsColliders(sleeveR, colliders);
+
+      const trouserL = trouserPanel(colliders, h, { side: 'L' });
+      const trouserR = trouserPanel(colliders, h, { side: 'R' });
+      expect(trouserL.kind).toBe('trouser');
+      expect(trouserL.wrap).toBe(true);
+      assertPanelClearsColliders(trouserL, colliders);
+      assertPanelClearsColliders(trouserR, colliders);
+    },
+  );
+
+  it('emits back-slung gear colliders (quiver, lute, shieldBack) and clears capes over them', () => {
+    const { frame, skel, margins, h, colliders } = body('human');
+    const gear = slungGearColliders(
+      frame,
+      colliders,
+      skel.index,
+      [
+        { partId: 'quiverBack', anchor: 'back' },
+        { partId: 'luteBack', anchor: 'back' },
+        { partId: 'shieldBack', anchor: 'back' },
+      ],
+      margins,
+    );
+    expect(gear.map((c) => c.id)).toEqual(['gear.quiver', 'gear.lute', 'gear.shieldBack']);
+
+    const combined = [...colliders, ...gear];
+    const cape = capePanel(combined, h, { length: 'calf' });
+    expect(cape.colliders).toContain('gear.quiver');
+    expect(cape.colliders).toContain('gear.lute');
+    expect(cape.colliders).toContain('gear.shieldBack');
+    assertPanelClearsColliders(cape, combined);
   });
 });

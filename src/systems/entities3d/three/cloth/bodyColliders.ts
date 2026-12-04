@@ -24,6 +24,20 @@
  * the ends. Four knots were tried first; one wide spot then widened a third
  * of the chest, and cloth stood off the waist. Eight knots hold it.
  *
+ * THE SECTION IS NOT CENTRED ON THE BONE (2026-11-24). hx and hz are
+ * half-extents around a per-knot CENTRE OFFSET (cx, cz) in the section's own
+ * X/Z frame, not half-widths around the bone chord. On a rig whose spine sits
+ * toward the BACK of the torso while the chest, tunic and belt buckle protrude
+ * far in FRONT — the Wildkin M5 MetaHuman, and any hunched or non-human frame
+ * — a symmetric fit mirrors the front protrusion behind the spine. Measured on
+ * M5: the chest stood ~16 cm forward of the spine axis, so the fitted chest
+ * reached ~16 cm behind it too, and the cape and its clasps hung 5-8 cm in
+ * empty air behind a back only ~9-10 cm deep. The fit now steers each knot's
+ * interval [lo, hi] on both axes, so the rear face follows the real back and
+ * the front face follows the real chest. The bone chord stays INSIDE every
+ * section (a one-sided patch would otherwise fit a paper-thin slab cloth can
+ * tunnel through), which is what the seed radius guarantees.
+ *
  * MEASURED, NOT GUESSED. The rest-pose radii are the driver's bones, not the
  * drawn skin: the smooth loft bulges past them at the pectorals, forearms,
  * calves and feet (measured 2026-11-04: up to 36 mm outside on a half-orc).
@@ -33,16 +47,27 @@
  *
  * POSE. Live endpoints and section axes come from the same matrix skinning
  * uses (bone.matrixWorld × boneInverse), so a collider cannot drift from the
- * skin it stands for. The packed layout is CLOTH_COLLIDER_STRIDE = 32 floats
- * (8 vec4s) per collider, so a GPU solver can upload it as-is:
- *   [ax ay az 0] [bx by bz 0] [Xx Xy Xz 0] [Zx Zy Zz 0] [hx0 .. hx7] [hz0 .. hz7]
+ * skin it stands for. The packed layout is CLOTH_COLLIDER_STRIDE = 64 floats
+ * (16 vec4s, with PROFILE_KNOTS = 12) per collider, so a GPU solver can upload
+ * it as-is:
+ *   [ax ay az 0] [bx by bz 0] [Xx Xy Xz 0] [Zx Zy Zz 0]
+ *   [hx0 .. hx11] [hz0 .. hz11] [cx0 .. cx11] [cz0 .. cz11]
  * X and Z are the unit lateral and depth axes; the axis A→B is perpendicular
- * to both. Knot k sits at u = k / 7 along A→B.
+ * to both. Knot k sits at u = k / (PROFILE_KNOTS − 1) along A→B. hx/hz are half-extents around
+ * the knot's own centre offset (cx, cz) in that same X/Z frame, so one packed
+ * blob carries both the shape and where the shape sits across the bone.
  *
- * Margins are cloth thickness, in units of stature. The torso margin is wider
- * than the limb margin: belts, hems and pouches sit on the torso
- * (entity-forge fm-076), and a wide limb margin would close the gap between
- * the legs (fm-013).
+ * Margins are cloth thickness, in units of stature, added on top of the fitted
+ * surface. The torso margin is wider than the limb margin: belts, hems and
+ * pouches sit on the torso (entity-forge fm-076), and a wide limb margin would
+ * close the gap between the legs (fm-013). 2026-11-25: both sit at cloth
+ * thickness + triangle-chord sag (6.6 mm / 4.1 mm at 1.64 m) rather than the
+ * old 20 mm / 10 mm stand-off that held every cape a finger-width off the body.
+ *
+ * WHERE THIS IS READ. The GPU contact pass (clothShaders.ts pushOut) and the
+ * CPU clearance rule here (`colliderClearanceOf`) evaluate the SAME asymmetric
+ * superellipse from this layout, and the studio's green shell overlay
+ * (colliderShellOverlay.ts) draws it, so the picture and the physics agree.
  */
 
 // @dependencies-start
@@ -50,8 +75,8 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 24/11/2026, 08:53:40
- * Dependents: systems/entities3d/character/wildkinCloth.ts, systems/entities3d/three/assembleEntity.ts, systems/entities3d/three/cloth/clothGarment.ts, systems/entities3d/three/cloth/clothSystem.ts, systems/entities3d/three/cloth/garmentPanels.ts
+ * Last Sync: 30/11/2026, 01:09:17
+ * Dependents: systems/entities3d/character/wildkinCloth.ts, systems/entities3d/character/wildkinMetaHumanAdapter.ts, systems/entities3d/three/assembleEntity.ts, systems/entities3d/three/cloth/clothGarment.ts, systems/entities3d/three/cloth/clothShaders.ts, systems/entities3d/three/cloth/clothSystem.ts, systems/entities3d/three/cloth/colliderShellOverlay.ts, systems/entities3d/three/cloth/garmentPanels.ts, systems/entities3d/three/cloth/joltClothGarment.ts, systems/entities3d/three/cloth/skinShell.ts
  * Imports: 2 files
  *
  * MULTI-AGENT SAFETY:
@@ -62,13 +87,50 @@
 // @dependencies-end
 
 import { Matrix4, Vector3, type Bone, type BufferGeometry } from 'three';
-import type { Frame } from '../../types';
+import { heightM, type Frame } from '../../types';
 import { BIPED_BONE_PARENT, bipedSkullRadiusM, type BipedBoneName, type BipedRestPose } from '../skeletonBuilder';
 
-/** Floats per packed collider (see the file header for the layout). */
-export const CLOTH_COLLIDER_STRIDE = 32;
-/** Section profile knots per axis, evenly spaced from A (u = 0) to B (u = 1). */
-export const PROFILE_KNOTS = 8;
+/**
+ * Section profile knots per axis, evenly spaced from A (u = 0) to B (u = 1).
+ *
+ * WHY 16 AND NOT 8 (2026-11-24). A knot holds the interval of every skin vertex
+ * within ONE KNOT SPACING, and the spacing is the CHORD divided by the knot
+ * count — not a fixed distance. A section whose ends were stretched to cover
+ * its joint flesh is long: on the Wildkin M5 the chest's chord is 0.72 m, so
+ * with eight knots each band was ±10 cm and the back of the HEAD set the depth
+ * of the collar knot. The drawn shell then stood 33-87 mm behind the drawn
+ * upper back (ring z −0.142 at y 1.323 against a body back of −0.056), which is
+ * the air the neckline and its clasps hung in. Sixteen knots halved every band
+ * (±5 cm on that same chest) and cut the collar's stand-off from ~50 mm to
+ * ~25 mm; on the upper back the surface itself slopes forward ~3 cm over 5 cm
+ * of height, so ±5 cm still blurs the blade into the neck. Thirty-two knots
+ * (±2.4 cm) is what brings the collar section onto the back it is meant to
+ * follow; SIXTY-FOUR was measured too and tightens the mean float further
+ * (7-14 mm), but it breaks the fit's one hard symmetry promise — a 10 cm push on
+ * the chest front moved the rear face 127 mm, against 3 mm allowed — because
+ * growth at one knot shifts the interpolated centre of its neighbours. Capping
+ * the chord instead was tried first and lost joint coverage on all four races
+ * (worst 19 mm outside), because the stretch is load-bearing.
+ */
+/**
+ * Section profile knots per axis, evenly spaced from A (u = 0) to B (u = 1).
+ *
+ * WHY 16 (2026-11-25). Eight knots over a stretched 0.6 m torso chord spanned
+ * ~8.5 cm per band, blurring the shoulder blades into the collar taper; thirty-
+ * two knots made each pelvis band ~7 mm tall so individual mesh rings popped
+ * out as sharp horizontal steps (the "bustle shelf" at the belt line) and
+ * tripled collider upload size. Sixteen knots (~3.5 cm per torso band, 20 RGBA
+ * texels per collider) follow shoulder-blade, lumbar, and seat curves smoothly
+ * while keeping the GPU collider texture compact for multi-NPC scenes.
+ */
+export const PROFILE_KNOTS = 12;
+/** Floats per packed collider (see the file header for the layout): four fixed
+ * vec4s, then four profiles of PROFILE_KNOTS floats. 64 at 12 knots. */
+export const CLOTH_COLLIDER_STRIDE = 16 + 4 * PROFILE_KNOTS;
+/** RGBA texels per packed collider: the stride above, as the solver's texture
+ * sees it. Kept next to the stride so the width of the collider texture can
+ * never drift from the layout (`COLLIDERS_PER_ROW` texels of 16). */
+export const CLOTH_COLLIDER_TEXELS = CLOTH_COLLIDER_STRIDE / 4;
 
 /** Flesh pieces that cloth collides with. Ids are the driver's own emission
  * ids (BipedDriver.buildBody), the same ids the rest pose carries. */
@@ -107,9 +169,19 @@ export interface ClothCollider {
   /** Rest unit section axes: X lateral, Z depth, both perpendicular to A→B. */
   readonly x: V3;
   readonly z: V3;
-  /** Half-width and half-depth profiles, A to B, fitted + margin, meters. */
+  /** Half-width and half-depth profiles, A to B, fitted + margin, meters.
+   * Each is a HALF-EXTENT around the matching centre offset below, not around
+   * the bone chord: a section straddles its slab of body, and the slab is not
+   * centred on the bone (see the file header). */
   readonly hx: readonly number[];
   readonly hz: readonly number[];
+  /** Per-knot centre offset of the section, meters, in this collider's own X
+   * and Z frame (the same frame hx/hz and the packed X/Z axes use). A spine
+   * near the back of the torso gives the chest a POSITIVE cz, so the section
+   * reaches forward over the chest and stops at the real back instead of
+   * mirroring the chest behind the spine. Zero when the piece is centred. */
+  readonly cx: readonly number[];
+  readonly cz: readonly number[];
   /** Section exponent: 2 = ellipse, 4 = rounded box. The fit picks, per
    * piece, the one that floats least over the skin it covers (2026-11-04:
    * a fixed 4 bulged 4-8 cm off a round chest at the diagonals, and the
@@ -127,9 +199,32 @@ export interface ClothColliderMargins {
   limb: number;
 }
 
-/** Default cloth thickness for a figure of stature `heightM`. */
+/**
+ * Default cloth thickness for a figure of stature `heightM`.
+ *
+ * 2026-11-24: these used to be 0.012·h (19.7 mm at 1.64 m) and 0.006·h
+ * (9.8 mm). That was not cloth thickness, it was a stand-off wide enough to
+ * hide the old symmetric fit's error: the cape rested on the SHELL, a finger's
+ * width above the tunic, and read as held up by invisible strings. The first
+ * correction went to 0.002·h (3.3 mm) and 0.0015·h (2.5 mm), which is a sheet's
+ * own thickness and nothing else.
+ *
+ * THAT WAS TOO TIGHT FOR A COARSE GRID (2026-11-24, live verification). The
+ * cape is a 24 × 13 sheet, so its triangles are ~5 cm on a side and a triangle
+ * spans a curved belt/back as a CHORD: the mid-triangle sits millimetres inside
+ * the curve even when all three of its points are on the surface. At 3.3 mm the
+ * chord sag poked two dark tunic triangles through the lower cape on idle and
+ * one cape point 3.4 mm into the upper arm during the walk. The margin now
+ * covers a folded garment (≈ a half-thickness) PLUS the sag of one triangle over
+ * the body's curvature at the smallest radius the sheet crosses: 0.004·h is
+ * 6.6 mm at 1.64 m, which is still a sheet resting on a tunic rather than the
+ * 20 mm stand-off that read as invisible strings.
+ * Torso > limb because belts, hems and pouches stack on the torso (and the belt
+ * is the tightest curve the cape crosses), while a limb section is nearly a
+ * cylinder — its chord sag over a 5 cm edge is a fraction of a millimetre.
+ */
 export function defaultClothMargins(heightM: number): ClothColliderMargins {
-  return { torso: 0.012 * heightM, limb: 0.006 * heightM };
+  return { torso: 0.004 * heightM, limb: 0.0025 * heightM };
 }
 
 interface Draft {
@@ -144,7 +239,14 @@ interface Draft {
   z: Vector3;
   hx: Profile;
   hz: Profile;
+  /** Per-knot centre of the section in the draft's X/Z frame (see ClothCollider). */
+  cx: Profile;
+  cz: Profile;
   n: number;
+  /** Seed radius the fit starts from on every axis, and the guaranteed interior
+   * half-thickness around the bone chord (0.3 × the driver's own radius). A
+   * section narrower than this would let cloth tunnel through it. */
+  readonly seed: number;
   /** Rest (driver) radius at A and B — used only to ASSIGN skin to pieces. */
   rr0: number;
   rr1: number;
@@ -199,12 +301,17 @@ function local(d: Draft, px: number, py: number, pz: number): { s: number; u: nu
   };
 }
 
-/** Section norm with the draft's exponent: < 1 inside, 1 on the surface. */
+/** Section norm with the draft's exponent: < 1 inside, 1 on the surface. The
+ * lateral/depth offsets are measured from the section's OWN centre line
+ * (cx, cz), not from the bone chord — that is what makes the section able to
+ * sit forward over a chest while its rear face stays on the back. */
 function sectionNorm(d: Draft, l: ReturnType<typeof local>): number {
   const hx = profileAt(d.hx, l.u);
   const hz = profileAt(d.hz, l.u);
   const hy = Math.min(hx, hz);
-  const tx = Math.abs(l.ox / hx), tz = Math.abs(l.oz / hz), ty = Math.abs(l.along / hy);
+  const ox = l.ox - profileAt(d.cx, l.u);
+  const oz = l.oz - profileAt(d.cz, l.u);
+  const tx = Math.abs(ox / hx), tz = Math.abs(oz / hz), ty = Math.abs(l.along / hy);
   return Math.pow(tx, d.n) + Math.pow(tz, d.n) + Math.pow(ty, d.n);
 }
 
@@ -226,6 +333,24 @@ export function bipedClothColliders(
   skin: BufferGeometry,
   margins: ClothColliderMargins,
   cover?: ReadonlyMap<number, BipedBoneName>,
+  /**
+   * First vertex index that belongs to a WORN piece, when `skin` is the merged
+   * body + outfit geometry (the Wildkin path). Vertices from here on may only be
+   * owned by the section on their own dominant bone, never by a neighbour's.
+   *
+   * WHY (2026-12-04, GG-688's second lever). The neighbour rule exists for BODY
+   * flesh: shoulder-top skin is dominated by the clavicle and has to belong to the
+   * clavicle section, and so on. A tunic skirt is not flesh: it is one wide cone
+   * whose vertices are dominated by the thigh, and letting them fall to the shin
+   * (a child of the thigh) inflated the shin section to hz 0.113 m — a 23 cm-deep
+   * calf — so every stride swept a 23 cm wall through the cape's hang. A worn
+   * piece still widens the section it belongs to; it just cannot widen a section
+   * on the other side of a joint.
+   *
+   * The body skin keeps the whole neighbour rule, so joint coverage is unchanged;
+   * `wildkinColliderCoverage` is the assertion that it is.
+   */
+  wornFromVertex?: number,
 ): ClothCollider[] {
   const indexOf = (bone: BipedBoneName): number => {
     const i = boneIndex.get(bone);
@@ -241,7 +366,19 @@ export function bipedClothColliders(
     else y.copy(WORLD_Y);
     const x = new Vector3(), z = new Vector3();
     sectionFrame(y, x, z);
-    const d: Draft = { id, bone, boneIndex: indexOf(bone), a, b, y, len, x, z, hx: new Array(PROFILE_KNOTS).fill(seed), hz: new Array(PROFILE_KNOTS).fill(seed), n: 4, rr0, rr1 };
+    const d: Draft = {
+      id, bone, boneIndex: indexOf(bone), a, b, y, len, x, z,
+      hx: new Array(PROFILE_KNOTS).fill(seed),
+      hz: new Array(PROFILE_KNOTS).fill(seed),
+      // centred to begin with; the fit moves these to the slab of body the
+      // section owns (a chest sitting forward of the spine gets cz > 0)
+      cx: new Array(PROFILE_KNOTS).fill(0),
+      cz: new Array(PROFILE_KNOTS).fill(0),
+      n: 4,
+      seed,
+      rr0,
+      rr1,
+    };
     drafts.push(d);
     return d;
   };
@@ -357,8 +494,13 @@ export function bipedClothColliders(
   for (let v = 0; v < pos.count; v++) {
     let best = 0;
     for (let k = 1; k < 4; k++) if (sw.getComponent(v, k) > sw.getComponent(v, best)) best = k;
-    const cands = byBone.get(si.getComponent(v, best));
+    let cands = byBone.get(si.getComponent(v, best));
     if (!cands) continue;
+    // A worn vertex stays on the section of its own bone (see `wornFromVertex`).
+    if (wornFromVertex !== undefined && v >= wornFromVertex) {
+      const own = cands.filter((c) => c.boneIndex === si.getComponent(v, best));
+      if (own.length > 0) cands = own;
+    }
     let pick = cands[0];
     if (cands.length > 1) {
       let bestN = Infinity;
@@ -381,6 +523,14 @@ export function bipedClothColliders(
   // axis, and the sections grow only from real width and depth. A BALL
   // (deltoid) stretches the same way along its upright axis: its vertical
   // offsets were otherwise never fitted, and left skin 2-5 mm outside.
+  // HOW FAR AN END MAY REACH: as far as the flesh it owns, no further. A first
+  // attempt (2026-11-24) capped the stretch at a quarter of the section's own
+  // length to stop the chest swallowing the skull, and every race then LOST
+  // coverage at its joints (worst 19 mm outside), so the stretch is load-bearing
+  // and stays whole. The deep collar that motivated it is handled where it
+  // belongs, in the profile resolution (PROFILE_KNOTS): with eight knots over a
+  // stretched 0.72 m chord a knot's band is ±10 cm, and the back of the head set
+  // the depth of the collar knot from there.
   for (const d of drafts) {
     if (headDrafts.has(d)) continue;
     let lo = 0, hi = d.len;
@@ -397,24 +547,38 @@ export function bipedClothColliders(
     }
   }
 
-  // FIT. Each knot takes the largest need among the owned vertices within
-  // one knot spacing of it. A vertex then lies between two knots that both
-  // hold it, so the piecewise-linear profile covers it, with no overshoot.
-  // (A raise-only least-change step was tried first and failed by
-  // measurement: constraints on both sides of a knot pushed it up and nothing
-  // lowered it, so the chest profile reached 0.33 m over skin that stands at
-  // most 0.21 m off the axis.) The first pass fits each axis alone (the box
-  // faces); the second raises the SHORT axis for vertices near a section
-  // corner, where the fourth-power norm bulges in less than the box.
+  // ==========================================================================
+  // FIT — an INTERVAL per knot on each axis, not a half-width round the bone
+  // ==========================================================================
+  // WHY (2026-11-24, owner report: the cape hangs 5-8 cm in empty air and the
+  // clasps float behind the collar). The previous fit measured |ox| and |oz| and
+  // wrote one half-extent per knot, which forces every section to be centred on
+  // the bone chord. A torso is not: on the Wildkin M5 MetaHuman the spine sits
+  // toward the BACK and the chest, tunic front and belt buckle protrude far in
+  // FRONT. Mirroring that front protrusion behind the spine put the chest
+  // section's rear face ~16 cm behind the bone, on a back only ~9-10 cm deep, so
+  // the cape hung in the gap and its clasps hung with it.
+  //
+  // Each knot now keeps [lo, hi] on X and on Z. Every owned vertex within one
+  // knot spacing pulls the interval out to hold it (the FACE PASS), and the
+  // corner pass widens the SIDE the vertex stands on until the superellipse
+  // covers it. The centre (cx, cz) and half-extent (hx, hz) are then just the
+  // interval's midpoint and half-width, so the contact rule still measures from
+  // the section's own centre line — it simply no longer assumes that line is the
+  // bone. Coverage is unchanged by construction: an interval only ever grows.
+  //
+  // THE BONE STAYS INSIDE. A one-sided patch (a tunic with no back, a single
+  // garment layer on a foreign rig) would otherwise fit a paper-thin slab with
+  // the bone outside it, which cloth tunnels through. Every axis therefore keeps
+  // at least the seed radius on both sides of the chord — the same small core
+  // the old fit started from, so no section gets thinner than it used to be.
   const span = 1 / (PROFILE_KNOTS - 1);
-  const envelope = (p: Profile, us: number[], needs: number[]): void => {
-    for (let k = 0; k < PROFILE_KNOTS; k++) {
-      const uk = k * span;
-      for (let i = 0; i < us.length; i++) {
-        if (Math.abs(us[i] - uk) < span + 1e-9 && needs[i] > p[k]) p[k] = needs[i];
-      }
-    }
-  };
+  /** Midpoint of an interval profile at u: the section's own centre line. */
+  const centreAt = (lo: Profile, hi: Profile, u: number): number =>
+    0.5 * (profileAt(lo, u) + profileAt(hi, u));
+  /** Half-width of an interval profile at u. */
+  const halfAt = (lo: Profile, hi: Profile, u: number): number =>
+    0.5 * (profileAt(hi, u) - profileAt(lo, u));
   // EXPONENT. The same fit runs once per section exponent (ellipse to rounded
   // box) and the piece keeps the exponent whose fitted shape floats least
   // over the skin it owns. A rounded box hugs a flat back and a mitt; an
@@ -425,42 +589,241 @@ export function bipedClothColliders(
     if (verts.length === 0) continue;
     const ls = verts.map((v) => local(d, pos.getX(v), pos.getY(v), pos.getZ(v)));
     const us = ls.map((l) => l.u);
-    const seedX = d.hx.slice();
-    const seedZ = d.hz.slice();
+    // The guaranteed interior around the bone chord, and the start value of
+    // every interval: a tiny symmetric box that can only grow.
+    const seed = Math.max(1e-4, d.seed);
     let bestFloat = Infinity;
-    let bestX = d.hx, bestZ = d.hz, bestN = d.n;
+    let bestLoX: Profile = new Array(PROFILE_KNOTS).fill(-seed);
+    let bestHiX: Profile = new Array(PROFILE_KNOTS).fill(seed);
+    let bestLoZ: Profile = new Array(PROFILE_KNOTS).fill(-seed);
+    let bestHiZ: Profile = new Array(PROFILE_KNOTS).fill(seed);
+    let bestN = d.n;
     for (const n of SECTION_EXPONENTS) {
-      const hx = seedX.slice();
-      const hz = seedZ.slice();
-      envelope(hx, us, ls.map((l) => Math.abs(l.ox)));
-      envelope(hz, us, ls.map((l) => Math.abs(l.oz)));
-      for (let pass = 0; pass < 3; pass++) {
-        const needX: number[] = [];
-        const needZ: number[] = [];
-        for (const l of ls) {
-          const qx = Math.abs(l.ox) / profileAt(hx, l.u);
-          const qz = Math.abs(l.oz) / profileAt(hz, l.u);
-          if (qx ** n + qz ** n <= 1) { needX.push(0); needZ.push(0); continue; }
-          if (qx >= qz) { needX.push((Math.abs(l.ox) / Math.pow(1 - Math.min(0.9, qz ** n), 1 / n)) * 1.001); needZ.push(0); }
-          else { needZ.push((Math.abs(l.oz) / Math.pow(1 - Math.min(0.9, qx ** n), 1 / n)) * 1.001); needX.push(0); }
+      // Start each knot with a gentle core around the bone chord (`core =
+      // min(0.015, seed)`), NOT the huge 40 mm seed that caused empty hip knots
+      // to sprout 4 cm shelves, and NOT Infinity which lets thin limb ends
+      // collapse into razor slabs that pinned cloth edges slice into (`armL.upper`
+      // on human/paladin).
+      const core = Math.min(0.015, seed);
+      const loX: Profile = new Array(PROFILE_KNOTS).fill(-core);
+      const hiX: Profile = new Array(PROFILE_KNOTS).fill(core);
+      const loZ: Profile = new Array(PROFILE_KNOTS).fill(-core);
+      const hiZ: Profile = new Array(PROFILE_KNOTS).fill(core);
+      // FACE PASS. Every owned vertex inside one knot spacing of a knot pulls
+      // that knot's interval out to its own lateral/depth coordinate, ON THE SIDE
+      // IT STANDS ON. This is the step that removes the mirror: a vertex at
+      // +16 cm only moves hi, never lo.
+      for (let k = 0; k < PROFILE_KNOTS; k++) {
+        const uk = k * span;
+        for (let i = 0; i < ls.length; i++) {
+          if (Math.abs(us[i] - uk) >= span + 1e-9) continue;
+          const l = ls[i];
+          if (l.ox < loX[k]) loX[k] = l.ox;
+          if (l.ox > hiX[k]) hiX[k] = l.ox;
+          if (l.oz < loZ[k]) loZ[k] = l.oz;
+          if (l.oz > hiZ[k]) hiZ[k] = l.oz;
         }
-        envelope(hx, us, needX);
-        envelope(hz, us, needZ);
+      }
+      // CORNER PASS. A vertex near a diagonal sits outside the section even
+      // when every face holds it, because the superellipse cuts the corner.
+      //
+      // INTERPOLATED MINIMUM-DELTA GROWTH (2026-11-25). Two subtle traps in the
+      // earlier per-knot loop caused 5-8 cm horizontal spikes in the green shell:
+      //   1. Evaluating `|(v_other - cOther[k]) / hOther[k]|` against an adjacent
+      //      knot `k`'s narrower slice hit the `0.9` clamp and multiplied the
+      //      opposite face (+20 cm stomach!) by `(m - 1) / (1 + m)`, shooting
+      //      single knots outward into empty air.
+      //   2. Choosing the axis purely by `qx >= qz` could widen `-Z` on the back
+      //      when front chest depth grew (`Hz - Lz` widened, raising `qz` on
+      //      back-flank vertices).
+      //
+      // Fix: evaluate the deficit ONLY at the vertex's own interpolated `l.u`
+      // (where the face pass guarantees `qx <= 1` and `qz <= 1`), compare the
+      // millimetre cost of widening X alone, widening Z alone, or widening both
+      // radially along `(qx, qz)`, and distribute the smallest valid single-sided
+      // shift across ONLY the two bracketing knots `(k0, k1)` via the minimum-norm
+      // weights that shift `profileAt(u)` by `delta`.
+      const singleSideDelta = (v: number, L: number, H: number, m: number): number => {
+        if (!(m > 1e-4 && m < 1)) return Infinity;
+        const mid = 0.5 * (L + H);
+        if (v >= mid) {
+          const targetH = (2 * v + L * (m - 1)) / (1 + m);
+          return Math.max(0, targetH - H);
+        }
+        const targetL = (2 * v + H * (m - 1)) / (1 + m);
+        return Math.max(0, L - targetL);
+      };
+      const recordSide = (
+        addLo: Profile,
+        addHi: Profile,
+        v: number,
+        L: number,
+        H: number,
+        k0: number,
+        k1: number,
+        f: number,
+        delta: number,
+      ): boolean => {
+        if (!(delta > 1e-7)) return false;
+        const denom = (1 - f) * (1 - f) + f * f;
+        const d0 = (delta * (1 - f)) / denom;
+        const d1 = (delta * f) / denom;
+        if (v >= 0.5 * (L + H)) {
+          if (d0 > addHi[k0]) addHi[k0] = d0;
+          if (d1 > addHi[k1]) addHi[k1] = d1;
+        } else {
+          if (d0 > addLo[k0]) addLo[k0] = d0;
+          if (d1 > addLo[k1]) addLo[k1] = d1;
+        }
+        return true;
+      };
+      for (let pass = 0; pass < 16; pass++) {
+        let grew = false;
+        // Jacobi envelope per pass: take the MAX required shift across all
+        // vertices before moving any knot. Mutating `hiX` mid-loop before the
+        // symmetric `-x` vertex ran temporarily shifted `cx` off zero, making
+        // spine vertices at `(x = 0, z = loZ)` look off-centre (`qx > 0` at
+        // `qz = 1`) and pushing the untouched rear face backward; summing `+=`
+        // across a dense vertex ring also multiplied a single corner deficit.
+        const addLoX: Profile = new Array(PROFILE_KNOTS).fill(0);
+        const addHiX: Profile = new Array(PROFILE_KNOTS).fill(0);
+        const addLoZ: Profile = new Array(PROFILE_KNOTS).fill(0);
+        const addHiZ: Profile = new Array(PROFILE_KNOTS).fill(0);
+        for (let i = 0; i < ls.length; i++) {
+          const l = ls[i];
+          const u = Math.max(0, Math.min(1, l.u));
+          const t = u * (PROFILE_KNOTS - 1);
+          const k0 = Math.min(PROFILE_KNOTS - 2, Math.floor(t));
+          const k1 = k0 + 1;
+          const f = t - k0;
+          const Lx = loX[k0] * (1 - f) + loX[k1] * f;
+          const Hx = hiX[k0] * (1 - f) + hiX[k1] * f;
+          const Lz = loZ[k0] * (1 - f) + loZ[k1] * f;
+          const Hz = hiZ[k0] * (1 - f) + hiZ[k1] * f;
+          const cxu = 0.5 * (Lx + Hx);
+          const czu = 0.5 * (Lz + Hz);
+          const hxu = Math.max(1e-9, 0.5 * (Hx - Lx));
+          const hzu = Math.max(1e-9, 0.5 * (Hz - Lz));
+          const hyu = Math.min(hxu, hzu);
+          const qx = Math.abs(l.ox - cxu) / hxu;
+          const qz = Math.abs(l.oz - czu) / hzu;
+          const qy = Math.abs(l.along) / hyu;
+          const normPow = qx ** n + qz ** n + qy ** n;
+          if (normPow <= 1) continue;
+
+          if (qy > 0) {
+            // End-cap vertex on an unstretched head ball (`d.len === 0`): expand
+            // every knot equally around its current centre so `hy` covers `along`.
+            const s = Math.pow(normPow, 1 / n) * 1.002;
+            const growHx = hxu * (s - 1);
+            const growHz = hzu * (s - 1);
+            if (d.len <= 1e-9) {
+              for (let k = 0; k < PROFILE_KNOTS; k++) {
+                if (growHx > addLoX[k]) addLoX[k] = growHx;
+                if (growHx > addHiX[k]) addHiX[k] = growHx;
+                if (growHz > addLoZ[k]) addLoZ[k] = growHz;
+                if (growHz > addHiZ[k]) addHiZ[k] = growHz;
+              }
+            } else {
+              const denom = (1 - f) * (1 - f) + f * f;
+              const w0 = (1 - f) / denom;
+              const w1 = f / denom;
+              if (growHx * w0 > addLoX[k0]) addLoX[k0] = growHx * w0;
+              if (growHx * w0 > addHiX[k0]) addHiX[k0] = growHx * w0;
+              if (growHx * w1 > addLoX[k1]) addLoX[k1] = growHx * w1;
+              if (growHx * w1 > addHiX[k1]) addHiX[k1] = growHx * w1;
+              if (growHz * w0 > addLoZ[k0]) addLoZ[k0] = growHz * w0;
+              if (growHz * w0 > addHiZ[k0]) addHiZ[k0] = growHz * w0;
+              if (growHz * w1 > addLoZ[k1]) addLoZ[k1] = growHz * w1;
+              if (growHz * w1 > addHiZ[k1]) addHiZ[k1] = growHz * w1;
+            }
+            grew = true;
+            continue;
+          }
+
+          // Candidate 1: widen X alone on `l.ox`'s side (keeps Z faces untouched).
+          const mxOnly = qz < 0.995 ? Math.pow(Math.max(0, 1 - qz ** n), 1 / n) / 1.002 : 0;
+          const dXOnly = singleSideDelta(l.ox, Lx, Hx, mxOnly);
+
+          // Candidate 2: widen Z alone on `l.oz`'s side (keeps X faces untouched).
+          const mzOnly = qx < 0.995 ? Math.pow(Math.max(0, 1 - qx ** n), 1 / n) / 1.002 : 0;
+          const dZOnly = singleSideDelta(l.oz, Lz, Hz, mzOnly);
+
+          // Candidate 3: radial 2-axis corner push (always finite, even at qx=qz=1).
+          const s = Math.pow(normPow, 1 / n) * 1.002;
+          const dXBal = qx > 1e-6 ? singleSideDelta(l.ox, Lx, Hx, qx / s) : 0;
+          const dZBal = qz > 1e-6 ? singleSideDelta(l.oz, Lz, Hz, qz / s) : 0;
+          const dBal = dXBal + dZBal;
+
+          // On the upright trunk (`torso.chest` and `torso.pelvis`, where capes
+          // drape down `-Z` and front chests/tunics protrude forward), keep Z
+          // faces at their true skin/garment depth for `qz < 0.98` (capped at
+          // 50% width) while X absorbs diagonal rounding. Clavicles, shoulders
+          // and limbs (`!isTrunk`) use the strictly smallest millimetre shift
+          // so armpits and swinging hands stay compact.
+          const isTrunk = d.id === 'torso.chest' || d.id === 'torso.pelvis';
+          const trunkKeepZ = isTrunk && qz < 0.98 && dXOnly <= 0.5 * (Hx - Lx);
+          if (trunkKeepZ || (dXOnly <= dZOnly && dXOnly <= dBal)) {
+            if (recordSide(addLoX, addHiX, l.ox, Lx, Hx, k0, k1, f, dXOnly)) grew = true;
+          } else if (dZOnly <= dBal) {
+            if (recordSide(addLoZ, addHiZ, l.oz, Lz, Hz, k0, k1, f, dZOnly)) grew = true;
+          } else {
+            if (recordSide(addLoX, addHiX, l.ox, Lx, Hx, k0, k1, f, dXBal)) grew = true;
+            if (recordSide(addLoZ, addHiZ, l.oz, Lz, Hz, k0, k1, f, dZBal)) grew = true;
+          }
+        }
+        if (!grew) break;
+        for (let k = 0; k < PROFILE_KNOTS; k++) {
+          loX[k] -= addLoX[k];
+          hiX[k] += addHiX[k];
+          loZ[k] -= addLoZ[k];
+          hiZ[k] += addHiZ[k];
+        }
+      }
+      // Keep a compact core (`core = min(0.015, seed)`) around the bone chord so
+      // limb joints never pinch into flat blades, without protruding past thin
+      // backs (35-50 mm) like a 40 mm seed did.
+      for (let k = 0; k < PROFILE_KNOTS; k++) {
+        if (loX[k] > -core) loX[k] = -core;
+        if (hiX[k] < core) hiX[k] = core;
+        if (loZ[k] > -core) loZ[k] = -core;
+        if (hiZ[k] < core) hiZ[k] = core;
       }
       // float of this shape: mean radial gap between each owned vertex and
       // the fitted surface along its own ray (the contact rule's distance)
       let gap = 0;
-      for (const l of ls) {
-        const hxu = profileAt(hx, l.u), hzu = profileAt(hz, l.u), hyu = Math.min(hxu, hzu);
-        const N = Math.pow(Math.pow(Math.abs(l.ox / hxu), n) + Math.pow(Math.abs(l.oz / hzu), n) + Math.pow(Math.abs(l.along / hyu), n), 1 / n);
-        const ray = Math.sqrt(l.ox * l.ox + l.oz * l.oz + l.along * l.along);
-        gap += N > 1e-9 ? (ray / N) * (1 - N) : hyu;
+        // A shape that could not cover every owned vertex (because a low
+        // exponent like n=2 hit the anti-spike corner cap on a squared-off
+        // piece) is disqualified unless no exponent covered it, so coverage
+        // stays <= 0 while spikes are impossible.
+        let outsidePenalty = 0;
+        for (const l of ls) {
+          const ox = l.ox - centreAt(loX, hiX, l.u);
+          const oz = l.oz - centreAt(loZ, hiZ, l.u);
+          const hxu = halfAt(loX, hiX, l.u);
+          const hzu = halfAt(loZ, hiZ, l.u);
+          const hyu = Math.min(hxu, hzu);
+          const N = Math.pow(Math.pow(Math.abs(ox / hxu), n) + Math.pow(Math.abs(oz / hzu), n) + Math.pow(Math.abs(l.along / hyu), n), 1 / n);
+          const ray = Math.sqrt(ox * ox + oz * oz + l.along * l.along);
+          if (N > 1 + 1e-4) outsidePenalty += (ray / N) * (N - 1) * 1000;
+          gap += N > 1e-9 ? (ray / N) * (1 - N) : hyu;
+        }
+        gap = gap / ls.length + outsidePenalty;
+      if (gap < bestFloat) {
+        bestFloat = gap;
+        bestLoX = loX;
+        bestHiX = hiX;
+        bestLoZ = loZ;
+        bestHiZ = hiZ;
+        bestN = n;
       }
-      gap /= ls.length;
-      if (gap < bestFloat) { bestFloat = gap; bestX = hx; bestZ = hz; bestN = n; }
     }
-    d.hx = bestX;
-    d.hz = bestZ;
+    // The finished section is the interval's centre and half-width. hx/hz stay
+    // the solver's familiar names: it reads (offset − centre) against them.
+    d.cx = bestLoX.map((lo, k) => 0.5 * (lo + bestHiX[k]));
+    d.cz = bestLoZ.map((lo, k) => 0.5 * (lo + bestHiZ[k]));
+    d.hx = bestLoX.map((lo, k) => 0.5 * (bestHiX[k] - lo));
+    d.hz = bestLoZ.map((lo, k) => 0.5 * (bestHiZ[k] - lo));
     d.n = bestN;
   }
 
@@ -474,8 +837,12 @@ export function bipedClothColliders(
       b: [d.b.x, d.b.y, d.b.z],
       x: [d.x.x, d.x.y, d.x.z],
       z: [d.z.x, d.z.y, d.z.z],
+      // the margin is cloth thickness on BOTH sides of the section, so it grows
+      // the half-extents and leaves the centre where the fit put it
       hx: d.hx.map((h) => h + m),
       hz: d.hz.map((h) => h + m),
+      cx: d.cx.slice(),
+      cz: d.cz.slice(),
       n: d.n,
       margin: m,
     };
@@ -490,6 +857,8 @@ function writePacked(out: Float32Array, o: number, c: ClothCollider, a: V3, b: V
   for (let k = 0; k < PROFILE_KNOTS; k++) {
     out[o + 16 + k] = c.hx[k];
     out[o + 16 + PROFILE_KNOTS + k] = c.hz[k];
+    out[o + 16 + 2 * PROFILE_KNOTS + k] = c.cx[k];
+    out[o + 16 + 3 * PROFILE_KNOTS + k] = c.cz[k];
   }
 }
 
@@ -573,10 +942,133 @@ export function colliderClearanceOf(caps: Float32Array, i: number, px: number, p
   const hx = packedProfileAt(caps, o + 16, u);
   const hz = packedProfileAt(caps, o + 16 + PROFILE_KNOTS, u);
   const hy = Math.min(hx, hz);
-  const qx = Math.abs(ox / hx), qz = Math.abs(oz / hz), qy = Math.abs(along / hy);
+  // The section is not centred on the bone: measure the point from the section's
+  // OWN centre line, exactly as the GPU contact rule does (clothShaders.ts).
+  const cx = packedProfileAt(caps, o + 16 + 2 * PROFILE_KNOTS, u);
+  const cz = packedProfileAt(caps, o + 16 + 3 * PROFILE_KNOTS, u);
+  const dx = ox - cx, dz = oz - cz;
+  const qx = Math.abs(dx / hx), qz = Math.abs(dz / hz), qy = Math.abs(along / hy);
   const e = caps[o + 7];
   const n = Math.pow(Math.pow(qx, e) + Math.pow(qz, e) + Math.pow(qy, e), 1 / e);
-  // radial distance in meters ≈ (n − 1) × the section size along that ray
-  const ray = Math.sqrt(ox * ox + oz * oz + along * along);
+  // Radial distance in meters ≈ (n − 1) × the section size along that ray.
+  // MEASURED FROM THE SECTION'S CENTRE (dx, dz), not from the bone: the offsets
+  // are already relative to (cx, cz) — that is what makes an off-centre section
+  // fit — so taking the ray from the raw (ox, oz) measured a point's distance
+  // from a line the surface is not drawn around. On an off-centre chest the two
+  // differ by the offset itself (up to the 60-70 mm the fit moved the centre),
+  // so `measureClearance`, the cape clearance check and the shell coverage all
+  // under- or over-stated the gap (2026-11-24, live verification).
+  const ray = Math.sqrt(dx * dx + dz * dz + along * along);
   return n > 1e-9 ? (ray / n) * (n - 1) : -Math.min(hx, hz);
+}
+
+/**
+ * Back-slung gear colliders (GG-624): emits a bone-attached rounded-box
+ * collider for each carried back item (`quiverBack`, `luteBack`, `shieldBack`)
+ * so capes and cloaks drape over the carried gear instead of passing through it.
+ *
+ * Each collider attaches to the `'chest'` bone (matching the `back` anchor's
+ * rigid torso motion) and matches the geometry proportions authored in
+ * `gearArmor.ts` (`quiverBack`) and `gearWeapons.ts` (`luteBack`).
+ */
+export function slungGearColliders(
+  frame: Frame,
+  bodyColliders: readonly ClothCollider[],
+  boneIndex: ReadonlyMap<BipedBoneName, number>,
+  parts: readonly { partId: string; anchor: string }[],
+  margins: ClothColliderMargins,
+): ClothCollider[] {
+  const chest = bodyColliders.find((c) => c.id === 'torso.chest');
+  const chestIdx = boneIndex.get('chest');
+  if (!chest || chestIdx === undefined) return [];
+
+  const h = heightM(frame);
+  const r = bipedSkullRadiusM(frame);
+  const midY = 0.5 * (chest.a[1] + chest.b[1]);
+  // Rearmost Z of the chest collider so slung gear sits flush behind the back
+  const maxHz = Math.max(...chest.hz);
+  const minCz = Math.min(...chest.cz);
+  const backZ = 0.5 * (chest.a[2] + chest.b[2]) + minCz - maxHz;
+
+  const flat = (v: number): number[] => new Array(PROFILE_KNOTS).fill(v);
+  const zeros = flat(0);
+  const out: ClothCollider[] = [];
+
+  for (const part of parts) {
+    if (part.partId === 'quiverBack' && !out.some((c) => c.id === 'gear.quiver')) {
+      // Diagonal cylinder behind the right/center back (`rotation.z = 0.35` in gearArmor.ts)
+      const halfLen = h * 0.16;
+      const tilt = 0.35;
+      const sinT = Math.sin(tilt);
+      const cosT = Math.cos(tilt);
+      const cz = backZ - r * 0.32;
+      const rad = r * 0.36 + margins.limb;
+      out.push({
+        id: 'gear.quiver',
+        bone: 'chest',
+        boneIndex: chestIdx,
+        a: [sinT * halfLen, midY - cosT * halfLen, cz],
+        b: [-sinT * halfLen, midY + cosT * halfLen, cz],
+        x: [cosT, sinT, 0],
+        z: [0, 0, 1],
+        hx: flat(rad),
+        hz: flat(rad),
+        cx: zeros,
+        cz: zeros,
+        n: 2,
+        margin: margins.limb,
+      });
+    } else if (part.partId === 'luteBack' && !out.some((c) => c.id === 'gear.lute')) {
+      // Pear-shaped acoustic body + neck slung diagonally behind the back
+      const halfLen = h * 0.21;
+      const tilt = 0.42;
+      const sinT = Math.sin(tilt);
+      const cosT = Math.cos(tilt);
+      const cz = backZ - r * 0.42;
+      const hx = new Array(PROFILE_KNOTS).fill(0).map((_, k) => {
+        const u = k / (PROFILE_KNOTS - 1);
+        // Wider lute bowl at bottom (u < 0.55), slimmer neck at top
+        return (u < 0.55 ? r * 0.68 : r * 0.24) + margins.limb;
+      });
+      const hz = new Array(PROFILE_KNOTS).fill(0).map((_, k) => {
+        const u = k / (PROFILE_KNOTS - 1);
+        return (u < 0.55 ? r * 0.42 : r * 0.18) + margins.limb;
+      });
+      out.push({
+        id: 'gear.lute',
+        bone: 'chest',
+        boneIndex: chestIdx,
+        a: [sinT * halfLen, midY - cosT * halfLen, cz],
+        b: [-sinT * halfLen, midY + cosT * halfLen, cz],
+        x: [cosT, sinT, 0],
+        z: [0, 0, 1],
+        hx,
+        hz,
+        cx: zeros,
+        cz: zeros,
+        n: 2,
+        margin: margins.limb,
+      });
+    } else if (part.partId === 'shieldBack' && !out.some((c) => c.id === 'gear.shieldBack')) {
+      // Flat round/heater shield slung across the upper back
+      const shieldR = h * 0.18 + margins.limb;
+      const cz = backZ - h * 0.035;
+      out.push({
+        id: 'gear.shieldBack',
+        bone: 'chest',
+        boneIndex: chestIdx,
+        a: [0, midY - shieldR * 0.65, cz],
+        b: [0, midY + shieldR * 0.65, cz],
+        x: [1, 0, 0],
+        z: [0, 0, 1],
+        hx: flat(shieldR),
+        hz: flat(h * 0.03 + margins.limb),
+        cx: zeros,
+        cz: zeros,
+        n: 3,
+        margin: margins.limb,
+      });
+    }
+  }
+  return out;
 }

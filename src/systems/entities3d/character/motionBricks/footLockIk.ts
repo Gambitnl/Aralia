@@ -23,6 +23,15 @@
 //              SOMA-to-Engine6 rotation retargeting.
 //   Depends on: `AnatomicalContract` (joint positions and hierarchy) and Three.js
 //              quaternion math. Pure TypeScript; unit-testable without WebGL.
+//
+// READING GUIDE (WHERE TO FIND THINGS):
+//   - Types & Configuration: frame structures and cleanup knobs (`PostRetargetCleanupOptions`).
+//   - Hip-to-Toe Forward Kinematics: evaluates world positions of legs and soles per frame.
+//   - Ground Contact Clamping: drops floating frames or lifts sunken soles to `y = 0`.
+//   - Analytic 2-Bone Leg IK: pins planted feet to their touchdown spots so strides do not skate.
+//   - Quaternion Smoothing: gentle 3-tap temporal filter keeping start/end poses anchored.
+//   - Object-Aware Contact IK: steers hands/hips cleanly onto nearby furniture, chests, anvils, wells.
+//   - Public Pipeline Entry: combines smoothing, contact IK, grounding, and foot-lock in order.
 // ============================================================================
 
 import * as THREE from 'three';

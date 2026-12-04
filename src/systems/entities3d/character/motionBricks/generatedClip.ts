@@ -119,6 +119,13 @@ export interface CreateFrameClipOptions {
   loopStartFrame?: number;
   /** Cancel horizontal root travel so the character walks in place on the origin. */
   inPlace?: boolean;
+  /**
+   * Optional smooth SLERP crossfade duration (seconds) appended when wrapping
+   * from the last frame back to `loopStartFrame`. Eliminates hard loop snaps on
+   * one-shot actions (`jump_0_5m`, `duck_under`, `sit_stand`) while leaving
+   * pre-looped idle clips (`loopStartFrame > 0`) untouched.
+   */
+  loopCrossfadeSec?: number;
 }
 
 export interface FrameMotionClip extends ExternalMotionClip {
@@ -180,11 +187,18 @@ export function createFrameClip(
   }
 
   const dt = 1 / sampleRate;
-  const durationSec = Math.max(dt, (frames.length - 1) * dt);
+  const maxTime = Math.max(0, (frames.length - 1) * dt);
   const loopStartFrame = Math.max(
     0,
     Math.min(frames.length - 2, options.loopStartFrame ?? 0),
   );
+  // Auto-enable a 0.48s smooth SLERP return crossfade on looping one-shot clips
+  // (`loopStartFrame === 0`) so they never hard-snap from end frame to frame 0.
+  const loopCrossfadeSec =
+    loop
+      ? Math.max(0, options.loopCrossfadeSec ?? (loopStartFrame === 0 && frames.length > 8 ? 0.48 : 0))
+      : 0;
+  const durationSec = Math.max(dt, maxTime + loopCrossfadeSec);
   let useInPlace = Boolean(options.inPlace);
 
   const quatCache = buildFrameQuatCache(frames);
@@ -209,28 +223,39 @@ export function createFrameClip(
     let u: number;
     let fPrev: number;
     let fNext2: number;
+    let inCrossfade = false;
 
-    const maxTime = Math.max(0, (frames.length - 1) * dt);
     if (loop) {
       const loopStartTime = loopStartFrame * dt;
-      const loopSpan = Math.max(dt, maxTime - loopStartTime);
+      const loopSpan = Math.max(dt, maxTime - loopStartTime + loopCrossfadeSec);
       let effectiveTime = Math.max(0, timeSec);
       if (effectiveTime >= loopStartTime) {
         effectiveTime =
           loopStartTime + (((effectiveTime - loopStartTime) % loopSpan) + loopSpan) % loopSpan;
       }
-      const exactFrame = effectiveTime / dt;
-      f = Math.min(frames.length - 1, Math.floor(exactFrame));
-      u = exactFrame - f;
-      if (f >= frames.length - 1) {
+      if (loopCrossfadeSec > 0 && effectiveTime > maxTime) {
+        // Smooth C1 Hermite crossfade from final frame back to `loopStartFrame`.
+        inCrossfade = true;
+        const rawU = Math.max(0, Math.min(1, (effectiveTime - maxTime) / loopCrossfadeSec));
+        u = rawU * rawU * (3 - 2 * rawU);
         f = frames.length - 1;
         next = loopStartFrame;
-        u = 0;
+        fPrev = f;
+        fNext2 = next;
       } else {
-        next = f + 1;
+        const exactFrame = effectiveTime / dt;
+        f = Math.min(frames.length - 1, Math.floor(exactFrame));
+        u = exactFrame - f;
+        if (f >= frames.length - 1) {
+          f = frames.length - 1;
+          next = loopStartFrame;
+          u = 0;
+        } else {
+          next = f + 1;
+        }
+        fPrev = f > loopStartFrame ? f - 1 : Math.max(0, f - 1);
+        fNext2 = next + 1 < frames.length ? next + 1 : next;
       }
-      fPrev = f > loopStartFrame ? f - 1 : Math.max(0, f - 1);
-      fNext2 = next + 1 < frames.length ? next + 1 : next;
     } else {
       const clampedTime = Math.max(0, Math.min(timeSec, maxTime));
       const exactFrame = clampedTime / dt;
@@ -270,10 +295,17 @@ export function createFrameClip(
     }
 
     const activeOffsets = useInPlace ? inPlaceOffsets : rawOffsets;
+    const hipPositionOffset: [number, number, number] = inCrossfade
+      ? [
+          activeOffsets[f][0] + (activeOffsets[next][0] - activeOffsets[f][0]) * u,
+          activeOffsets[f][1] + (activeOffsets[next][1] - activeOffsets[f][1]) * u,
+          activeOffsets[f][2] + (activeOffsets[next][2] - activeOffsets[f][2]) * u,
+        ]
+      : sampleCatmullRomOffset(activeOffsets, fPrev, f, next, fNext2, u);
     return {
       rotations,
       quaternions,
-      hipPositionOffset: sampleCatmullRomOffset(activeOffsets, fPrev, f, next, fNext2, u),
+      hipPositionOffset,
     };
   };
 

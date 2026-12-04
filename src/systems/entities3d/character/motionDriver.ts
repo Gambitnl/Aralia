@@ -26,6 +26,14 @@
 //     - Equipment mobility damping (`mobilityMultiplier` from worn armor layers)
 //     - Centaur (`A16`) 4-legged equine walk/gallop/rear coordination
 //     - Tail wave dynamics (`tail.1..3`)
+//
+// READING GUIDE (WHERE TO FIND THINGS):
+//   - Motion Types & Metadata: `CharacterMotionId`, UI list `ALL_CHARACTER_MOTIONS`, `HandPoseMode`.
+//   - Hand Pose Weights & Fingers: `FINGER_CURL_MAP`, `computeMotionHandWeights` (independent L/R
+//     hands & smoothstep cycling), and `applyProceduralFingersToPose` (also used on MotionBricks).
+//   - Pose Evaluator (`sampleCharacterMotionPose`): per-motion joint curves for motions 0..19.
+//   - Stateful Driver (`CharacterMotionController`): cross-fade blending, exponential hand smoothing,
+//     and `getActiveHandWeights()` read by Wildkin M5 skeletons.
 // ============================================================================
 
 import * as THREE from 'three';
@@ -56,6 +64,10 @@ export type CharacterMotionId =
   | 'equip_weapon_rack'
   | 'crank_well'
   | 'warm_at_campfire'
+  | 'spell_cast'
+  | 'bow_shoot'
+  | 'shield_block'
+  | 'dodge_evade'
   | 'motionbricks';
 
 export const ALL_CHARACTER_MOTIONS: ReadonlyArray<{
@@ -81,23 +93,56 @@ export const ALL_CHARACTER_MOTIONS: ReadonlyArray<{
   { id: 'equip_weapon_rack', label: '17. Draw & Flourish from Weapon Rack', description: 'Reaches forward to grasp a weapon from the rack, steps back into an overhead diagonal flourish, and settles into guard.' },
   { id: 'crank_well', label: '18. Turn Wishing Well Winch Crank', description: 'Braces the well post with the left hand while cranking the iron winch handle in a 360-degree circle to haul the bucket.' },
   { id: 'warm_at_campfire', label: '19. Crouch & Warm Hands at Hearth', description: 'Drops into a low hearth crouch and extends both open palms toward the campfire with a gentle warming rub.' },
+  { id: 'spell_cast', label: '20. Channeled Spellcast & Release', description: 'Gathers arcane energy at the chest, raises both hands to charge, and unleashes a forward dual-palm spell thrust.' },
+  { id: 'bow_shoot', label: '21. Bow Draw, Aim & Loose', description: 'Side-angled archer stance: nocks an arrow, draws cleanly to the cheek, holds aim, and looses with follow-through.' },
+  { id: 'shield_block', label: '22. Shield Guard, Block & Riposte', description: 'Braces behind an angled shield, absorbs a heavy impact recoil, and counters with a crisp weapon riposte.' },
+  { id: 'dodge_evade', label: '23. Combat Sidestep & Evade', description: 'Drops into a low tactical weave, sidesteps sharply out of the strike lane, and recovers into combat guard.' },
   { id: 'motionbricks', label: '14. MotionBricks Generated', description: 'Live generative motion from the local MotionBricks sidecar (requires the Python runtime).' },
   { id: 'bind_tpose', label: '0. Bind / Rest Pose', description: 'Unposed anatomical bind state for structural and symmetry inspection.' },
 ];
 
 export type HandPoseMode = 'relaxed' | 'open' | 'fist' | 'grasp';
 
-// Shared finger curl, spread, and thumb opposition angles per named hand pose.
-// Stored at module scope so every motion evaluation reuses the same table.
+/**
+ * Blended weights across the four canonical hand poses, always summing to 1.0.
+ * Smooth interpolation between poses uses these weights instead of discrete snaps
+ * so both Engine #6 procedural rigs and docked MetaHuman M5 fingers articulate smoothly.
+ */
+export interface HandPoseWeights {
+  open: number;
+  relaxed: number;
+  grasp: number;
+  fist: number;
+}
+
+/** Independent target or blended hand weights for left (`L`) and right (`R`) hands. */
+export interface HandPosePair {
+  left: HandPoseWeights;
+  right: HandPoseWeights;
+}
+
+/** Optional per-hand manual overrides used when holding one-handed weapons vs empty off-hand. */
+export interface HandPoseOverridePair {
+  left?: HandPoseMode;
+  right?: HandPoseMode;
+}
+
+// Shared finger curl, spread, and thumb opposition angles per named hand pose
+// for Engine #6 procedural rigs (2-segment digits with [-1.65, 1.65] rad proximal
+// and [-2.40, 2.40] rad combined PIP+DIP distal non-thumb envelopes).
+// Values are calibrated so `fist` curls all fingers >210 deg flush into the palm and
+// `grasp` forms an anatomical ~120 deg weapon/haft wrap with real thumb opposition.
 const FINGER_CURL_MAP: Record<
   HandPoseMode,
-  { prox: number; dist: number; spread: number; thumbOpp: number }
+  { prox: number; dist: number; spread: number; thumbOpp: number; thumbFlex: number }
 > = {
-  open: { prox: -0.04, dist: 0.04, spread: 0.14, thumbOpp: -0.10 },
-  relaxed: { prox: 0.22, dist: 0.28, spread: 0.05, thumbOpp: 0.12 },
-  grasp: { prox: 0.48, dist: 0.58, spread: 0.02, thumbOpp: 0.28 },
-  fist: { prox: 0.68, dist: 0.78, spread: -0.02, thumbOpp: 0.42 },
+  open: { prox: -0.06, dist: -0.02, spread: 0.16, thumbOpp: -0.14, thumbFlex: -0.08 },
+  relaxed: { prox: 0.28, dist: 0.38, spread: 0.04, thumbOpp: 0.18, thumbFlex: 0.24 },
+  grasp: { prox: 0.92, dist: 1.16, spread: -0.02, thumbOpp: 0.60, thumbFlex: 0.78 },
+  fist: { prox: 1.54, dist: 2.22, spread: -0.06, thumbOpp: 0.75, thumbFlex: 0.86 },
 };
+
+const HAND_POSE_MODES: ReadonlyArray<HandPoseMode> = ['open', 'relaxed', 'grasp', 'fist'];
 
 /**
  * Validates whether an untrusted string (such as a URL query value left over
@@ -109,6 +154,209 @@ export function parseHandPoseMode(value: unknown): HandPoseMode | undefined {
   return Object.prototype.hasOwnProperty.call(FINGER_CURL_MAP, value)
     ? (value as HandPoseMode)
     : undefined;
+}
+
+function weightsForMode(mode: HandPoseMode): HandPoseWeights {
+  return {
+    open: mode === 'open' ? 1 : 0,
+    relaxed: mode === 'relaxed' ? 1 : 0,
+    grasp: mode === 'grasp' ? 1 : 0,
+    fist: mode === 'fist' ? 1 : 0,
+  };
+}
+
+function blendHandWeights(a: HandPoseMode, b: HandPoseMode, t: number): HandPoseWeights {
+  const u = clamp(t, 0, 1);
+  const wa = weightsForMode(a);
+  const wb = weightsForMode(b);
+  return {
+    open: wa.open * (1 - u) + wb.open * u,
+    relaxed: wa.relaxed * (1 - u) + wb.relaxed * u,
+    grasp: wa.grasp * (1 - u) + wb.grasp * u,
+    fist: wa.fist * (1 - u) + wb.fist * u,
+  };
+}
+
+function cloneWeights(w: HandPoseWeights): HandPoseWeights {
+  return { open: w.open, relaxed: w.relaxed, grasp: w.grasp, fist: w.fist };
+}
+
+function mixWeights(a: HandPoseWeights, b: HandPoseWeights, t: number): HandPoseWeights {
+  const u = clamp(t, 0, 1);
+  return {
+    open: a.open + (b.open - a.open) * u,
+    relaxed: a.relaxed + (b.relaxed - a.relaxed) * u,
+    grasp: a.grasp + (b.grasp - a.grasp) * u,
+    fist: a.fist + (b.fist - a.fist) * u,
+  };
+}
+
+const FINGER_LIST: ReadonlyArray<{ id: string; spreadMul: number; curlMul: number }> = [
+  { id: 'Thumb', spreadMul: -0.6, curlMul: 0.72 },
+  { id: 'Index', spreadMul: -0.75, curlMul: 0.97 },
+  { id: 'Middle', spreadMul: 0.0, curlMul: 1.0 },
+  { id: 'Ring', spreadMul: 0.65, curlMul: 1.02 },
+  { id: 'Pinky', spreadMul: 1.20, curlMul: 1.04 },
+];
+
+/**
+ * Writes blended 5-digit procedural finger rotations onto a pose `rotations` map
+ * for both `L` and `R` hands independently using normalized `HandPosePair` weights.
+ * Shared by procedural clips and MotionBricks clips so neural SOMA body animations
+ * keep natural weapon grips and finger articulation on Engine #6 rigs.
+ */
+export function applyProceduralFingersToPose(
+  contract: AnatomicalContract,
+  rotations: Record<string, BoneEulerOffset>,
+  handWeights: HandPosePair,
+): void {
+  const setFingerRot = (name: string, rx: number, ry: number, rz: number) => {
+    const spec = contract.jointMap[name];
+    if (spec) {
+      const env = spec.envelope;
+      rotations[name] = {
+        rx: clamp(rx, env.minRx, env.maxRx),
+        ry: clamp(ry, env.minRy, env.maxRy),
+        rz: clamp(rz, env.minRz, env.maxRz),
+      };
+    } else {
+      rotations[name] = { rx, ry, rz };
+    }
+  };
+
+  for (const side of ['L', 'R'] as const) {
+    const sx = side === 'L' ? 1 : -1;
+    const w = side === 'L' ? handWeights.left : handWeights.right;
+    const sum = Math.max(1e-6, w.open + w.relaxed + w.grasp + w.fist);
+    let prox = 0;
+    let dist = 0;
+    let spread = 0;
+    let thumbOpp = 0;
+    let thumbFlex = 0;
+    for (const mode of HAND_POSE_MODES) {
+      const weight = (w[mode] ?? 0) / sum;
+      const preset = FINGER_CURL_MAP[mode];
+      prox += preset.prox * weight;
+      dist += preset.dist * weight;
+      spread += preset.spread * weight;
+      thumbOpp += preset.thumbOpp * weight;
+      thumbFlex += preset.thumbFlex * weight;
+    }
+
+    for (const f of FINGER_LIST) {
+      const p1 = `finger${f.id}1.${side}`;
+      const p2 = `finger${f.id}2.${side}`;
+      if (f.id === 'Thumb') {
+        // Positive rx sweeps the downward (-Y) thumb ulnar-ward (-Z) over the curled index/middle
+        // phalanges, -sx * ry pronates its pad, and opposite sign on p2.rz prevents the tip from
+        // flaring out perpendicular to the palm.
+        setFingerRot(p1, thumbFlex * 0.56, -sx * thumbOpp * 0.20, -sx * thumbFlex * 0.56);
+        setFingerRot(p2, thumbFlex * 0.78, 0, sx * thumbFlex * 0.10);
+      } else {
+        setFingerRot(p1, -spread * f.spreadMul, 0, -sx * prox * f.curlMul);
+        setFingerRot(p2, 0, 0, -sx * dist * f.curlMul);
+      }
+    }
+  }
+}
+
+/**
+ * Computes normalized left and right hand pose weights for any motion, timestamp,
+ * and optional per-hand overrides. Keeps `hand_articulation` smoothly cycling
+ * `open -> relaxed -> grasp -> fist -> open` and assigns realistic per-hand defaults
+ * (e.g., right-hand weapon grip with relaxed free left hand in sword stances).
+ */
+export function computeMotionHandWeights(
+  motionId: CharacterMotionId,
+  timeSec: number,
+  overrides?: HandPoseMode | HandPoseOverridePair,
+): HandPosePair {
+  let ovL: HandPoseMode | undefined;
+  let ovR: HandPoseMode | undefined;
+  if (typeof overrides === 'string') {
+    const parsed = parseHandPoseMode(overrides);
+    ovL = parsed;
+    ovR = parsed;
+  } else if (overrides && typeof overrides === 'object') {
+    ovL = parseHandPoseMode(overrides.left);
+    ovR = parseHandPoseMode(overrides.right);
+  }
+
+  let leftWeights: HandPoseWeights;
+  let rightWeights: HandPoseWeights;
+
+  const smoothstep01 = (x: number) => {
+    const c = clamp(x, 0, 1);
+    return c * c * (3 - 2 * c);
+  };
+
+  if (motionId === 'hand_articulation') {
+    // Continuous 4-second cycle across all 4 landmarks so inspection views show fluid finger motion.
+    const cycle = (((timeSec / 4.0) % 1) + 1) % 1;
+    const seq: ReadonlyArray<HandPoseMode> = ['open', 'relaxed', 'grasp', 'fist', 'open'];
+    const segFloat = cycle * 4;
+    const segIdx = Math.min(3, Math.floor(segFloat));
+    const localT = smoothstep01(segFloat - segIdx);
+    const w = blendHandWeights(seq[segIdx], seq[segIdx + 1], localT);
+    leftWeights = w;
+    rightWeights = cloneWeights(w);
+  } else if (motionId === 'open_chest') {
+    // Smooth 4.2s hand cycle matching the body loop: relaxed -> grasp latch -> release open -> relaxed.
+    const u = (((timeSec / 4.2) % 1) + 1) % 1;
+    const w =
+      u < 0.16
+        ? blendHandWeights('relaxed', 'grasp', smoothstep01(u / 0.16))
+        : u < 0.48
+          ? weightsForMode('grasp')
+          : u < 0.60
+            ? blendHandWeights('grasp', 'open', smoothstep01((u - 0.48) / 0.12))
+            : u < 0.80
+              ? weightsForMode('open')
+              : blendHandWeights('open', 'relaxed', smoothstep01((u - 0.80) / 0.20));
+    leftWeights = w;
+    rightWeights = cloneWeights(w);
+  } else {
+    let defL: HandPoseMode = 'relaxed';
+    let defR: HandPoseMode = 'relaxed';
+    switch (motionId) {
+      case 'bind_tpose':
+      case 'arms_overhead':
+      case 'warm_at_campfire':
+      case 'spell_cast':
+        defL = 'open';
+        defR = 'open';
+        break;
+      case 'run':
+      case 'deep_flexion':
+      case 'dodge_evade':
+        defL = 'fist';
+        defR = 'fist';
+        break;
+      case 'arms_reach_chest':
+      case 'forge_hammer':
+      case 'bow_shoot':
+      case 'shield_block':
+        defL = 'grasp';
+        defR = 'grasp';
+        break;
+      case 'combat_attack':
+      case 'equip_weapon_rack':
+      case 'crank_well':
+        // Right hand grips primary tool/weapon; empty left stays naturally relaxed unless buckler-overridden.
+        defL = 'relaxed';
+        defR = 'grasp';
+        break;
+      default:
+        break;
+    }
+    leftWeights = weightsForMode(defL);
+    rightWeights = weightsForMode(defR);
+  }
+
+  return {
+    left: ovL ? weightsForMode(ovL) : leftWeights,
+    right: ovR ? weightsForMode(ovR) : rightWeights,
+  };
 }
 
 export interface MotionEvaluationResult {
@@ -189,7 +437,7 @@ export function sampleCharacterMotionPose(
   motionId: CharacterMotionId,
   timeSec: number,
   mobilityMultiplier = 1.0,
-  handPoseOverride?: HandPoseMode,
+  handPoseOverride?: HandPoseMode | HandPoseOverridePair,
 ): {
   rotations: Record<string, BoneEulerOffset>;
   hipPositionOffset: [number, number, number];
@@ -218,14 +466,9 @@ export function sampleCharacterMotionPose(
   let hipDx = 0;
   let hipDy = 0;
   let hipDz = 0;
-  // Normalize the optional override once so unrecognized values (e.g. `?hand=reference`
-  // carried across Design Preview tabs) fall back to the motion's natural hand pose.
-  const handOverride = parseHandPoseMode(handPoseOverride);
-  let handMode: HandPoseMode = handOverride || 'relaxed';
 
   switch (motionId) {
     case 'bind_tpose': {
-      handMode = handOverride || 'open';
       break;
     }
 
@@ -296,12 +539,16 @@ export function sampleCharacterMotionPose(
     }
 
     case 'run': {
-      const w = phase * 1.55;
+      // Smooth athletic sprint cadence (~0.72s stride cycle) with C1-softened knee tuck
+      // so fast playback never exhibits a sharp shin snap at lift-off.
+      const w = phase * 1.38;
       const sinW = Math.sin(w);
       const cosW = Math.cos(w);
-      const stride = 0.88 * mob;
+      const stride = 0.86 * mob;
       const liftL = Math.max(0, cosW);
       const liftR = Math.max(0, -cosW);
+      const tuckL = liftL * liftL * (3 - 2 * liftL);
+      const tuckR = liftR * liftR * (3 - 2 * liftR);
 
       hipDy = Math.abs(sinW) * H * 0.025 - H * 0.022;
       setRot('hips', 0.14, -sinW * 0.14, cosW * 0.06);
@@ -309,18 +556,17 @@ export function sampleCharacterMotionPose(
       setRot('chest', 0.14, sinW * 0.14, 0);
       setRot('head', -0.18, -sinW * 0.08, 0);
 
-      setRot('thigh.L', -sinW * stride - liftL * 0.32, 0, 0);
-      setRot('thigh.R', sinW * stride - liftR * 0.32, 0, 0);
-      setRot('shin.L', 0.22 + liftL * 1.15, 0, 0);
-      setRot('shin.R', 0.22 + liftR * 1.15, 0, 0);
-      setRot('foot.L', sinW * 0.35 - liftL * 0.30, 0, 0);
-      setRot('foot.R', -sinW * 0.35 - liftR * 0.30, 0, 0);
+      setRot('thigh.L', -sinW * stride - tuckL * 0.30, 0, 0);
+      setRot('thigh.R', sinW * stride - tuckR * 0.30, 0, 0);
+      setRot('shin.L', 0.22 + tuckL * 1.08, 0, 0);
+      setRot('shin.R', 0.22 + tuckR * 1.08, 0, 0);
+      setRot('foot.L', sinW * 0.35 - tuckL * 0.28, 0, 0);
+      setRot('foot.R', -sinW * 0.35 - tuckR * 0.28, 0, 0);
 
       setRot('upperArm.L', sinW * 0.72 * mob, 0, 0.12);
       setRot('upperArm.R', -sinW * 0.72 * mob, 0, -0.12);
       setRot('foreArm.L', -1.05 - Math.max(0, -sinW) * 0.35, 0, 0);
       setRot('foreArm.R', -1.05 - Math.max(0, sinW) * 0.35, 0, 0);
-      handMode = handOverride || 'fist';
 
       if (isCentaur) {
         setRot('hindThigh.L', cosW * stride * 0.95, 0, 0);
@@ -332,8 +578,9 @@ export function sampleCharacterMotionPose(
     }
 
     case 'turn': {
-      const yaw = Math.sin(phase * 0.55) * 0.65;
-      const step = Math.abs(Math.cos(phase * 0.55));
+      // Deliberate 2.8s stepped pivot turn left -> center -> right -> center.
+      const yaw = Math.sin(phase * 0.35) * 0.65;
+      const step = Math.abs(Math.cos(phase * 0.35));
       hipDy = -step * H * 0.012;
       setRot('hips', 0.04, yaw * 0.45, 0);
       setRot('spine', 0.04, yaw * 0.30, 0);
@@ -353,7 +600,7 @@ export function sampleCharacterMotionPose(
     }
 
     case 'crouch': {
-      const pulse = 0.85 + 0.15 * Math.sin(phase * 0.5);
+      const pulse = 0.86 + 0.14 * Math.sin(phase * 0.35);
       const depth = pulse * mob;
       hipDy = -H * (isCentaur ? 0.135 : 0.155) * depth;
       setRot('hips', (isCentaur ? 0.10 : 0.28) * depth, 0, 0);
@@ -432,7 +679,7 @@ export function sampleCharacterMotionPose(
     }
 
     case 'arms_overhead': {
-      const wave = 0.88 + 0.12 * Math.sin(phase * 0.6);
+      const wave = 0.88 + 0.12 * Math.sin(phase * 0.35);
       setRot('spine', -0.05 * wave, 0, 0);
       setRot('chest', -0.08 * wave, 0, 0);
       setRot('clavicle.L', 0, 0, 0.24 * wave * mob);
@@ -442,12 +689,11 @@ export function sampleCharacterMotionPose(
       setRot('upperArm.R', -2.62 * wave * mob, 0, -0.18);
       setRot('foreArm.L', -0.24 * wave, 0, 0);
       setRot('foreArm.R', -0.24 * wave, 0, 0);
-      handMode = handOverride || 'open';
       break;
     }
 
     case 'arms_reach_chest': {
-      const reach = 0.85 + 0.15 * Math.sin(phase * 0.6);
+      const reach = 0.86 + 0.14 * Math.sin(phase * 0.35);
       setRot('chest', 0.06, 0, 0);
       setRot('clavicle.L', 0, 0.18 * reach, 0);
       setRot('clavicle.R', 0, -0.18 * reach, 0);
@@ -456,13 +702,12 @@ export function sampleCharacterMotionPose(
       setRot('upperArm.R', -1.35 * reach, -0.35, 0.32 * reach * mob);
       setRot('foreArm.L', -0.58 * reach, -0.25, 0);
       setRot('foreArm.R', -0.58 * reach, 0.25, 0);
-      handMode = handOverride || 'grasp';
       break;
     }
 
     case 'torso_twist': {
-      const twist = Math.sin(phase * 0.65) * mob;
-      const sideBend = Math.cos(phase * 0.65) * 0.18 * mob;
+      const twist = Math.sin(phase * 0.38) * mob;
+      const sideBend = Math.cos(phase * 0.38) * 0.18 * mob;
       setRot('hips', 0, twist * 0.18, 0);
       setRot('spine', 0.08, twist * 0.38, sideBend);
       setRot('chest', 0.06, twist * 0.44, sideBend * 0.8);
@@ -476,7 +721,7 @@ export function sampleCharacterMotionPose(
     }
 
     case 'deep_flexion': {
-      const flex = (0.82 + 0.18 * Math.sin(phase * 0.6)) * mob;
+      const flex = (0.84 + 0.16 * Math.sin(phase * 0.35)) * mob;
       hipDy = -H * 0.18 * flex;
       setRot('hips', 0.18 * flex, 0, 0);
       setRot('spine', 0.14 * flex, 0, 0);
@@ -491,164 +736,153 @@ export function sampleCharacterMotionPose(
       setRot('upperArm.R', -0.65 * flex, 0, -0.16);
       setRot('foreArm.L', -2.12 * flex, 0, 0);
       setRot('foreArm.R', -2.12 * flex, 0, 0);
-      handMode = handOverride || 'fist';
       break;
     }
 
     case 'combat_attack': {
-      // Windup -> diagonal slash -> guard recovery
-      const swing = Math.sin(phase * 0.85);
-      const strike = Math.max(0, swing);
-      hipDy = -H * 0.045;
-      hipDz = strike * H * 0.035;
-      setRot('hips', 0.10, -0.25 + strike * 0.55, 0);
-      setRot('spine', 0.12, -0.20 + strike * 0.48, 0);
-      setRot('chest', 0.14, -0.25 + strike * 0.62, 0);
-      setRot('head', -0.10, 0.20 - strike * 0.45, 0);
-      setRot('jaw', strike * 0.28, 0, 0);
+      // Smooth 3.2s 2-strike martial phrase: ready guard -> overhead diagonal slash
+      // -> reverse horizontal backhand -> calm guard recovery & breath.
+      // Every boundary is C1-continuous with exact `u = 0` === `u = 1` loop closure.
+      const u = ((timeSec / 3.2) % 1 + 1) % 1;
+      const bell = (a: number, b: number) => {
+        if (u <= a || u >= b) return 0;
+        const t = (u - a) / (b - a);
+        const s = Math.sin(t * Math.PI);
+        return s * s;
+      };
+      const slash1 = bell(0.06, 0.42);
+      const slash2 = bell(0.42, 0.76);
+      const breath = Math.sin(u * Math.PI * 2) * 0.5 + 0.5;
+      const drive = slash1 + slash2;
 
-      // Lunge stance legs
-      setRot('thigh.L', -0.45 - strike * 0.25, 0.12, 0.08);
-      setRot('thigh.R', 0.22 + strike * 0.18, -0.18, -0.08);
-      setRot('shin.L', 0.52 + strike * 0.28, 0, 0);
-      setRot('shin.R', 0.24, 0, 0);
+      hipDy = -H * (0.044 + 0.012 * drive + 0.003 * breath);
+      hipDz = (slash1 * 0.040 + slash2 * 0.025) * H;
+      setRot('hips', 0.10 + 0.05 * drive, -0.18 + slash1 * 0.52 - slash2 * 0.36, 0);
+      setRot('spine', 0.12 + 0.06 * drive, -0.15 + slash1 * 0.44 - slash2 * 0.34, 0);
+      setRot('chest', 0.12 + 0.08 * drive + 0.02 * breath, -0.18 + slash1 * 0.58 - slash2 * 0.44, 0);
+      setRot('head', -0.10, 0.16 - slash1 * 0.42 + slash2 * 0.32, 0);
+      setRot('jaw', Math.max(slash1, slash2) * 0.22, 0, 0);
+
+      // Balanced martial lunge stance
+      setRot('thigh.L', -0.44 - drive * 0.18, 0.12, 0.08);
+      setRot('thigh.R', 0.22 + drive * 0.14, -0.18, -0.08);
+      setRot('shin.L', 0.50 + drive * 0.20, 0, 0);
+      setRot('shin.R', 0.24 + drive * 0.08, 0, 0);
       setRot('foot.L', -0.12, 0, 0);
       setRot('foot.R', -0.22, 0, 0);
 
-      // Right arm weapon slash, left arm shield/balance guard
-      setRot('upperArm.R', -1.85 + strike * 1.45, -0.35 + strike * 0.65, -0.28);
-      setRot('foreArm.R', -1.15 + strike * 0.75, 0, 0);
-      setRot('hand.R', 0.25 * strike, 0, 0);
+      // Right arm: guard -> high overhead diagonal cleave -> cross-body backhand -> guard
+      setRot(
+        'upperArm.R',
+        -1.08 - slash1 * 0.85 * mob + slash2 * 0.45 * mob,
+        -0.18 + slash1 * 0.58 - slash2 * 0.55,
+        -0.22 - slash1 * 0.22 - slash2 * 0.35,
+      );
+      setRot('foreArm.R', -1.02 + slash1 * 0.58 + slash2 * 0.42, 0, 0);
+      setRot('hand.R', 0.18 * (slash1 - slash2), 0, 0);
 
-      setRot('upperArm.L', -0.78, 0.35, 0.25);
-      setRot('foreArm.L', -1.10, -0.25, 0);
-      handMode = handOverride || 'grasp';
+      // Left arm: balanced shield/off-hand guard
+      setRot('upperArm.L', -0.76 - 0.12 * slash2, 0.34 + 0.14 * slash1, 0.24 + 0.08 * slash2);
+      setRot('foreArm.L', -1.08 + 0.15 * slash1, -0.24, 0);
       break;
     }
 
     case 'jump_land': {
-      // Normalized cycle u in [0, 1): 0..0.30 takeoff crouch, 0.30..0.72 airborne, 0.72..1.0 cushioned landing
-      const u = ((timeSec * 0.65) % 1 + 1) % 1;
-      if (u < 0.30) {
-        const c = Math.sin((u / 0.30) * Math.PI);
-        hipDy = -H * 0.13 * c;
-        setRot('hips', 0.22 * c, 0, 0);
-        setRot('thigh.L', -0.92 * c, 0, 0);
-        setRot('thigh.R', -0.92 * c, 0, 0);
-        setRot('shin.L', 1.35 * c, 0, 0);
-        setRot('shin.R', 1.35 * c, 0, 0);
-        setRot('foot.L', -0.42 * c, 0, 0);
-        setRot('foot.R', -0.42 * c, 0, 0);
-        setRot('upperArm.L', 0.45 * c, 0, 0.12);
-        setRot('upperArm.R', 0.45 * c, 0, -0.12);
-      } else if (u < 0.72) {
-        const air = Math.sin(((u - 0.30) / 0.42) * Math.PI);
-        hipDy = H * 0.16 * air;
-        setRot('hips', -0.08 * air, 0, 0);
-        setRot('thigh.L', -0.35 * air, 0, 0.06);
-        setRot('thigh.R', -0.15 * air, 0, -0.06);
-        setRot('shin.L', 0.55 * air, 0, 0);
-        setRot('shin.R', 0.25 * air, 0, 0);
-        setRot('foot.L', 0.35 * air, 0, 0);
-        setRot('foot.R', 0.35 * air, 0, 0);
-        setRot('upperArm.L', -1.65 * air, 0, 0.22);
-        setRot('upperArm.R', -1.65 * air, 0, -0.22);
-        setRot('foreArm.L', -0.45 * air, 0, 0);
-        setRot('foreArm.R', -0.45 * air, 0, 0);
-      } else {
-        const land = Math.sin(((u - 0.72) / 0.28) * Math.PI);
-        hipDy = -H * 0.15 * land;
-        setRot('hips', 0.25 * land, 0, 0);
-        setRot('spine', 0.18 * land, 0, 0);
-        setRot('thigh.L', -1.02 * land, 0, 0.05);
-        setRot('thigh.R', -1.02 * land, 0, -0.05);
-        setRot('shin.L', 1.45 * land, 0, 0);
-        setRot('shin.R', 1.45 * land, 0, 0);
-        setRot('foot.L', -0.42 * land, 0, 0);
-        setRot('foot.R', -0.42 * land, 0, 0);
-        setRot('upperArm.L', -0.35 * land, 0, 0.25);
-        setRot('upperArm.R', -0.35 * land, 0, -0.25);
-        setRot('foreArm.L', -0.75 * land, 0, 0);
-        setRot('foreArm.R', -0.75 * land, 0, 0);
-      }
+      // Smooth 2.6s athletic jump cycle with C1-continuous squared-sine envelopes
+      // and a calm upright settle beat (`0.82..1.0`) so it never snaps at seams.
+      const u = ((timeSec / 2.6) % 1 + 1) % 1;
+      const bell = (a: number, b: number) => {
+        if (u <= a || u >= b) return 0;
+        const s = Math.sin(((u - a) / (b - a)) * Math.PI);
+        return s * s;
+      };
+      const c = bell(0.02, 0.28);
+      const air = bell(0.28, 0.62);
+      const land = bell(0.62, 0.86);
+
+      hipDy = -H * 0.13 * c + H * 0.16 * air - H * 0.14 * land;
+      setRot('hips', 0.22 * c - 0.08 * air + 0.24 * land, 0, 0);
+      setRot('spine', 0.14 * c - 0.05 * air + 0.18 * land, 0, 0);
+      setRot('thigh.L', -0.90 * c - 0.36 * air - 0.96 * land, 0, 0.05 * (air + land));
+      setRot('thigh.R', -0.90 * c - 0.16 * air - 0.96 * land, 0, -0.05 * (air + land));
+      setRot('shin.L', 1.32 * c + 0.54 * air + 1.40 * land, 0, 0);
+      setRot('shin.R', 1.32 * c + 0.24 * air + 1.40 * land, 0, 0);
+      setRot('foot.L', -0.40 * c + 0.32 * air - 0.40 * land, 0, 0);
+      setRot('foot.R', -0.40 * c + 0.32 * air - 0.40 * land, 0, 0);
+      setRot('upperArm.L', 0.42 * c - 1.55 * air - 0.32 * land, 0, 0.12 + 0.12 * (air + land));
+      setRot('upperArm.R', 0.42 * c - 1.55 * air - 0.32 * land, 0, -0.12 - 0.12 * (air + land));
+      setRot('foreArm.L', -0.30 * c - 0.45 * air - 0.70 * land, 0, 0);
+      setRot('foreArm.R', -0.30 * c - 0.45 * air - 0.70 * land, 0, 0);
       break;
     }
 
     case 'hand_articulation': {
-      // Elevate forearms forward toward camera and angle wrists so palm + 5 digits are clearly visible
-      setRot('upperArm.L', -0.48, 0.22, 0.14);
-      setRot('upperArm.R', -0.48, -0.22, -0.14);
-      setRot('foreArm.L', -1.08, -0.32, 0);
-      setRot('foreArm.R', -1.08, 0.32, 0);
-      setRot('hand.L', 0.12, 0.38, -0.12);
-      setRot('hand.R', 0.12, -0.38, 0.12);
-      const handCycle = ((timeSec * 0.5) % 1 + 1) % 1;
-      if (handOverride) {
-        handMode = handOverride;
-      } else if (handCycle < 0.33) {
-        handMode = 'open';
-      } else if (handCycle < 0.66) {
-        handMode = 'fist';
-      } else {
-        handMode = 'grasp';
-      }
+      // Elevate forearms forward with neutral/supinated yaw so palms, thumbs, and all 5 fingers
+      // open cleanly toward the front 3/4 inspection camera instead of twisting downward.
+      setRot('upperArm.L', -0.52, 0.26, 0.16);
+      setRot('upperArm.R', -0.52, -0.26, -0.16);
+      setRot('foreArm.L', -1.06, 0.18, 0);
+      setRot('foreArm.R', -1.06, -0.18, 0);
+      setRot('hand.L', -0.06, 0.44, -0.10);
+      setRot('hand.R', -0.06, -0.44, 0.10);
       break;
     }
 
     case 'open_chest': {
-      // 3-beat chest looting sequence over a 2.6s loop: deep kneel -> grasp front latch -> lift lid -> inspect hoard.
-      const u = ((timeSec / 2.6) % 1 + 1) % 1;
+      // Smooth 4.2s 4-beat chest looting sequence with exact u=0 === u=1 return:
+      // 0..0.24 kneel & reach -> 0.24..0.52 lift lid -> 0.52..0.76 inspect hoard -> 0.76..1.0 stand up smoothly.
+      const u = ((timeSec / 4.2) % 1 + 1) % 1;
       const smooth = (x: number) => {
         const c = clamp(x, 0, 1);
         return c * c * (3 - 2 * c);
       };
-      const crouchAmt = u < 0.85 ? smooth(Math.min(1, u / 0.22)) : smooth(1 - (u - 0.85) / 0.15);
+      const crouchAmt = u < 0.76 ? smooth(u / 0.22) : smooth(1 - (u - 0.76) / 0.24);
       hipDy = -H * (isCentaur ? 0.14 : 0.195) * crouchAmt * mob;
       setRot('hips', (isCentaur ? 0.10 : 0.24) * crouchAmt, 0, 0);
       if (!isCentaur) {
-        setRot('thigh.L', -1.16 * crouchAmt, 0.08, 0.06);
-        setRot('thigh.R', -1.16 * crouchAmt, -0.08, -0.06);
+        setRot('thigh.L', -1.16 * crouchAmt, 0.08 * crouchAmt, 0.06 * crouchAmt);
+        setRot('thigh.R', -1.16 * crouchAmt, -0.08 * crouchAmt, -0.06 * crouchAmt);
         setRot('shin.L', 1.72 * crouchAmt, 0, 0);
         setRot('shin.R', 1.72 * crouchAmt, 0, 0);
         setRot('foot.L', -0.50 * crouchAmt, 0, 0);
         setRot('foot.R', -0.50 * crouchAmt, 0, 0);
       }
 
-      if (u < 0.35) {
-        const k = smooth(u / 0.35);
-        setRot('spine', lerp(0.10, 0.36, k), 0, 0);
-        setRot('chest', lerp(0.08, 0.28, k), 0, 0);
-        setRot('neck', lerp(-0.04, -0.20, k), 0, 0);
-        setRot('head', lerp(0.0, 0.08, k), 0, 0);
-        setRot('upperArm.L', lerp(-0.35, -1.18, k), 0.16, -0.08);
-        setRot('upperArm.R', lerp(-0.35, -1.18, k), -0.16, 0.08);
-        setRot('foreArm.L', lerp(-0.45, -0.38, k), 0, 0);
-        setRot('foreArm.R', lerp(-0.45, -0.38, k), 0, 0);
-        handMode = handOverride || 'grasp';
-      } else if (u < 0.72) {
-        const k = smooth((u - 0.35) / 0.37);
-        setRot('spine', lerp(0.32, 0.14, k), 0, 0);
-        setRot('chest', lerp(0.26, 0.12, k), 0, 0);
-        setRot('neck', lerp(-0.18, -0.10, k), 0, 0);
-        setRot('head', lerp(0.06, -0.06, k), 0, 0);
-        setRot('upperArm.L', lerp(-1.08, -2.05, k), 0.12, 0.10);
-        setRot('upperArm.R', lerp(-1.08, -2.05, k), -0.12, -0.10);
-        setRot('foreArm.L', lerp(-0.62, -0.42, k), 0, 0);
-        setRot('foreArm.R', lerp(-0.62, -0.42, k), 0, 0);
-        handMode = handOverride || (k < 0.5 ? 'grasp' : 'open');
-      } else {
-        const k = smooth((u - 0.72) / 0.28);
+      // Continuous piecewise-Hermite upper body so every phase boundary matches identically.
+      let spX = 0.04, chX = 0.04, nkX = -0.02, hdX = 0, hdY = 0, jawX = 0;
+      let uLX = -0.22, uLY = 0.10, uLZ = 0.06, fLX = -0.35;
+      let uRX = -0.22, uRY = -0.10, uRZ = -0.06, fRX = -0.35;
+      if (u < 0.24) {
+        const k = smooth(u / 0.24);
+        spX = lerp(0.04, 0.34, k); chX = lerp(0.04, 0.28, k); nkX = lerp(-0.02, -0.18, k); hdX = lerp(0, 0.08, k);
+        uLX = lerp(-0.22, -1.15, k); uLY = lerp(0.10, 0.16, k); uLZ = lerp(0.06, -0.08, k); fLX = lerp(-0.35, -0.42, k);
+        uRX = lerp(-0.22, -1.15, k); uRY = lerp(-0.10, -0.16, k); uRZ = lerp(-0.06, 0.08, k); fRX = lerp(-0.35, -0.42, k);
+      } else if (u < 0.52) {
+        const k = smooth((u - 0.24) / 0.28);
+        spX = lerp(0.34, 0.16, k); chX = lerp(0.28, 0.14, k); nkX = lerp(-0.18, -0.10, k); hdX = lerp(0.08, -0.04, k);
+        uLX = lerp(-1.15, -1.92, k); uLY = lerp(0.16, 0.12, k); uLZ = lerp(-0.08, 0.10, k); fLX = lerp(-0.42, -0.48, k);
+        uRX = lerp(-1.15, -1.92, k); uRY = lerp(-0.16, -0.12, k); uRZ = lerp(0.08, -0.10, k); fRX = lerp(-0.42, -0.48, k);
+      } else if (u < 0.76) {
+        const k = smooth((u - 0.52) / 0.24);
         const awe = Math.sin(k * Math.PI);
-        setRot('spine', 0.20, -0.08 * awe, 0);
-        setRot('chest', 0.18, -0.10 * awe, 0);
-        setRot('head', 0.18 * awe, 0.08 * awe, 0);
-        setRot('jaw', 0.14 * awe, 0, 0);
-        setRot('upperArm.L', lerp(-1.55, -1.12, k), 0.18, 0.08);
-        setRot('foreArm.L', lerp(-0.55, -0.78, k), -0.15, 0);
-        setRot('upperArm.R', lerp(-1.45, -0.82, k), -0.22, -0.12);
-        setRot('foreArm.R', lerp(-0.52, -1.15, k), 0.22, 0);
-        handMode = handOverride || 'open';
+        spX = lerp(0.16, 0.20, k); chX = lerp(0.14, 0.18, k); nkX = -0.10; hdX = lerp(-0.04, 0.12, k); hdY = 0.10 * awe; jawX = 0.14 * awe;
+        uLX = lerp(-1.92, -1.05, k); uLY = lerp(0.12, 0.18, k); uLZ = lerp(0.10, 0.08, k); fLX = lerp(-0.48, -0.78, k);
+        uRX = lerp(-1.92, -0.88, k); uRY = lerp(-0.12, -0.20, k); uRZ = lerp(-0.10, -0.10, k); fRX = lerp(-0.48, -0.96, k);
+      } else {
+        const k = smooth((u - 0.76) / 0.24);
+        spX = lerp(0.20, 0.04, k); chX = lerp(0.18, 0.04, k); nkX = lerp(-0.10, -0.02, k); hdX = lerp(0.12, 0, k);
+        uLX = lerp(-1.05, -0.22, k); uLY = lerp(0.18, 0.10, k); uLZ = lerp(0.08, 0.06, k); fLX = lerp(-0.78, -0.35, k);
+        uRX = lerp(-0.88, -0.22, k); uRY = lerp(-0.20, -0.10, k); uRZ = lerp(-0.10, -0.06, k); fRX = lerp(-0.96, -0.35, k);
       }
+      setRot('spine', spX, 0, 0);
+      setRot('chest', chX, 0, 0);
+      setRot('neck', nkX, 0, 0);
+      setRot('head', hdX, hdY, 0);
+      setRot('jaw', jawX, 0, 0);
+      setRot('upperArm.L', uLX, uLY, uLZ);
+      setRot('foreArm.L', fLX, 0, 0);
+      setRot('upperArm.R', uRX, uRY, uRZ);
+      setRot('foreArm.R', fRX, 0, 0);
       break;
     }
 
@@ -691,80 +925,84 @@ export function sampleCharacterMotionPose(
       setRot('upperArm.R', -1.05 - 1.38 * strikeDrive * mob, -0.18 * strikeDrive, -0.16);
       setRot('foreArm.R', -0.68 - 0.62 * Math.max(0, strikeDrive), 0, 0);
       setRot('hand.R', 0.18 - 0.36 * Math.max(0, strikeDrive), 0, 0);
-      handMode = handOverride || 'grasp';
       break;
     }
 
     case 'equip_weapon_rack': {
-      // 3-beat draw -> overhead diagonal flourish -> guard settle (~2.4s loop).
-      const u = ((timeSec / 2.4) % 1 + 1) % 1;
+      // Smooth 4.0s 4-beat draw -> overhead diagonal flourish -> hold guard -> smooth return to u=0.
+      const u = ((timeSec / 4.0) % 1 + 1) % 1;
       const smooth = (x: number) => {
         const c = clamp(x, 0, 1);
         return c * c * (3 - 2 * c);
       };
 
-      if (u < 0.38) {
-        const k = smooth(u / 0.38);
-        hipDy = -H * 0.03 * k;
-        hipDz = H * 0.04 * k;
-        setRot('hips', 0.06 * k, -0.14 * k, 0);
-        setRot('spine', 0.12 * k, -0.10 * k, 0);
-        setRot('chest', 0.14 * k, -0.12 * k, 0);
-        setRot('head', -0.06 * k, 0.12 * k, 0);
-        if (!isCentaur) {
-          setRot('thigh.L', -0.28 * k, 0.06, 0.05);
-          setRot('thigh.R', 0.12 * k, -0.08, -0.05);
-          setRot('shin.L', 0.36 * k, 0, 0);
-          setRot('shin.R', 0.16 * k, 0, 0);
-        }
-        setRot('upperArm.R', lerp(-0.35, -1.48, k), -0.12, -0.08);
-        setRot('foreArm.R', lerp(-0.42, -0.32, k), 0, 0);
-        setRot('upperArm.L', -0.45 * k, 0.14, 0.12);
-        setRot('foreArm.L', -0.58, 0, 0);
-      } else if (u < 0.74) {
-        const k = smooth((u - 0.38) / 0.36);
+      let hY = 0, hZ = 0;
+      let hipRx = 0, hipRy = 0, spRx = 0, spRy = 0, chRx = 0, chRy = 0, hdRx = 0, hdRy = 0;
+      let thL = 0, thR = 0, shL = 0, shR = 0;
+      let uRX = -0.30, uRY = -0.10, uRZ = -0.08, fRX = -0.40, hdR = 0;
+      let uLX = -0.24, uLY = 0.12, uLZ = 0.10, fLX = -0.45;
+
+      if (u < 0.28) {
+        const k = smooth(u / 0.28);
+        hY = -H * 0.03 * k; hZ = H * 0.04 * k;
+        hipRx = 0.06 * k; hipRy = -0.14 * k; spRx = 0.12 * k; spRy = -0.10 * k; chRx = 0.14 * k; chRy = -0.12 * k; hdRx = -0.06 * k; hdRy = 0.12 * k;
+        thL = -0.28 * k; thR = 0.12 * k; shL = 0.36 * k; shR = 0.16 * k;
+        uRX = lerp(-0.30, -1.48, k); uRY = lerp(-0.10, -0.12, k); uRZ = -0.08; fRX = lerp(-0.40, -0.34, k);
+        uLX = lerp(-0.24, -0.48, k); uLY = lerp(0.12, 0.18, k); uLZ = lerp(0.10, 0.14, k); fLX = lerp(-0.45, -0.62, k);
+      } else if (u < 0.58) {
+        const k = smooth((u - 0.28) / 0.30);
         const arc = Math.sin(k * Math.PI);
-        hipDy = -H * 0.045;
-        hipDz = lerp(H * 0.04, -H * 0.02, k);
-        setRot('hips', 0.08, lerp(-0.14, 0.24, k), 0);
-        setRot('spine', 0.10, lerp(-0.10, 0.28, k), 0);
-        setRot('chest', 0.12, lerp(-0.12, 0.36, k), 0);
-        setRot('head', -0.08, lerp(0.12, -0.26, k), 0);
-        if (!isCentaur) {
-          setRot('thigh.L', -0.42, 0.10, 0.07);
-          setRot('thigh.R', 0.20, -0.14, -0.07);
-          setRot('shin.L', 0.50, 0, 0);
-          setRot('shin.R', 0.24, 0, 0);
-        }
-        setRot('upperArm.R', -1.48 - 1.05 * arc * mob + 0.85 * k, -0.28 * arc, -0.32 * mob);
-        setRot('foreArm.R', -0.35 - 0.55 * k, 0.25 * arc, 0);
-        setRot('hand.R', 0.25 * arc, 0, 0);
-        setRot('upperArm.L', -0.74, 0.28, 0.22);
-        setRot('foreArm.L', -0.95, -0.20, 0);
+        hY = lerp(-H * 0.03, -H * 0.042, k); hZ = lerp(H * 0.04, -H * 0.015, k);
+        hipRx = lerp(0.06, 0.08, k); hipRy = lerp(-0.14, 0.20, k);
+        spRx = lerp(0.12, 0.09, k); spRy = lerp(-0.10, 0.20, k);
+        chRx = lerp(0.14, 0.10, k); chRy = lerp(-0.12, 0.26, k);
+        hdRx = lerp(-0.06, -0.06, k); hdRy = lerp(0.12, -0.20, k);
+        thL = lerp(-0.28, -0.38, k); thR = lerp(0.12, 0.18, k); shL = lerp(0.36, 0.46, k); shR = lerp(0.16, 0.22, k);
+        uRX = lerp(-1.48, -0.92, k) - 0.95 * arc * mob; uRY = lerp(-0.12, -0.16, k) - 0.22 * arc; uRZ = lerp(-0.08, -0.18, k) - 0.24 * arc * mob;
+        fRX = lerp(-0.34, -0.96, k); hdR = 0.22 * arc;
+        uLX = lerp(-0.48, -0.76, k); uLY = lerp(0.18, 0.28, k); uLZ = lerp(0.14, 0.22, k); fLX = lerp(-0.62, -1.00, k);
+      } else if (u < 0.78) {
+        const k = smooth((u - 0.58) / 0.20);
+        const breathe = Math.sin(k * Math.PI) * 0.025;
+        hY = -H * 0.042; hZ = -H * 0.015;
+        hipRx = 0.08; hipRy = 0.20; spRx = 0.09; spRy = 0.20; chRx = 0.10 + breathe; chRy = 0.26; hdRx = -0.06; hdRy = -0.20;
+        thL = -0.38; thR = 0.18; shL = 0.46; shR = 0.22;
+        uRX = -0.92; uRY = -0.16; uRZ = -0.18; fRX = -0.96;
+        uLX = -0.76; uLY = 0.28; uLZ = 0.22; fLX = -1.00;
       } else {
-        hipDy = -H * 0.04;
-        setRot('hips', 0.08, 0.20, 0);
-        setRot('spine', 0.08, 0.18, 0);
-        setRot('chest', 0.10, 0.24, 0);
-        setRot('head', -0.06, -0.18, 0);
-        if (!isCentaur) {
-          setRot('thigh.L', -0.36, 0.08, 0.06);
-          setRot('thigh.R', 0.18, -0.12, -0.06);
-          setRot('shin.L', 0.44, 0, 0);
-          setRot('shin.R', 0.22, 0, 0);
-        }
-        setRot('upperArm.R', -0.92, -0.16, -0.18);
-        setRot('foreArm.R', -0.98, 0, 0);
-        setRot('upperArm.L', -0.78, 0.30, 0.22);
-        setRot('foreArm.L', -1.04, -0.22, 0);
+        const k = smooth((u - 0.78) / 0.22);
+        hY = lerp(-H * 0.042, 0, k); hZ = lerp(-H * 0.015, 0, k);
+        hipRx = lerp(0.08, 0, k); hipRy = lerp(0.20, 0, k);
+        spRx = lerp(0.09, 0, k); spRy = lerp(0.20, 0, k);
+        chRx = lerp(0.10, 0, k); chRy = lerp(0.26, 0, k);
+        hdRx = lerp(-0.06, 0, k); hdRy = lerp(-0.20, 0, k);
+        thL = lerp(-0.38, 0, k); thR = lerp(0.18, 0, k); shL = lerp(0.46, 0, k); shR = lerp(0.22, 0, k);
+        uRX = lerp(-0.92, -0.30, k); uRY = lerp(-0.16, -0.10, k); uRZ = lerp(-0.18, -0.08, k); fRX = lerp(-0.96, -0.40, k);
+        uLX = lerp(-0.76, -0.24, k); uLY = lerp(0.28, 0.12, k); uLZ = lerp(0.22, 0.10, k); fLX = lerp(-1.00, -0.45, k);
       }
-      handMode = handOverride || 'grasp';
+
+      hipDy = hY; hipDz = hZ;
+      setRot('hips', hipRx, hipRy, 0);
+      setRot('spine', spRx, spRy, 0);
+      setRot('chest', chRx, chRy, 0);
+      setRot('head', hdRx, hdRy, 0);
+      if (!isCentaur) {
+        setRot('thigh.L', thL, 0.06, 0.05);
+        setRot('thigh.R', thR, -0.08, -0.05);
+        setRot('shin.L', shL, 0, 0);
+        setRot('shin.R', shR, 0, 0);
+      }
+      setRot('upperArm.R', uRX, uRY, uRZ);
+      setRot('foreArm.R', fRX, 0, 0);
+      setRot('hand.R', hdR, 0, 0);
+      setRot('upperArm.L', uLX, uLY, uLZ);
+      setRot('foreArm.L', fLX, 0, 0);
       break;
     }
 
     case 'crank_well': {
-      // Smooth 360-degree iron winch crank rotation while bracing the stone well post.
-      const theta = phase * 0.9;
+      // Smooth 2.0s heavy 360-degree iron winch crank rotation while bracing the well post.
+      const theta = phase * 0.5;
       const sT = Math.sin(theta);
       const cT = Math.cos(theta);
       hipDy = -H * 0.032;
@@ -791,14 +1029,13 @@ export function sampleCharacterMotionPose(
       setRot('upperArm.R', -1.06 + 0.40 * sT * mob, -0.18 - 0.10 * cT, -0.14 + 0.12 * cT);
       setRot('foreArm.R', -0.76 - 0.36 * cT * mob, 0, 0);
       setRot('hand.R', 0.12 * sT, 0, 0);
-      handMode = handOverride || 'grasp';
       break;
     }
 
     case 'warm_at_campfire': {
-      // Low crouch beside the hearth with gentle bilateral hand warming rubs.
-      const sway = Math.sin(phase * 0.55);
-      const rub = Math.sin(phase * 1.45);
+      // Low crouch beside the hearth with a calm 3.2s breathing sway and palm-warming rub.
+      const sway = Math.sin(phase * 0.3125);
+      const rub = Math.sin(phase * 0.9375);
       hipDy = -H * (isCentaur ? 0.135 : 0.162);
       setRot('hips', isCentaur ? 0.08 : 0.26, sway * 0.05, 0);
       setRot('spine', 0.20, sway * 0.04, 0);
@@ -829,42 +1066,181 @@ export function sampleCharacterMotionPose(
       setRot('foreArm.R', -0.78 - 0.08 * rub, 0.25, 0);
       setRot('hand.L', -0.14 + 0.10 * rub, 0.18, 0);
       setRot('hand.R', -0.14 - 0.10 * rub, -0.18, 0);
-      handMode = handOverride || 'open';
+      break;
+    }
+
+    case 'spell_cast': {
+      // 4.0s Channeled Spellcast & Release: gather arcane energy -> raise & charge ->
+      // dramatic forward dual-palm release thrust -> recoil & settle back to ready stance.
+      const u = ((timeSec / 4.0) % 1 + 1) % 1;
+      const bell = (a: number, b: number) => {
+        if (u <= a || u >= b) return 0;
+        const s = Math.sin(((u - a) / (b - a)) * Math.PI);
+        return s * s;
+      };
+      const gather = bell(0.04, 0.42);
+      const charge = bell(0.28, 0.62);
+      const release = bell(0.56, 0.86);
+      const tremor = charge * Math.sin(u * Math.PI * 16) * 0.04;
+
+      hipDy = -H * (0.032 + 0.024 * gather - 0.014 * charge + 0.022 * release);
+      hipDz = (-0.02 * charge + 0.045 * release) * H;
+      setRot('hips', 0.06 + 0.08 * gather - 0.06 * charge + 0.10 * release, 0, 0);
+      setRot('spine', 0.06 + 0.10 * gather - 0.12 * charge + 0.14 * release, 0, tremor);
+      setRot('chest', 0.06 + 0.08 * gather - 0.14 * charge + 0.16 * release, 0, -tremor);
+      setRot('neck', -0.04 - 0.08 * charge + 0.06 * release, 0, 0);
+      setRot('head', -0.06 * charge + 0.04 * release, 0, 0);
+      setRot('jaw', 0.18 * charge + 0.24 * release, 0, 0);
+
+      if (!isCentaur) {
+        setRot('thigh.L', -0.28 - 0.14 * release, 0.08, 0.06);
+        setRot('thigh.R', 0.14 + 0.12 * release, -0.08, -0.06);
+        setRot('shin.L', 0.34 + 0.18 * release, 0, 0);
+        setRot('shin.R', 0.20 + 0.10 * release, 0, 0);
+        setRot('foot.L', -0.10, 0, 0);
+        setRot('foot.R', -0.14, 0, 0);
+      }
+
+      setRot('clavicle.L', 0, 0.16 * release, 0.16 * charge);
+      setRot('clavicle.R', 0, -0.16 * release, -0.16 * charge);
+      setRot(
+        'upperArm.L',
+        -0.45 - 0.65 * gather - 1.55 * charge * mob - 1.05 * release * mob,
+        0.22 * gather + 0.14 * release,
+        0.16 + 0.36 * charge - 0.14 * release + tremor,
+      );
+      setRot(
+        'upperArm.R',
+        -0.45 - 0.65 * gather - 1.55 * charge * mob - 1.05 * release * mob,
+        -0.22 * gather - 0.14 * release,
+        -0.16 - 0.36 * charge + 0.14 * release - tremor,
+      );
+      setRot('foreArm.L', -0.58 - 0.55 * gather - 0.25 * charge + 0.46 * release, -0.18 * gather, 0);
+      setRot('foreArm.R', -0.58 - 0.55 * gather - 0.25 * charge + 0.46 * release, 0.18 * gather, 0);
+      setRot('hand.L', -0.35 * release + 0.18 * charge, 0.20 * gather, 0);
+      setRot('hand.R', -0.35 * release + 0.18 * charge, -0.20 * gather, 0);
+      break;
+    }
+
+    case 'bow_shoot': {
+      // 4.0s Bow Draw, Aim & Loose: side-angled archer stance -> raise bow & nock ->
+      // steady full draw to cheek -> hold aim -> crisp release & follow-through -> relax.
+      const u = ((timeSec / 4.0) % 1 + 1) % 1;
+      const smooth = (x: number) => {
+        const c = clamp(x, 0, 1);
+        return c * c * (3 - 2 * c);
+      };
+      const raise = u < 0.22 ? smooth(u / 0.22) : u < 0.78 ? 1 : smooth(1 - (u - 0.78) / 0.22);
+      const draw =
+        u < 0.20 ? 0
+          : u < 0.46 ? smooth((u - 0.20) / 0.26)
+            : u < 0.66 ? 1
+              : u < 0.74 ? smooth(1 - (u - 0.66) / 0.08)
+                : 0;
+      const recoil = u >= 0.66 && u <= 0.84 ? Math.sin(((u - 0.66) / 0.18) * Math.PI) : 0;
+
+      hipDy = -H * (0.030 + 0.014 * raise);
+      // Turn body ~55 deg sideways so left bow arm aims straight forward (+Z).
+      setRot('hips', 0.05 * raise, -0.62 * raise, 0);
+      setRot('spine', 0.04 * raise, -0.24 * raise - 0.08 * draw, 0);
+      setRot('chest', 0.04 * raise, -0.20 * raise - 0.12 * draw + 0.08 * recoil, 0);
+      setRot('neck', 0, 0.45 * raise, 0);
+      setRot('head', -0.02 * raise, 0.56 * raise, 0);
+
+      if (!isCentaur) {
+        setRot('thigh.L', -0.26 * raise, 0.18 * raise, 0.10 * raise);
+        setRot('thigh.R', 0.16 * raise, -0.22 * raise, -0.10 * raise);
+        setRot('shin.L', 0.34 * raise, 0, 0);
+        setRot('shin.R', 0.24 * raise, 0, 0);
+      }
+
+      // Left arm extends straight out holding the bow; right arm draws string to cheek then recoils back.
+      setRot('clavicle.L', 0, 0.16 * raise, 0.08 * raise);
+      setRot('upperArm.L', -1.48 * raise * mob, 0.12 * raise, 0.85 * raise * mob);
+      setRot('foreArm.L', -0.14 * raise, 0, 0);
+
+      setRot('clavicle.R', 0, -0.18 * draw, -0.10 * draw);
+      setRot(
+        'upperArm.R',
+        -1.35 * raise * mob + 0.25 * draw - 0.18 * recoil,
+        -0.45 * raise - 0.35 * draw,
+        -0.25 * raise - 0.95 * draw * mob - 0.22 * recoil,
+      );
+      setRot('foreArm.R', -0.45 * raise - 1.38 * draw * mob - 0.25 * recoil, 0, 0);
+      break;
+    }
+
+    case 'shield_block': {
+      // 3.6s Shield Guard, Heavy Block & Counter Riposte: braced shield forward ->
+      // absorb heavy impact recoil -> crisp right-arm counter thrust -> reset guard.
+      const u = ((timeSec / 3.6) % 1 + 1) % 1;
+      const bell = (a: number, b: number) => {
+        if (u <= a || u >= b) return 0;
+        const s = Math.sin(((u - a) / (b - a)) * Math.PI);
+        return s * s;
+      };
+      const blockHit = bell(0.14, 0.42);
+      const riposte = bell(0.48, 0.82);
+
+      hipDy = -H * (0.048 + 0.026 * blockHit + 0.016 * riposte);
+      hipDz = (-0.035 * blockHit + 0.045 * riposte) * H;
+      setRot('hips', 0.10 + 0.08 * blockHit + 0.06 * riposte, 0.24 - 0.18 * blockHit - 0.46 * riposte, 0);
+      setRot('spine', 0.10 + 0.10 * blockHit + 0.08 * riposte, 0.18 - 0.14 * blockHit - 0.36 * riposte, -0.08 * blockHit);
+      setRot('chest', 0.10 + 0.12 * blockHit + 0.08 * riposte, 0.22 - 0.16 * blockHit - 0.42 * riposte, -0.10 * blockHit);
+      setRot('head', -0.08, -0.22 + 0.14 * blockHit + 0.32 * riposte, 0);
+
+      if (!isCentaur) {
+        setRot('thigh.L', -0.44 - 0.16 * blockHit - 0.12 * riposte, 0.14, 0.08);
+        setRot('thigh.R', 0.22 + 0.10 * blockHit + 0.14 * riposte, -0.16, -0.08);
+        setRot('shin.L', 0.54 + 0.20 * blockHit + 0.14 * riposte, 0, 0);
+        setRot('shin.R', 0.28 + 0.14 * blockHit, 0, 0);
+      }
+
+      // Left arm braces shield across torso, hunkering down on impact then opening slightly for riposte.
+      setRot('upperArm.L', -1.08 - 0.24 * blockHit + 0.22 * riposte, 0.48 + 0.14 * blockHit, 0.26 - 0.12 * blockHit + 0.14 * riposte);
+      setRot('foreArm.L', -1.32 - 0.18 * blockHit + 0.24 * riposte, -0.30, 0);
+
+      // Right arm holds weapon coiled behind shield then drives straight forward on riposte.
+      setRot('upperArm.R', -0.68 + 0.22 * blockHit - 0.88 * riposte * mob, -0.22 + 0.28 * riposte, -0.24 - 0.12 * blockHit + 0.10 * riposte);
+      setRot('foreArm.R', -1.18 - 0.12 * blockHit + 0.82 * riposte * mob, 0, 0);
+      break;
+    }
+
+    case 'dodge_evade': {
+      // 3.2s Combat Sidestep & Evade: ready stance -> low tactical dip & lateral weave
+      // left -> balanced center pass -> quick weave right -> recover ready stance.
+      const u = ((timeSec / 3.2) % 1 + 1) % 1;
+      const sway = Math.sin(u * Math.PI * 2);
+      const dip = sway * sway;
+
+      hipDx = sway * H * 0.12;
+      hipDy = -H * (0.040 + 0.095 * dip * mob);
+      setRot('hips', 0.12 + 0.18 * dip, -sway * 0.28, -sway * 0.14);
+      setRot('spine', 0.14 + 0.14 * dip, -sway * 0.22, -sway * 0.16);
+      setRot('chest', 0.12 + 0.10 * dip, -sway * 0.20, -sway * 0.14);
+      setRot('neck', -0.10 * dip, sway * 0.18, sway * 0.10);
+      setRot('head', -0.12 * dip, sway * 0.28, sway * 0.12);
+
+      if (!isCentaur) {
+        setRot('thigh.L', -0.42 - 0.46 * dip, 0.12, 0.16 + Math.max(0, sway) * 0.22);
+        setRot('thigh.R', -0.42 - 0.46 * dip, -0.12, -0.16 - Math.max(0, -sway) * 0.22);
+        setRot('shin.L', 0.56 + 0.72 * dip, 0, 0);
+        setRot('shin.R', 0.56 + 0.72 * dip, 0, 0);
+        setRot('foot.L', -0.16 - 0.22 * dip, 0, 0);
+        setRot('foot.R', -0.16 - 0.22 * dip, 0, 0);
+      }
+
+      setRot('upperArm.L', -0.72 - 0.28 * dip, 0.26, 0.28 + 0.16 * dip);
+      setRot('upperArm.R', -0.72 - 0.28 * dip, -0.26, -0.28 - 0.16 * dip);
+      setRot('foreArm.L', -1.16 - 0.22 * dip, -0.20, 0);
+      setRot('foreArm.R', -1.16 - 0.22 * dip, 0.20, 0);
       break;
     }
   }
 
-  // Apply 5-Digit Hand Articulation (`Thumb`, `Index`, `Middle`, `Ring`, `Pinky`)
-  // Because the rest palm faces medially (-X for L, +X for R) and digits point down (-Y)
-  // arrayed along Z (+Z anterior thumb/index -> -Z posterior pinky):
-  //   - Flexion/curl into the palm is rotation around Z (`rz = -sx * curl`)
-  //   - Finger splay/abduction along Z is rotation around X (`rx = -spread * spreadMul`)
-  // Guard with a relaxed fallback in case an unvalidated pose reaches this lookup.
-  const fPose = FINGER_CURL_MAP[handMode] ?? FINGER_CURL_MAP.relaxed;
-  const fingerList: ReadonlyArray<{ id: string; spreadMul: number; curlMul: number }> = [
-    { id: 'Thumb', spreadMul: -0.6, curlMul: 0.55 },
-    { id: 'Index', spreadMul: -0.75, curlMul: 0.92 },
-    { id: 'Middle', spreadMul: 0.0, curlMul: 1.0 },
-    { id: 'Ring', spreadMul: 0.65, curlMul: 1.05 },
-    { id: 'Pinky', spreadMul: 1.20, curlMul: 1.10 },
-  ];
-
-  for (const side of ['L', 'R'] as const) {
-    const sx = side === 'L' ? 1 : -1;
-    for (const f of fingerList) {
-      const p1 = `finger${f.id}1.${side}`;
-      const p2 = `finger${f.id}2.${side}`;
-      if (f.id === 'Thumb') {
-        // Positive rx pitches the downward (-Y) thumb toward the index/middle fingers (-Z),
-        // while -sx * curl bends it medially across the palm
-        setRot(p1, fPose.prox * 0.48, -sx * fPose.thumbOpp * 0.5, -sx * fPose.prox * f.curlMul);
-        setRot(p2, fPose.dist * 0.35, 0, -sx * fPose.dist * 0.55);
-      } else {
-        setRot(p1, -fPose.spread * f.spreadMul, 0, -sx * fPose.prox * f.curlMul);
-        setRot(p2, 0, 0, -sx * fPose.dist * f.curlMul);
-      }
-    }
-  }
+  // Apply blended 5-digit Hand Articulation (`Thumb`, `Index`, `Middle`, `Ring`, `Pinky`) per side.
+  const handWeights = computeMotionHandWeights(motionId, timeSec, handPoseOverride);
+  applyProceduralFingersToPose(contract, rotations, handWeights);
 
   // Secondary Tail Sway (`tail.1..3`)
   if (contract.jointMap['tail.1']) {
@@ -890,7 +1266,13 @@ export class CharacterMotionController {
   private previousMotion: CharacterMotionId = 'idle';
   private transitionElapsed = 1.0;
   private transitionDuration = 0.22;
-  private handPoseOverride?: HandPoseMode;
+  private handPoseOverrideL?: HandPoseMode;
+  private handPoseOverrideR?: HandPoseMode;
+  private activeHandWeights: HandPosePair = {
+    left: weightsForMode('relaxed'),
+    right: weightsForMode('relaxed'),
+  };
+  private hasSampledHands = false;
   private restHipPos: [number, number, number];
   private externalClip: ExternalMotionClip | null = null;
 
@@ -911,19 +1293,44 @@ export class CharacterMotionController {
     quaternions?: Record<string, [number, number, number, number]>;
     hipPositionOffset: [number, number, number];
   } {
+    const overrides: HandPoseOverridePair = {
+      left: this.handPoseOverrideL,
+      right: this.handPoseOverrideR,
+    };
     if (motionId === 'motionbricks' && this.externalClip) {
-      return (
-        this.externalClip.sample(timeSec) ??
-        sampleCharacterMotionPose(this.contract, 'bind_tpose', timeSec, this.mobilityMultiplier)
+      const ext = this.externalClip.sample(timeSec);
+      if (ext) {
+        // SOMA tracks 30 body joints and leaves Engine #6 finger bones unpopulated;
+        // overlay our blended per-hand finger curls cleanly onto a shallow clone so
+        // procedural characters keep weapon grips and natural hands during MotionBricks.
+        const rotations = { ...ext.rotations };
+        applyProceduralFingersToPose(this.contract, rotations, this.activeHandWeights);
+        return {
+          rotations,
+          quaternions: ext.quaternions,
+          hipPositionOffset: ext.hipPositionOffset,
+        };
+      }
+      return sampleCharacterMotionPose(
+        this.contract,
+        'bind_tpose',
+        timeSec,
+        this.mobilityMultiplier,
+        overrides,
       );
     }
-    return sampleCharacterMotionPose(
+    const pose = sampleCharacterMotionPose(
       this.contract,
       motionId,
       timeSec,
       this.mobilityMultiplier,
-      this.handPoseOverride,
+      overrides,
     );
+    // Re-apply the controller's exponentially damped `activeHandWeights` so runtime
+    // procedural hand transitions blend smoothly just like MotionBricks & M5 hands
+    // (while explicit `setTime` / `setHandPose` calls with dtSec >= 0.20 snap directly).
+    applyProceduralFingersToPose(this.contract, pose.rotations, this.activeHandWeights);
+    return pose;
   }
 
   constructor(
@@ -948,9 +1355,25 @@ export class CharacterMotionController {
     return this.currentMotion;
   }
 
-  setHandPoseOverride(mode?: HandPoseMode): void {
+  setHandPoseOverride(mode?: HandPoseMode, rightMode?: HandPoseMode): void {
     // Discard unknown pose strings so runtime calls cannot poison motion sampling.
-    this.handPoseOverride = parseHandPoseMode(mode);
+    // Single-argument calls apply uniformly to both hands; two arguments control L and R independently.
+    const parsedL = parseHandPoseMode(mode);
+    const parsedR = arguments.length <= 1 ? parsedL : parseHandPoseMode(rightMode);
+    this.handPoseOverrideL = parsedL;
+    this.handPoseOverrideR = parsedR;
+  }
+
+  /**
+   * Exposes the controller's live smoothed per-hand pose weights so docked external
+   * skeletons (such as Wildkin M5) mirror `hand_articulation`, smooth transitions,
+   * and independent weapon grips identically to Engine #6 procedural rigs.
+   */
+  getActiveHandWeights(): HandPosePair {
+    return {
+      left: cloneWeights(this.activeHandWeights.left),
+      right: cloneWeights(this.activeHandWeights.right),
+    };
   }
 
   /**
@@ -958,11 +1381,59 @@ export class CharacterMotionController {
    * active cross-fade transition) using shortest-arc quaternion SLERP so
    * turns and cross-fades never suffer Euler gimbal spin, then updates world matrices.
    */
+  /**
+   * Applies the pose at `timeSec` with NO cross-fade: the target pose is
+   * written exactly, whatever motion blend and hand-weight smoothing the
+   * controller was carrying.
+   *
+   * WHY (2026-12-04, GG-686). `setTime` is a SCRUB — a jump to a time — not a
+   * transition, and the rendered cloth checks anchor their whole window on it
+   * (`setTimeSec(0)` in `wildkinClothClearance.mjs`). `applyAtTime` advances
+   * `transitionElapsed` by its `dtSec`, so the pose it wrote depended on how
+   * far a previous `setMotion` cross-fade had got, which the page's load
+   * history chose. The cloth is then cut from its rest drape on that pose's
+   * chest matrix (`ClothSystem.upload` → `initMatrix`), so a load-order change
+   * moved the rebuilt sheet's first frame. Forcing the blend to complete here
+   * makes the anchored frame a function of `timeSec` alone.
+   *
+   * It does NOT change how motion plays back: `tick`/`setTime` still advance
+   * normally and `setMotion` still cross-fades from the pose on screen.
+   */
+  snapToTime(timeSec: number): MotionEvaluationResult {
+    this.previousMotion = this.currentMotion;
+    this.transitionElapsed = this.transitionDuration;
+    // dtSec 0 also snaps the procedural hand weights (`applyAtTime` branch).
+    return this.applyAtTime(timeSec, 0);
+  }
+
   applyAtTime(timeSec: number, dtSec = 0.016): MotionEvaluationResult {
     this.transitionElapsed += Math.max(0, dtSec);
     const blend = Math.min(1, this.transitionElapsed / this.transitionDuration);
     // Ease cross-fade progress with smoothstep so transitions start and settle smoothly.
     const smoothBlend = blend * blend * (3 - 2 * blend);
+
+    const targetHands = computeMotionHandWeights(this.currentMotion, timeSec, {
+      left: this.handPoseOverrideL,
+      right: this.handPoseOverrideR,
+    });
+    if (
+      !this.hasSampledHands ||
+      dtSec <= 0 ||
+      dtSec >= 0.20 ||
+      this.currentMotion === 'bind_tpose'
+    ) {
+      this.activeHandWeights = {
+        left: cloneWeights(targetHands.left),
+        right: cloneWeights(targetHands.right),
+      };
+      this.hasSampledHands = true;
+    } else {
+      const alpha = 1 - Math.exp(-14 * dtSec);
+      this.activeHandWeights = {
+        left: mixWeights(this.activeHandWeights.left, targetHands.left, alpha),
+        right: mixWeights(this.activeHandWeights.right, targetHands.right, alpha),
+      };
+    }
 
     const targetPose = this.samplePose(this.currentMotion, timeSec);
 

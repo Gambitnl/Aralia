@@ -27,6 +27,7 @@ import {
 /** Bones cloth never touches: the digits carry no collider. */
 const UNCOVERED = /^(thumb|finger|root)/;
 
+
 function build(raceId: string) {
   const frame = generateEntityBlueprint({ kind: 'humanoid', raceId, classId: 'fighter', seed: 'cloth-colliders' }).frame;
   const skel = buildBipedSkeleton(frame);
@@ -70,6 +71,12 @@ function coverage(raceId: string) {
       while (t < 0.3 && colliderClearanceOf(caps, i, x + nrm.getX(v) * t, y + nrm.getY(v) * t, z + nrm.getZ(v) * t) < 0) t += 0.001;
       if (t < tight) tight = t;
     }
+    // A vertex sitting exactly ON its section's surface (which the fit
+    // guarantees, with a 0.1% margin) never satisfies the strict `< 0` above, so
+    // `tight` stays Infinity. Its float is zero, not infinite — measured
+    // 2026-11-24, when the margin dropped below the fit's own rounding this made
+    // the whole mean read as Infinity on all four races.
+    if (!Number.isFinite(tight)) tight = 0;
     floats.push(tight);
   }
   floats.sort((a, b) => a - b);
@@ -89,7 +96,107 @@ describe('cloth body colliders', () => {
     // surface is then outside the skin).
     expect(r.worstOut).toBeLessThanOrEqual(0);
     // ...and the colliders hug the skin, so resting cloth does not float.
-    expect(r.meanFloat).toBeLessThan(r.margins.torso * 2.5);
+    // 0.025 · stature (44 mm on a 1.77 m human) is the FIT's shape budget, not
+    // the cloth margin's. Measured 2026-11-24 with the margin forced to zero:
+    // the mean walk-out is 27.4 / 24.7 / 32.3 / 14.4 mm, so the fitted rounded
+    // box — not the 3.3 mm cloth sleeve — is what holds a resting point off.
+    // The old form `margins.torso * 2.5` (= 0.03 · h then) only passed because
+    // the margin was 20 mm; it was guarding the margin, not the fit. 0.025 · h
+    // is a small tightening of that number, and the rear-face check below is
+    // what now guards the actual bug.
+    expect(r.meanFloat).toBeLessThan(0.025 * r.h);
+  });
+
+  /**
+   * THE MIRROR BUG (2026-11-24). A section used to be symmetric around the bone
+   * chord, so a chest standing 16 cm forward of the spine also pushed the
+   * collider 16 cm behind it — and on the Wildkin M5 rig that meant a cape
+   * hanging 5-8 cm in air behind the back, with its clasps floating. The fit now
+   * gives each knot a centre offset, so the rear face follows the real back.
+   *
+   * This builds the SAME body twice — once as drawn, once with only the FRONT of
+   * the chest pushed 10 cm forward — and requires the chest section's REAR face
+   * to be identical in the two fits (within 3 mm) while its front face moves out
+   * to cover the push. That differential form is the honest test here: absolute
+   * "rear within margin + 2 mm of the back" is not achievable at 8 knots, because
+   * one knot spans 1/7 of the section and the back curves across that band (the
+   * fit lands 5-10 mm out on a curved torso and that slack is shared by the old
+   * fit). The mirror bug, by contrast, is unmistakable: a symmetric fit moves the
+   * rear back by half the push, ~50 mm here.
+   */
+  it('follows an off-centre chest instead of mirroring it behind the spine', () => {
+    const frame = generateEntityBlueprint({ kind: 'humanoid', raceId: 'human', classId: 'fighter', seed: 'cloth-asym' }).frame;
+    const skel = buildBipedSkeleton(frame);
+    const skin = buildSmoothBipedGeometry(skel.restPose, skel.index, frame);
+    const chestBone = skel.index.get('chest')!;
+    const pos = skin.getAttribute('position');
+    const si = skin.getAttribute('skinIndex');
+    const sw = skin.getAttribute('skinWeight');
+    // push ONLY the front of the chest forward: a deep chest / tunic front on a
+    // spine that itself sits toward the back
+    for (let v = 0; v < pos.count; v++) {
+      let best = 0;
+      for (let k = 1; k < 4; k++) if (sw.getComponent(v, k) > sw.getComponent(v, best)) best = k;
+      if (si.getComponent(v, best) !== chestBone) continue;
+      if (pos.getZ(v) <= 0) continue;
+      pos.setZ(v, pos.getZ(v) + 0.1);
+    }
+    pos.needsUpdate = true;
+    skin.computeVertexNormals();
+    // no margin, so the assertion measures the FIT alone
+    const colliders = bipedClothColliders(frame, skel.restPose, skel.index, skin, { torso: 0, limb: 0 });
+    const chestIndex = colliders.findIndex((c) => c.id === 'torso.chest');
+    const chest = colliders[chestIndex];
+    const caps = new Float32Array(colliders.length * CLOTH_COLLIDER_STRIDE);
+    packRestColliders(colliders, caps);
+    // forward of the bone by a real amount, at the knots that hold the chest
+    expect(Math.max(...chest.cz)).toBeGreaterThan(0.02);
+    // the two extreme chest vertices: the untouched back and the pushed front
+    let back = -1;
+    let front = -1;
+    for (let v = 0; v < pos.count; v++) {
+      let best = 0;
+      for (let k = 1; k < 4; k++) if (sw.getComponent(v, k) > sw.getComponent(v, best)) best = k;
+      if (si.getComponent(v, best) !== chestBone) continue;
+      if (back < 0 || pos.getZ(v) < pos.getZ(back)) back = v;
+      if (front < 0 || pos.getZ(v) > pos.getZ(front)) front = v;
+    }
+    const clearOfChest = (v: number): number =>
+      colliderClearanceOf(caps, chestIndex, pos.getX(v), pos.getY(v), pos.getZ(v));
+    // the back is covered, not 10 cm inside a section mirrored from the front
+    expect(clearOfChest(back)).toBeLessThanOrEqual(1e-6);
+    // ...and the pushed chest is still covered
+    expect(clearOfChest(front)).toBeLessThanOrEqual(0);
+
+    // THE MIRROR TEST. Undo the push and fit again: same body, same drafts, same
+    // knot count. The rear face (cz - hz) must be unmoved by a front-only push,
+    // while the front face (cz + hz) must follow it out.
+    for (let v = 0; v < pos.count; v++) {
+      let best = 0;
+      for (let k = 1; k < 4; k++) if (sw.getComponent(v, k) > sw.getComponent(v, best)) best = k;
+      if (si.getComponent(v, best) !== chestBone) continue;
+      if (pos.getZ(v) <= 0) continue;
+      pos.setZ(v, pos.getZ(v) - 0.1);
+    }
+    pos.needsUpdate = true;
+    skin.computeVertexNormals();
+    const base = bipedClothColliders(frame, skel.restPose, skel.index, skin, { torso: 0, limb: 0 }).find(
+      (c) => c.id === 'torso.chest',
+    )!;
+    let rearMoved = 0;
+    let frontMoved = 0;
+    for (let k = 0; k < chest.hz.length; k++) {
+      const pushedRear = chest.cz[k] - chest.hz[k];
+      const baseRear = base.cz[k] - base.hz[k];
+      const pushedFront = chest.cz[k] + chest.hz[k];
+      const baseFront = base.cz[k] + base.hz[k];
+      rearMoved = Math.max(rearMoved, Math.abs(pushedRear - baseRear));
+      frontMoved = Math.max(frontMoved, pushedFront - baseFront);
+    }
+    // a symmetric fit would move the rear by half the 10 cm push (50 mm)
+    expect(rearMoved).toBeLessThan(0.003);
+    // and the front really did move out, so this is not a fit that ignored the push
+    expect(frontMoved).toBeGreaterThan(0.05);
   });
 
   it('poses with the skinning matrix', () => {

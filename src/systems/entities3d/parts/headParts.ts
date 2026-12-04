@@ -270,7 +270,16 @@ const beardMesh: PartDef = {
     // dwarfs mount beardMesh and every dwarf frame is barrel-chested, so the
     // carry cannot strand the beard off a slim chin. The mustache lobes stay
     // on the face (no carry).
-    const carry = r * 0.5;
+    // race appearance customizer (2026-11-05): the beard is no longer dwarf
+    // only. A human (bulk ~1) wears the full beard too, and the 0.5 r carry
+    // left it a blond wedge standing off a slim chin (creator check). The
+    // carry now follows the chest depth: full at dwarf bulk (>= 1.4), none
+    // at human bulk (<= 1.0). params.carry overrides it (dwarf kits unchanged
+    // at their bulk: 1.35..1.55 -> 0.44..0.5 r).
+    // floor 0.3 r: with no carry at all the wedge sat behind the human chest
+    // front and vanished from the front view (forge check, monk kit)
+    const carryK = num(ctx, 'carry', 0.3 + 0.2 * Math.max(0, Math.min(1, (ctx.frame.bulk - 1.0) / 0.4)));
+    const carry = r * carryK;
     const wedge = new Mesh(new ConeGeometry(r * 0.5, len, 7), ctx.material(shade(1.35)));
     wedge.position.set(0, -len * 0.42, r * 0.16 + carry);
     wedge.rotation.x = Math.PI - 0.34; // point down, swept forward

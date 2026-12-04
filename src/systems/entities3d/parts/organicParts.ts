@@ -17,6 +17,11 @@ function num(ctx: PartMeshCtx, key: string, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
+function str(ctx: PartMeshCtx, key: string, fallback: string): string {
+  const v = ctx.params[key];
+  return typeof v === 'string' ? v : fallback;
+}
+
 function hr(frame: Frame): number {
   return headRadiusM(frame);
 }
@@ -180,7 +185,11 @@ const beardField: PartDef = {
     const r = hr(ctx.frame);
     const len = r * 1.0 * num(ctx, 'lengthScale', 1);
     const group = new Group();
-    const wedge = new Mesh(new ConeGeometry(r * 0.45, len, 7), ctx.material('#5d4630'));
+    // race appearance customizer (2026-11-05): the short beard takes the
+    // chosen hair color (params.colorHex, then the palette's hairHex). The
+    // old fixed umber stays as the value for kits with no hair color.
+    const hex = str(ctx, 'colorHex', ctx.palette.hairHex ?? '#5d4630');
+    const wedge = new Mesh(new ConeGeometry(r * 0.45, len, 7), ctx.material(hex));
     wedge.position.set(0, -len * 0.4, r * 0.5);
     wedge.rotation.x = Math.PI - 0.28;
     group.add(wedge);

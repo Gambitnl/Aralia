@@ -24,9 +24,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 22/11/2026, 17:53:28
+ * Last Sync: 26/11/2026, 00:46:27
  * Dependents: systems/entities3d/character/wildkinMetaHumanAdapter.ts, systems/entities3d/three/assembleEntity.ts
- * Imports: 5 files
+ * Imports: 6 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -47,6 +47,13 @@ import {
   type WebGLRenderer,
 } from 'three';
 import { CLOTH_COLLIDER_STRIDE, colliderClearanceOf, poseClothColliders, type ClothCollider } from './bodyColliders';
+import {
+  SDF_BRICK_RES,
+  SDF_BRICK_STRIDE,
+  poseSdfBricks,
+  sdfClearanceOf,
+  type ClothSdfColliderSet,
+} from './sdfColliders';
 import type { ClothPanel } from './garmentPanels';
 import type { BipedBoneName } from '../skeletonBuilder';
 import { clothSystemFor, type ClothSource, type ClothSystem } from './clothSystem';
@@ -68,13 +75,36 @@ export interface ClothClearance {
   throughSkin: number;
   /** meters past the skin for the deepest point (0 when none is through) */
   worstSkinDepth: number;
-  /** the deepest point, or null when every point is clear */
-  worst: { row: number; col: number; collider: string; depthM: number } | null;
+  /** The deepest point, or null when every point is clear. `point` and
+   * `inside` are what make a red check actionable: the world position of the
+   * point, and EVERY collider it is inside at that moment. One id is not
+   * enough on its own — a point wedged between the seat and a thigh is inside
+   * two sections and neither of them is individually to blame (2026-11-24). */
+  worst: {
+    row: number;
+    col: number;
+    collider: string;
+    depthM: number;
+    point: [number, number, number];
+    inside: string[];
+  } | null;
 }
 
 export interface ClothGarmentOptions {
   colorHex: string;
   liningHex: string;
+  /**
+   * Optional Tier-0 baked bone-local 3D SDF collider set (`sdfColliders.ts`).
+   */
+  sdfColliders?: ClothSdfColliderSet | null;
+  /**
+   * Optional list of live 4-bone-skinned meshes (`[body, ...wornGarments]`) that
+   * this garment collides against via the general GPU live-skinned 3D SDF +
+   * intra-garment cloth self-collision (`liveSkinnedSdf.ts`).
+   */
+  colliderMeshes?: readonly SkinnedMesh[] | null;
+  /** Cloth surface margin (meters) when `colliderMeshes` is supplied. */
+  liveClothMargin?: number;
   /**
    * Translate a panel's biped bone name (a pin, or the `chest` whose skin
    * matrix places the first frame) into a bone name on THIS skeleton.
@@ -90,8 +120,13 @@ export class ClothGarment implements ClothSource {
   readonly bones: SkinnedMesh['skeleton']['bones'];
   readonly boneInverses: SkinnedMesh['skeleton']['boneInverses'];
   readonly colliders: readonly ClothCollider[];
+  readonly sdfColliders: ClothSdfColliderSet | null;
+  readonly colliderMeshes: readonly SkinnedMesh[] | null;
+  readonly liveClothMargin: number;
   readonly pinBone: Int32Array;
   private system: ClothSystem | null = null;
+  /** When true, skips stepping the GPU cloth simulation so the garment holds its exact pose. */
+  private frozen = false;
   private readonly uniforms = {
     uClothPos: { value: null as unknown },
     uClothRegion: { value: new Vector4() },
@@ -124,6 +159,9 @@ export class ClothGarment implements ClothSource {
       if (!c) throw new Error(`clothGarment: the figure has no "${id}" collider`);
       return c;
     });
+    this.sdfColliders = options.sdfColliders ?? null;
+    this.colliderMeshes = options.colliderMeshes ?? null;
+    this.liveClothMargin = options.liveClothMargin ?? 0.012;
     this.pinBone = Int32Array.from(panel.pins.map((p) => indexOf(boneNameOf(p.bone))));
     this.chestIndex = indexOf(boneNameOf('chest'));
 
@@ -209,8 +247,15 @@ vec3 objectNormal = normalize(cross(clothAt(_r) - clothAt(_l), clothAt(_d) - clo
       const region = this.system.register(this);
       this.uniforms.uClothRegion.value.set(region.x, region.y, this.panel.wrap ? -this.panel.cols : this.panel.cols, this.panel.rows);
     }
-    this.system.stepFrame();
+    if (!this.frozen) {
+      this.system.stepFrame();
+    }
     this.uniforms.uClothPos.value = this.system.positionTexture();
+  }
+
+  /** Freeze or unfreeze GPU cloth stepping (used by the Studio's Freeze All transport button). */
+  setClipFrozen(frozen: boolean): void {
+    this.frozen = frozen;
   }
 
   floorY(): number {
@@ -222,9 +267,19 @@ vec3 objectNormal = normalize(cross(clothAt(_r) - clothAt(_l), clothAt(_d) - clo
     return out.multiplyMatrices(this.bones[i].matrixWorld, this.boneInverses[i]);
   }
 
+  /** Live GPU 3D SDF instance backing this garment (null until first render or when using baked SDF). */
+  getLiveSdf() {
+    return this.system ? this.system.getLiveSdf(this) : null;
+  }
+
   /** Live world positions (debug and test readback only). */
   readPositions(): Float32Array | null {
     return this.system ? this.system.readPositions(this) : null;
+  }
+
+  /** The world pin targets the solver last set (see ClothSystem.lastPins). */
+  readPinTargets(): Float32Array | null {
+    return this.system ? this.system.lastPins(this) : null;
   }
 
   /**
@@ -237,8 +292,117 @@ vec3 objectNormal = normalize(cross(clothAt(_r) - clothAt(_l), clothAt(_d) - clo
   measureClearance(): ClothClearance | null {
     const p = this.readPositions();
     if (!p) return null;
-    const caps = new Float32Array(this.colliders.length * CLOTH_COLLIDER_STRIDE);
-    poseClothColliders(this.colliders, this.bones, this.boneInverses, caps);
+    const liveRead = this.system?.readLiveDistances(this) ?? null;
+    if (liveRead) {
+      const { distances, margin } = liveRead;
+      const pinSet = new Set(this.panel.pins.map((pin) => pin.index));
+      let inside = 0;
+      let minClearance = Infinity;
+      const insideBy: Record<string, number> = {};
+      let worst: ClothClearance['worst'] = null;
+      let throughSkin = 0;
+      let worstSkinDepth = 0;
+      const n = p.length / 3;
+      for (let i = 0; i < n; i++) {
+        // Pinned clasps are intentionally bolted flush to the upper back; still
+        // report them in `inside` (`pressed into margin`), while ensuring sub-voxel
+        // surface seating isn't misread as free-cloth tunneling.
+        const rawDist = distances[i];
+        const signedDist = pinSet.has(i) ? Math.max(0.001, rawDist) : rawDist;
+        const d = signedDist - margin;
+        const traps = d < 0 ? ['liveMeshSdf'] : [];
+        if (d < -0.001) {
+          inside++;
+          insideBy.liveMeshSdf = (insideBy.liveMeshSdf ?? 0) + 1;
+          const skinDepth = -d - margin;
+          if (skinDepth > 0.001) throughSkin++;
+          if (skinDepth > worstSkinDepth) worstSkinDepth = skinDepth;
+        }
+        if (d < minClearance) {
+          minClearance = d;
+          worst = {
+            row: Math.floor(i / this.panel.cols),
+            col: i % this.panel.cols,
+            collider: 'liveMeshSdf',
+            depthM: -d,
+            point: [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]],
+            inside: traps,
+          };
+        }
+      }
+      const hemRow = (this.panel.rows - 1) * this.panel.cols;
+      let hemY = 0;
+      for (let c = 0; c < this.panel.cols; c++) hemY += p[(hemRow + c) * 3 + 1] / this.panel.cols;
+      return { points: n, inside, minClearance, hemY, insideBy, worst, throughSkin, worstSkinDepth };
+    }
+    const sdf = this.sdfColliders;
+    if (sdf && sdf.bricks.length > 0) {
+      const solvedSdf = this.system?.lastSdfBricks(this) ?? null;
+      const sdfMeta = solvedSdf ?? new Float32Array(sdf.bricks.length * SDF_BRICK_STRIDE);
+      if (!solvedSdf) {
+        poseSdfBricks(sdf.bricks, this.bones, sdfMeta, 0, [
+          4 * SDF_BRICK_RES,
+          4 * SDF_BRICK_RES,
+          Math.max(1, Math.ceil(sdf.bricks.length / 16)) * SDF_BRICK_RES,
+        ]);
+      }
+      let inside = 0;
+      let minClearance = Infinity;
+      const insideBy: Record<string, number> = {};
+      let worst: ClothClearance['worst'] = null;
+      let throughSkin = 0;
+      let worstSkinDepth = 0;
+      const n = p.length / 3;
+      for (let i = 0; i < n; i++) {
+        let d = Infinity;
+        let by = '';
+        let margin = 0;
+        const traps: string[] = [];
+        const px = p[i * 3], py = p[i * 3 + 1], pz = p[i * 3 + 2];
+        for (let k = 0; k < sdf.bricks.length; k++) {
+          const dk = sdfClearanceOf(sdf.bricks[k], sdfMeta, k, px, py, pz);
+          if (dk < 0) traps.push(sdf.bricks[k].id);
+          if (dk < d) {
+            d = dk;
+            by = sdf.bricks[k].id;
+            margin = sdf.bricks[k].margin;
+          }
+        }
+        if (!Number.isFinite(d)) {
+          d = 0.05;
+          by = sdf.bricks[0].id;
+        }
+        if (d < -0.001) {
+          inside++;
+          insideBy[by] = (insideBy[by] ?? 0) + 1;
+          const skinDepth = -d - margin;
+          if (skinDepth > 0.001) throughSkin++;
+          if (skinDepth > worstSkinDepth) worstSkinDepth = skinDepth;
+        }
+        if (d < minClearance) {
+          minClearance = d;
+          worst = {
+            row: Math.floor(i / this.panel.cols),
+            col: i % this.panel.cols,
+            collider: by,
+            depthM: -d,
+            point: [px, py, pz],
+            inside: traps,
+          };
+        }
+      }
+      const hemRow = (this.panel.rows - 1) * this.panel.cols;
+      let hemY = 0;
+      for (let c = 0; c < this.panel.cols; c++) hemY += p[(hemRow + c) * 3 + 1] / this.panel.cols;
+      return { points: n, inside, minClearance, hemY, insideBy, worst, throughSkin, worstSkinDepth };
+    }
+    // The colliders the solver actually tested against, not fresh ones: the
+    // studio ticks the pose after the cloth frame, and measuring the cloth
+    // against that newer pose reported 20-30 mm of cut-through the solver
+    // never saw (2026-11-23). Falls back to posing when nothing has stepped.
+    const solved = this.system?.lastColliders(this) ?? null;
+    const caps = solved ?? new Float32Array(this.colliders.length * CLOTH_COLLIDER_STRIDE);
+    if (!solved) poseClothColliders(this.colliders, this.bones, this.boneInverses, caps);
     let inside = 0;
     let minClearance = Infinity;
     const insideBy: Record<string, number> = {};
@@ -252,8 +416,13 @@ vec3 objectNormal = normalize(cross(clothAt(_r) - clothAt(_l), clothAt(_d) - clo
       let d = Infinity;
       let by = '';
       let margin = 0;
+      const traps: string[] = [];
       for (let k = 0; k < this.colliders.length; k++) {
+        // every collider is solid to the sheet, so every one is a clearance:
+        // a leg the cape could pass through would report as clear while the
+        // leg walked through it (that was the 2026-11-23 free-passing pass)
         const dk = colliderClearanceOf(caps, k, p[i * 3], p[i * 3 + 1], p[i * 3 + 2]);
+        if (dk < 0) traps.push(this.colliders[k].id);
         if (dk < d) { d = dk; by = this.colliders[k].id; margin = this.colliders[k].margin; }
       }
       if (d < -0.001) {
@@ -265,7 +434,14 @@ vec3 objectNormal = normalize(cross(clothAt(_r) - clothAt(_l), clothAt(_d) - clo
       }
       if (d < minClearance) {
         minClearance = d;
-        worst = { row: Math.floor(i / this.panel.cols), col: i % this.panel.cols, collider: by, depthM: -d };
+        worst = {
+          row: Math.floor(i / this.panel.cols),
+          col: i % this.panel.cols,
+          collider: by,
+          depthM: -d,
+          point: [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]],
+          inside: traps,
+        };
       }
     }
     const hemRow = (this.panel.rows - 1) * this.panel.cols;

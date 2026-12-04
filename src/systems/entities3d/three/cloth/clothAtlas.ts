@@ -29,6 +29,23 @@
  * A point reads its LEFT and UP constraints from the neighbor's right/down
  * entries, so every constraint is stored once and both ends agree on it.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 22/11/2026, 20:09:48
+ * Dependents: systems/entities3d/three/cloth/clothShaders.ts, systems/entities3d/three/cloth/clothSystem.ts
+ * Imports: 1 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import type { ClothPanel } from './garmentPanels';
 
 export const ATLAS_SIZE = 256;

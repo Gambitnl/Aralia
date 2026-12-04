@@ -5,6 +5,23 @@
  * Headwear anchors to `head`, shoulder gear to `chest`, hanging gear to
  * `back`/`hips`. Everything scales from the frame so kit pieces fit any race.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 30/11/2026, 01:09:17
+ * Dependents: systems/entities3d/parts/index.ts
+ * Imports: 2 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import {
   BoxGeometry,
   ConeGeometry,
@@ -373,14 +390,312 @@ const quiverBack: PartDef = {
   },
 };
 
+const GOLD_RIM = '#d4a946';
+
+/** Shared torso armor dimensions derived from the character's frame so every
+ * armor type fits halfling through half-orc cleanly around the chest anchor. */
+function torsoArmorDims(frame: Frame) {
+  const h = heightM(frame);
+  const w = (frame.shoulderWidthFt * FT_TO_M) * 0.46;
+  const d = h * 0.105 * frame.bulk;
+  const torsoH = h * 0.27;
+  return { h, w, d, torsoH };
+}
+
+/** 1. Full Plate — thick bevelled steel cuirass with gold rim band & faulds (GG-625). */
+const armorPlate: PartDef = {
+  id: 'armorPlate',
+  anchor: 'chest',
+  kind: 'mesh',
+  buildMesh(ctx) {
+    const { w, d, torsoH } = torsoArmorDims(ctx.frame);
+    const group = new Group();
+    const cuirass = new Mesh(new CylinderGeometry(w * 0.96, w * 0.78, torsoH, 10), ctx.material(metalHex(ctx), 'metallic'));
+    cuirass.scale.set(1, 1, d / w);
+    const gorget = new Mesh(new TorusGeometry(w * 0.56, torsoH * 0.09, 6, 14), ctx.material(GOLD_RIM, 'metallic'));
+    gorget.rotation.x = Math.PI / 2;
+    gorget.position.y = torsoH * 0.48;
+    gorget.scale.set(1, d / w, 1);
+    const rimBand = new Mesh(new TorusGeometry(w * 0.8, torsoH * 0.06, 6, 14), ctx.material(GOLD_RIM, 'metallic'));
+    rimBand.rotation.x = Math.PI / 2;
+    rimBand.position.y = -torsoH * 0.46;
+    rimBand.scale.set(1, d / w, 1);
+    const fauld = new Mesh(new CylinderGeometry(w * 0.8, w * 0.92, torsoH * 0.28, 10), ctx.material(DARK_STEEL, 'metallic'));
+    fauld.position.y = -torsoH * 0.6;
+    fauld.scale.set(1, 1, d / w);
+    group.add(cuirass, gorget, rimBand, fauld);
+    return { object: group };
+  },
+};
+
+/** 2. Chain Mail — forged mail hauberk with dark leather surcoat belt (GG-625). */
+const armorChain: PartDef = {
+  id: 'armorChain',
+  anchor: 'chest',
+  kind: 'mesh',
+  buildMesh(ctx) {
+    const { w, d, torsoH } = torsoArmorDims(ctx.frame);
+    const group = new Group();
+    const hauberk = new Mesh(new CylinderGeometry(w * 0.9, w * 0.84, torsoH * 1.18, 12), ctx.material(DARK_STEEL, 'metallic'));
+    hauberk.position.y = -torsoH * 0.08;
+    hauberk.scale.set(1, 1, d / w);
+    const collar = new Mesh(new TorusGeometry(w * 0.54, torsoH * 0.07, 6, 14), ctx.material(metalHex(ctx), 'metallic'));
+    collar.rotation.x = Math.PI / 2;
+    collar.position.y = torsoH * 0.46;
+    collar.scale.set(1, d / w, 1);
+    const belt = new Mesh(new CylinderGeometry(w * 0.86, w * 0.86, torsoH * 0.14, 12), ctx.material(leatherHex(ctx)));
+    belt.position.y = -torsoH * 0.36;
+    belt.scale.set(1, 1, (d * 1.04) / w);
+    group.add(hauberk, collar, belt);
+    return { object: group };
+  },
+};
+
+/** 3. Breastplate / Half Plate — tapered steel chestplate with gold trim & waist straps (GG-625). */
+const armorHalfPlate: PartDef = {
+  id: 'armorHalfPlate',
+  anchor: 'chest',
+  kind: 'mesh',
+  buildMesh(ctx) {
+    const { w, d, torsoH } = torsoArmorDims(ctx.frame);
+    const group = new Group();
+    const plate = new Mesh(new CylinderGeometry(w * 0.94, w * 0.74, torsoH * 0.92, 10), ctx.material(metalHex(ctx), 'metallic'));
+    plate.position.y = torsoH * 0.04;
+    plate.scale.set(1, 1, (d * 1.02) / w);
+    const trim = new Mesh(new TorusGeometry(w * 0.76, torsoH * 0.055, 6, 14), ctx.material(GOLD_RIM, 'metallic'));
+    trim.rotation.x = Math.PI / 2;
+    trim.position.y = -torsoH * 0.4;
+    trim.scale.set(1, (d * 1.02) / w, 1);
+    const sash = new Mesh(new CylinderGeometry(w * 0.77, w * 0.82, torsoH * 0.22, 10), ctx.material(leatherHex(ctx)));
+    sash.position.y = -torsoH * 0.52;
+    sash.scale.set(1, 1, d / w);
+    group.add(plate, trim, sash);
+    return { object: group };
+  },
+};
+
+/** 4. Scale Mail — three overlapping stepped metallic scale tiers + leather sash (GG-625). */
+const armorScale: PartDef = {
+  id: 'armorScale',
+  anchor: 'chest',
+  kind: 'mesh',
+  buildMesh(ctx) {
+    const { w, d, torsoH } = torsoArmorDims(ctx.frame);
+    const group = new Group();
+    for (let tier = 0; tier < 3; tier++) {
+      const y = torsoH * (0.28 - tier * 0.34);
+      const rTop = w * (0.92 - tier * 0.04);
+      const rBot = w * (0.96 - tier * 0.03);
+      const band = new Mesh(
+        new CylinderGeometry(rTop, rBot, torsoH * 0.36, 10),
+        ctx.material(tier % 2 === 0 ? metalHex(ctx) : DARK_STEEL, 'metallic'),
+      );
+      band.position.y = y;
+      band.scale.set(1, 1, d / w);
+      group.add(band);
+    }
+    const belt = new Mesh(new CylinderGeometry(w * 0.86, w * 0.86, torsoH * 0.12, 10), ctx.material(leatherHex(ctx)));
+    belt.position.y = -torsoH * 0.42;
+    belt.scale.set(1, 1, (d * 1.04) / w);
+    group.add(belt);
+    return { object: group };
+  },
+};
+
+/** 5. Studded Leather — fitted leather cuirass with metallic rivet rows & baldric (GG-625). */
+const armorStuddedLeather: PartDef = {
+  id: 'armorStuddedLeather',
+  anchor: 'chest',
+  kind: 'mesh',
+  buildMesh(ctx) {
+    const { w, d, torsoH } = torsoArmorDims(ctx.frame);
+    const group = new Group();
+    const vest = new Mesh(new CylinderGeometry(w * 0.88, w * 0.78, torsoH * 1.02, 10), ctx.material(leatherHex(ctx)));
+    vest.scale.set(1, 1, d / w);
+    group.add(vest);
+    for (const rowY of [torsoH * 0.22, -torsoH * 0.06, -torsoH * 0.32]) {
+      for (const sgn of [-0.55, 0, 0.55]) {
+        const stud = new Mesh(new SphereGeometry(torsoH * 0.055, 6, 5), ctx.material(GOLD_RIM, 'metallic'));
+        stud.position.set(sgn * w * 0.65, rowY, d * 0.92);
+        group.add(stud);
+      }
+    }
+    return { object: group };
+  },
+};
+
+/** 6. Leather Armor — boiled leather jerkin with reinforced chest panels & belt (GG-625). */
+const armorLeather: PartDef = {
+  id: 'armorLeather',
+  anchor: 'chest',
+  kind: 'mesh',
+  buildMesh(ctx) {
+    const { w, d, torsoH } = torsoArmorDims(ctx.frame);
+    const group = new Group();
+    const jerkin = new Mesh(new CylinderGeometry(w * 0.88, w * 0.78, torsoH * 1.04, 10), ctx.material(leatherHex(ctx)));
+    jerkin.scale.set(1, 1, d / w);
+    const strap = new Mesh(new BoxGeometry(w * 0.22, torsoH * 1.08, d * 1.98), ctx.material('#4a3220'));
+    strap.rotation.z = 0.42;
+    const belt = new Mesh(new CylinderGeometry(w * 0.82, w * 0.82, torsoH * 0.13, 10), ctx.material('#3a2618'));
+    belt.position.y = -torsoH * 0.38;
+    belt.scale.set(1, 1, (d * 1.03) / w);
+    group.add(jerkin, strap, belt);
+    return { object: group };
+  },
+};
+
+/** 7. Padded Armor (Gambeson) — quilted cloth tunic with high collar & cinched belt (GG-625). */
+const armorPadded: PartDef = {
+  id: 'armorPadded',
+  anchor: 'chest',
+  kind: 'mesh',
+  buildMesh(ctx) {
+    const { w, d, torsoH } = torsoArmorDims(ctx.frame);
+    const group = new Group();
+    const gambeson = new Mesh(new CylinderGeometry(w * 0.92, w * 0.86, torsoH * 1.12, 10), ctx.material(ctx.palette.secondaryHex));
+    gambeson.position.y = -torsoH * 0.04;
+    gambeson.scale.set(1, 1, (d * 1.05) / w);
+    const collar = new Mesh(new CylinderGeometry(w * 0.56, w * 0.62, torsoH * 0.2, 10), ctx.material(ctx.palette.accentHex));
+    collar.position.y = torsoH * 0.52;
+    collar.scale.set(1, 1, d / w);
+    const belt = new Mesh(new CylinderGeometry(w * 0.88, w * 0.88, torsoH * 0.12, 10), ctx.material(leatherHex(ctx)));
+    belt.position.y = -torsoH * 0.36;
+    belt.scale.set(1, 1, (d * 1.07) / w);
+    group.add(gambeson, collar, belt);
+    return { object: group };
+  },
+};
+
+/** 8. Hide Armor — rugged layered fur mantle over rawhide torso wrap (GG-625). */
+const armorHide: PartDef = {
+  id: 'armorHide',
+  anchor: 'chest',
+  kind: 'mesh',
+  buildMesh(ctx) {
+    const { w, d, torsoH } = torsoArmorDims(ctx.frame);
+    const group = new Group();
+    const wrap = new Mesh(new CylinderGeometry(w * 0.88, w * 0.82, torsoH * 1.02, 9), ctx.material(leatherHex(ctx)));
+    wrap.scale.set(1, 1, d / w);
+    const mantle = new Mesh(new CylinderGeometry(w * 0.72, w * 1.16, torsoH * 0.42, 9), ctx.material('#5c4430'));
+    mantle.position.y = torsoH * 0.36;
+    mantle.scale.set(1, 1, (d * 1.12) / w);
+    const belt = new Mesh(new CylinderGeometry(w * 0.86, w * 0.86, torsoH * 0.14, 9), ctx.material('#3a281c'));
+    belt.position.y = -torsoH * 0.36;
+    belt.scale.set(1, 1, (d * 1.04) / w);
+    group.add(wrap, mantle, belt);
+    return { object: group };
+  },
+};
+
+/** Slung back shield (GG-624 rigid mesh + collider target). */
+const shieldBack: PartDef = {
+  id: 'shieldBack',
+  anchor: 'back',
+  kind: 'mesh',
+  buildMesh(ctx) {
+    const u = heightM(ctx.frame) * 0.18;
+    const group = new Group();
+    const disc = new Mesh(new CylinderGeometry(u, u, u * 0.12, 16), ctx.material(ctx.palette.accentHex));
+    disc.rotation.x = Math.PI / 2;
+    const rim = new Mesh(new TorusGeometry(u, u * 0.06, 6, 16), ctx.material(metalHex(ctx), 'metallic'));
+    const boss = new Mesh(new SphereGeometry(u * 0.2, 8, 6), ctx.material(metalHex(ctx), 'metallic'));
+    boss.position.z = -u * 0.08;
+    group.add(disc, rim, boss);
+    group.position.set(0, 0, -u * 0.25);
+    return { object: group };
+  },
+};
+
+/** Rigid fallback meshes for the new GG-623 cloth part ids so far-LOD crowd
+ * bakes and rigid previews always render cleanly when garments !== 'cloth'. */
+const skirtCloth: PartDef = {
+  id: 'skirtCloth',
+  anchor: 'hips',
+  kind: 'mesh',
+  buildMesh(ctx) {
+    const h = heightM(ctx.frame);
+    const r = hr(ctx.frame);
+    const skirt = new Mesh(
+      new CylinderGeometry(r * 1.12 * ctx.frame.bulk, r * 1.65 * ctx.frame.bulk, h * 0.28, 12, 1, true),
+      ctx.material(ctx.palette.secondaryHex),
+    );
+    skirt.position.y = -h * 0.13;
+    const group = new Group();
+    group.add(skirt);
+    return { object: group };
+  },
+};
+
+const tabardCloth: PartDef = {
+  id: 'tabardCloth',
+  anchor: 'chest',
+  kind: 'mesh',
+  buildMesh(ctx) {
+    const { w, d, torsoH } = torsoArmorDims(ctx.frame);
+    const group = new Group();
+    const front = new Mesh(new BoxGeometry(w * 0.95, torsoH * 1.45, d * 0.1), ctx.material(ctx.palette.accentHex));
+    front.position.set(0, -torsoH * 0.45, d * 0.98);
+    const back = new Mesh(new BoxGeometry(w * 0.95, torsoH * 1.45, d * 0.1), ctx.material(ctx.palette.accentHex));
+    back.position.set(0, -torsoH * 0.45, -d * 0.98);
+    group.add(front, back);
+    return { object: group };
+  },
+};
+
+const looseSleeves: PartDef = {
+  id: 'looseSleeves',
+  anchor: 'chest',
+  kind: 'mesh',
+  buildMesh(ctx) {
+    const { w, torsoH } = torsoArmorDims(ctx.frame);
+    const group = new Group();
+    for (const sgn of [-1, 1]) {
+      const cuff = new Mesh(new CylinderGeometry(torsoH * 0.22, torsoH * 0.3, torsoH * 0.72, 10, 1, true), ctx.material(ctx.palette.secondaryHex));
+      cuff.position.set(sgn * (w + torsoH * 0.18), torsoH * 0.1, 0);
+      group.add(cuff);
+    }
+    return { object: group };
+  },
+};
+
+const looseTrousers: PartDef = {
+  id: 'looseTrousers',
+  anchor: 'hips',
+  kind: 'mesh',
+  buildMesh(ctx) {
+    const h = heightM(ctx.frame);
+    const r = hr(ctx.frame);
+    const group = new Group();
+    for (const sgn of [-1, 1]) {
+      const leg = new Mesh(new CylinderGeometry(r * 0.56 * ctx.frame.bulk, r * 0.64 * ctx.frame.bulk, h * 0.42, 10, 1, true), ctx.material(ctx.palette.secondaryHex));
+      leg.position.set(sgn * r * 0.55, -h * 0.21, 0);
+      group.add(leg);
+    }
+    return { object: group };
+  },
+};
+
 export const ARMOR_PARTS: PartDef[] = [
   shieldOff,
+  shieldBack,
   helmet,
   hoodUp,
   hatWide,
   capeCloak,
   pauldrons,
   robeSkirt,
+  skirtCloth,
+  tabardCloth,
+  looseSleeves,
+  looseTrousers,
   beltPouch,
   quiverBack,
+  armorPlate,
+  armorChain,
+  armorHalfPlate,
+  armorScale,
+  armorStuddedLeather,
+  armorLeather,
+  armorPadded,
+  armorHide,
 ];

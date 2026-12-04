@@ -1,3 +1,19 @@
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * SHARED UTILITY: Multiple systems rely on these exports.
+ *
+ * Last Sync: 24/11/2026, 18:08:39
+ * Dependents: components/DesignPreview/steps/CharacterEngine6Studio.tsx, components/DesignPreview/steps/Engine6StudioInspector.tsx, components/DesignPreview/steps/Engine6StudioToolbar.tsx, components/DesignPreview/steps/engine6StudioConfig.ts, systems/entities3d/character/wildkinMetaHumanAdapter.ts, systems/entities3d/three/assembleEntity.ts
+ * Imports: 13 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 // ============================================================================
 // FILE HEADER
 // ============================================================================
@@ -76,7 +92,17 @@ export * from './wildkinMetaHumanAdapter';
 export interface CharacterDebugOverlayOptions {
   showSkeleton?: boolean;
   showLandmarks?: boolean;
+  /** The anatomical contract's capsules (procedural bodies). */
   showColliders?: boolean;
+  /** The fitted CLOTH collider shell — the shapes the garment solver tests
+   * against, drawn as a grid over the body. Only handles that own cloth
+   * colliders (the Wildkin M5 adapter) can answer it. */
+  showColliderShell?: boolean;
+  /** The EXACT shells: one lattice per drawn surface (the body skin, and each
+   * garment as its own layer), sampled from that surface's own mesh, so the
+   * grid lies on what is drawn instead of on a fitted approximation of it.
+   * Only handles that own a skinned GLB (the Wildkin M5 adapter) can answer it. */
+  showSkinShell?: boolean;
   showCrossSectionSlice?: boolean;
   crossSectionTorsoU?: number;
   wireframe?: boolean;
@@ -123,8 +149,8 @@ export interface ProceduralCharacterHandle {
    * `'motionbricks'` motion is active. Does not switch motions by itself.
    */
   setExternalMotionClip(clip: ExternalMotionClip | null): void;
-  /** Overrides 5-digit hand pose (`open` | `relaxed` | `fist` | `grasp`). */
-  setHandPose(mode?: HandPoseMode): void;
+  /** Overrides 5-digit hand pose (`open` | `relaxed` | `fist` | `grasp`), optionally per side `(left, right)`. */
+  setHandPose(mode?: HandPoseMode, rightMode?: HandPoseMode): void;
   /** Advances animation by `dtSec`. */
   tick(dtSec: number): MotionEvaluationResult;
   /** Seeks deterministically to `timeSec` for frame-by-frame scrubbing & capture. */
@@ -628,9 +654,13 @@ function finalizeCharacterHandle(
       motionController.setExternalClip(clip);
     },
 
-    setHandPose(mode?: HandPoseMode): void {
-      motionController.setHandPoseOverride(mode);
-      motionController.applyAtTime(elapsedSec, 0);
+    setHandPose(mode?: HandPoseMode, rightMode?: HandPoseMode): void {
+      if (arguments.length <= 1) {
+        motionController.setHandPoseOverride(mode);
+      } else {
+        motionController.setHandPoseOverride(mode, rightMode);
+      }
+      motionController.applyAtTime(elapsedSec, 0.25);
     },
 
     tick(dtSec: number): MotionEvaluationResult {

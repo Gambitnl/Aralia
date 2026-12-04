@@ -42,8 +42,36 @@ const HUMAN_SKINS = ['#8d5524', '#c68642', '#e0ac69', '#f1c27d', '#ffdbac', '#ff
 const COMMON_EYES = ['#3b2f2a', '#4a5e2e', '#33506e', '#6e5433'];
 const HUMAN_HAIR = ['#1a1009', '#3b2314', '#6b3a1f', '#a0522d', '#c8a060', '#d4c4a0'];
 
+/**
+ * Race appearance customizer (2026-11-05): hair colors for the species that
+ * grow hair. The human carried hairTones inline; every other hair-growing
+ * species had none, so its hair color fell back to the skin and the
+ * customizer could offer nothing. One table, applied by profile(), keeps
+ * the per-species entries below untouched. A species absent here is
+ * hairless (dragonborn, lizardfolk, birds, constructs, fur-coated beastfolk)
+ * and offers no hair, beard or hair-color choice.
+ */
+const HAIR_TONES_BY_PROFILE: Record<string, string[]> = {
+  elf: ['#1a1009', '#3b2314', '#c8a060', '#e8dcc0', '#8a7a62', '#2e3a4a'],
+  halfElf: HUMAN_HAIR,
+  dwarf: ['#1a1009', '#3b2314', '#8a3a1f', '#a0522d', '#c8a060', '#b0b0b0'],
+  halfling: HUMAN_HAIR,
+  gnome: ['#3b2314', '#a0522d', '#e8dcc0', '#b0b0b0', '#5a3a6a', '#2e5a4a'],
+  goliath: ['#1a1009', '#2b2b30', '#6a6a70', '#b0b0b0'],
+  orcish: ['#1a1009', '#2b2b30', '#3b2314', '#5a1a1a'],
+  goblinoid: ['#1a1009', '#2b2b30', '#3b2314'],
+  hobgoblin: ['#1a1009', '#2b2b30', '#3b2314', '#5a1a1a'],
+  tiefling: ['#1a1009', '#2e1a3a', '#5a1a1a', '#8a2a4a', '#3a1a5a', '#e8dcc0'],
+  aasimar: ['#e8dcc0', '#f1e4b8', '#c8a060', '#d9c46a', '#b0b0b0', '#3b2314'],
+  genasi: ['#2e3a4a', '#4a6a8a', '#8a4a2a', '#c8a060', '#e8dcc0', '#1a1009'],
+  gith: ['#1a1009', '#2b2b30', '#5a5a40'],
+  feyfolk: ['#8a4a8a', '#4a8a6a', '#c8a060', '#e8dcc0', '#3b2314'],
+  planar: HUMAN_HAIR,
+};
+
 function profile(p: SpeciesProfile): SpeciesProfile {
-  return p;
+  const hairTones = p.hairTones ?? HAIR_TONES_BY_PROFILE[p.id];
+  return hairTones ? { ...p, hairTones } : p;
 }
 
 export const SPECIES_PROFILES: Record<string, SpeciesProfile> = Object.fromEntries(
