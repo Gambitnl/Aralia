@@ -191,6 +191,7 @@ function unchangedFixtureUnions(files) {
 
 test('WF283: existing task member premises cannot bypass the partition gate or grant quoted files', () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+  ensureRepoScratch(root);
   const dir = fs.mkdtempSync(path.join(root, '.agent/scratch/wf283-task-'));
   try {
     const file = path.relative(root, path.join(dir, 'vocabulary.ts')).replaceAll('\\', '/');
@@ -952,6 +953,7 @@ test('WF256: conceptual surfaces use current quote evidence and still require al
     fs.writeFileSync(path.join(root, 'detail.ts'), 'export const Detail = () => sharedBonus();\n');
     // Absolute root tokens are normalized by the existing task path checker;
     // citation files remain repository-relative, under ignored disposable proof.
+    ensureRepoScratch(hereRoot(), '.agent/scratch/wfg256');
     const sourceRoot = fs.mkdtempSync(path.resolve(hereRoot(), '.agent/scratch/wfg256/concept-test-'));
     const relative = path.relative(hereRoot(), sourceRoot).replace(/\\/g, '/');
     try {
@@ -974,6 +976,13 @@ test('WF256: conceptual surfaces use current quote evidence and still require al
 });
 
 function hereRoot() { return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'); }
+
+// GG-664: a fresh clone has no gitignored `.agent/scratch` (nor the nested
+// fixture folder), and mkdtemp does not create parents. Create the disposable
+// in-repo root the guards require so the premise under test is reachable on CI.
+function ensureRepoScratch(repoRoot, relative = '.agent/scratch') {
+  fs.mkdirSync(path.join(repoRoot, relative), { recursive: true });
+}
 
 test('WF256: actual partition, seed and dispatch reject title-only omissions with GET requests only', async () => {
   const requests = [], server = createServer((request, response) => {
