@@ -417,7 +417,8 @@ Cold source adoption is now verified. Fresh native observation showed primary
 5192 at Main Menu with Continue19:16. Only its owned30024 terminal was stopped;
 replacement24932 started2026-11-08T19:51:18.0791700+01:00, exec63466, with the
 same private optimizer cache and no-watch mode. A bounded HTTP200 source read
-verifies short labels and stable row keys, SHA3f0ed6dc93b388f4f569cea5d08fdcc83a1db758e6ad688785a3787cb0f6f255.
+verifies short labels and stable row keys. The commit digest this replay
+observed is 3f0ed6dc93b388f4f569cea5d08fdcc83a1db758e6ad688785a3787cb0f6f255.
 The fresh normal page reload still shows Continue19:16. No Continue, 3D context,
 save overwrite, peer restart or GPU takeover was performed. The environment
 registry now carries this PID, exact start identity and protected cold state.
