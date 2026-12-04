@@ -24,6 +24,15 @@ import {
   withSeededTasks,
 } from './orchestrate.mjs';
 
+// GG-664: a fresh clone has no gitignored `.agent/scratch`, and mkdtemp does not
+// create parents, so these in-repo fixtures create the sanctioned scratch root
+// themselves. CI failed here with ENOENT while a workstation passed only because
+// an earlier test had already created the directory. The citation read still
+// requires the physical in-repo path, so the guard keeps its full strength.
+function ensureRepoScratch(repoRoot, relative = '.agent/scratch') {
+  fs.mkdirSync(path.join(repoRoot, relative), { recursive: true });
+}
+
 const plan = {
   wave: 'demo',
   pet: 'gf-sd',
@@ -55,6 +64,7 @@ test('WF283: packet member declarations refuse unavailable source and retain wor
 
 test('WF283: quoted command and count members never authorize verification or create measurement obligations', () => {
   const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+  ensureRepoScratch(repo);
   const dir = fs.mkdtempSync(path.join(repo, '.agent/scratch/wf283-reference-'));
   try {
     const file = path.relative(repo, path.join(dir, 'labels.ts')).replaceAll('\\', '/');
@@ -75,6 +85,7 @@ test('WF283: quoted command and count members never authorize verification or cr
 test('WF283: incorrect packet members refuse native seed before mutations; verified records persist in tasks and all prompts', async () => {
   const { seedPlan } = await import('./orchestrate.mjs');
   const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+  ensureRepoScratch(repo);
   const sourceDir = fs.mkdtempSync(path.join(repo, '.agent/scratch/wf283-seed-'));
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-member-seed-'));
   const app = createAgoraServer({ dir: path.join(root, 'server'), seatRosterPath: null });
@@ -119,6 +130,7 @@ test('WF283: incorrect packet members refuse native seed before mutations; verif
     const launch = await checkPacketLaunchLocks(candidate, packet, { taskId: task.id });
     assert.equal(launch.ok, false); assert.equal(launch.checkedTasks, 1); assert.match(launch.errors.join('\n'), /member mismatch.*WF-G283/);
     const planFile = path.join(sourceDir, 'plan.json'); fs.writeFileSync(planFile, JSON.stringify(candidate));
+    ensureRepoScratch(repo, '.agent/scratch/orchestrate');
     const seedPath = path.join(repo, '.agent/scratch/orchestrate', 'seed-member-fixture.json');
     assert.equal(fs.existsSync(seedPath), false, 'never overwrite an existing wave seed map');
     fs.writeFileSync(seedPath, JSON.stringify(seeded));
