@@ -1637,7 +1637,7 @@ export async function assembleWildkinMetaHumanCharacter(
         ? [bodyMesh, ...wornMeshes, hairMesh]
         : [bodyMesh, ...wornMeshes];
       const { built, garment } = withNeutralBakePose(() => {
-        const b = buildWildkinCape(bodyMesh, spec.heightM, wornMeshes, root.matrixWorld);
+        const b = buildWildkinCape(bodyMesh, spec.heightM, wornMeshes, root.matrixWorld, { length: 'knee' });
         const g =
           clothCapeEngine === 'jolt'
             ? new JoltClothGarment(b.panel, bodyMesh, b.colliders, root, {
