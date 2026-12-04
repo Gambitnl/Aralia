@@ -130,8 +130,9 @@ function requestUrl(url, { timeoutMs = DEFAULT_TIMEOUT_MS, readBody = false } = 
 // Vite raw-module decoding and freshness comparison
 // ============================================================================
 // A `?raw` request returns a tiny JavaScript wrapper whose default export is the
-// exact file text. We accept only that one string literal and evaluate it in an
-// empty VM context. This avoids comparing Vite's transformed imports while
+// exact file text. We accept one quoted string or static template literal and
+// evaluate it in an empty VM context. Template expressions are refused before
+// evaluation. This avoids comparing Vite's transformed imports while
 // still proving that the server read the current checkout bytes.
 // ============================================================================
 
@@ -143,7 +144,7 @@ function decodeViteRawModule(body) {
 
   const start = prefix[0].length;
   const quote = body[start];
-  if (quote !== '"' && quote !== "'") {
+  if (quote !== '"' && quote !== "'" && quote !== '`') {
     throw new Error('Vite raw-module wrapper did not start with a string literal');
   }
 
@@ -158,6 +159,11 @@ function decodeViteRawModule(body) {
     if (character === '\\') {
       escaped = true;
       continue;
+    }
+    // Vite/esbuild may choose a backtick for long or CRLF raw source. Only
+    // its text form is allowed: even an empty VM must not run interpolation.
+    if (quote === '`' && character === '$' && body[index + 1] === '{') {
+      throw new Error('Vite raw-module template interpolation is not source text');
     }
     if (character === quote) {
       end = index;

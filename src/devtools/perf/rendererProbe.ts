@@ -88,9 +88,9 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 18/10/2026, 14:31:23
- * Dependents: components/DesignPreview/steps/EarthGolemImg2ThreeScene.tsx, components/World3D/water/riverPerformanceHeatmap.ts, devtools/perf/PerfOverlayHost.tsx, devtools/perf/PerfProbe.tsx, devtools/perf/index.ts, devtools/perf/staple.ts, devtools/perf/viewCoverage.ts
- * Imports: 9 files
+ * Last Sync: 07/11/2026, 03:30:24
+ * Dependents: App.tsx, components/DesignPreview/steps/EarthGolemImg2ThreeScene.tsx, components/World3D/water/riverPerformanceHeatmap.ts, devtools/perf/PerfOverlayHost.tsx, devtools/perf/PerfProbe.tsx, devtools/perf/index.ts, devtools/perf/staple.ts, devtools/perf/viewCoverage.ts
+ * Imports: 14 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -99,12 +99,17 @@
  */
 // @dependencies-end
 
-import { acquirePerfSession, releasePerfSession, uniquePerfSessionId } from './perfRegistry';
+import { acquirePerfSession, releasePerfSession, uniquePerfSessionId, getPerfSession, getPerfSessions } from './perfRegistry';
+import { PAGE_PERF_ID } from './pageFrameProbe';
 import { PassGpuTimer } from './gpuTimer';
 import { WebGpuPassTimer, type PassClock } from './webGpuTimer';
 import { takeInventory, trianglesOf, type CameraLike, type InventoryInput } from './sceneInventory';
 import { browserParts, type LoafLike } from './diagnose';
-import { installMessageWorkProbe } from './pageWorkProbe';
+import { connectPageMessageWork, connectPageMicrotaskWork } from './pageMessageBridge';
+import { installTimerWorkProbe } from './timerWorkProbe';
+import { connectNamedWork } from './namedSyncWork';
+import { installInputWorkProbe } from './inputWorkProbe';
+import { installRenderWorkProbe } from './renderWorkProbe';
 import { recordPerfOverhead } from './perfOverhead';
 import { isPerfMeasurementEnabled, subscribePerfMeasurement } from './perfControl';
 import {
@@ -226,11 +231,14 @@ interface OpenCall {
   childTally: DrawTally;
   /** Upload and compile ms inside this call and not inside a child. */
   innerCost: number;
+  /** Initial clock setup is inside the legacy draw span, before the method. */
+  timerSetupMs: number;
 }
 
 /** Everything the probe knows about one renderer. */
 interface Track {
   renderer: RendererLike;
+  objectWork: ReturnType<typeof installRenderWorkProbe>;
   claim: Claim | null;
   session: PerfSession | null;
   sessionId: string | null;
@@ -264,6 +272,8 @@ interface Track {
   sinceLastInner: number;
   costs: FrameCosts;
   slowBufferWrites: { ms: number; note: string }[];
+  /** At most three slow-call phase descriptions for this exact frame. */
+  phaseNotes: { wallMs: number; note: string }[];
   nextSlowBufferWrites: { ms: number; note: string }[];
   /** Costs that happened in the NEXT frame's callback before its first call. */
   nextCosts: FrameCosts;
@@ -293,6 +303,11 @@ const objectIds = new WeakMap<object, number>();
 let nextObjectId = 1;
 
 let installed = false;
+let releaseInputWork: (() => void) | null = null;
+function observeInputWork(): void {
+  if (!releaseInputWork && isPerfMeasurementEnabled()) releaseInputWork = installInputWorkProbe(
+    (name,start,end) => recordPageCallback(name,start,end,'event'), isPerfMeasurementEnabled);
+}
 let sweepTimer: ReturnType<typeof setInterval> | null = null;
 let webGpuClassRequested = false;
 /** Above zero while the probe draws for itself; its own calls are not measured. */
@@ -333,7 +348,16 @@ function idOf(o: object): number {
  * Run `callback` as one animation-frame callback. The wrapped
  * `requestAnimationFrame` calls this; tests call it directly.
  */
-function runAsAnimationFrame(time: number, callback: (time: number) => void): void {
+/** Share the actual callback observation with the page meter as well as each
+ * renderer. Previously a 35ms callback could be known to 3D but unexplained on
+ * the whole-page view because Chrome reports only long frames over 50ms. */
+function recordPageCallback(name: string, start: number, end: number, source: 'animation' | 'event'): void {
+  const page = getPerfSession(PAGE_PERF_ID);
+  page?.recordPageWork(name,start,end,source);
+  for (const t of measured) if (t.session && t.session !== page) t.session.recordPageWork(name,start,end,source);
+}
+
+function runAsAnimationFrame(time: number, callback: (time: number) => void, requestedAt?: number): void {
   if (!isPerfMeasurementEnabled()) { callback(time); return; }
   lastRafTime = time;
   rafCallbackStart = performance.now();
@@ -347,19 +371,21 @@ function runAsAnimationFrame(time: number, callback: (time: number) => void): vo
     // The script after the last draw is part of the frame's CPU work. Only
     // the callback's end says where that work stopped.
     const callbackEnded = performance.now();
-    if (touchedInCallback.size) {
+    const rendered = touchedInCallback.size > 0;
+    if (rendered) {
       const end = callbackEnded;
       for (const t of touchedInCallback) {
         t.callbackEnd = end;
         t.callbackEndKey = t.frameKey;
         t.session?.recordRenderWindow(callbackStarted,end);
+        if (requestedAt !== undefined) t.session?.recordAnimationWait(requestedAt,callbackStarted);
       }
       touchedInCallback.clear();
     }
     // Other page animation callbacks can delay this canvas even below Chrome's
     // long-frame threshold. The matched timeline removes this canvas's own
     // callbacks, so these observations never add rendering a second time.
-    for (const t of measured) t.session?.recordPageWork('Animation callback: '+(callback.name || 'unnamed'),callbackStarted,callbackEnded,'animation');
+    recordPageCallback('Animation callback: '+(callback.name || 'unnamed')+(rendered ? ' (includes scene rendering)' : ''),callbackStarted,callbackEnded,'animation');
   }
 }
 
@@ -398,6 +424,16 @@ function trackFor(renderer: RendererLike): Track {
   if (!t) {
     t = {
       renderer,
+      objectWork: installRenderWorkProbe(renderer, isPerfMeasurementEnabled, undefined, () => {
+        const active = tracks.get(renderer);
+        // The top entry is this helper's own render. Read the nearest enclosing
+        // render's captured pass name; never infer a caller from a target size.
+        if (active) for (let i=active.stack.length-2;i>=0;i--) {
+          const parent=active.stack[i];
+          if (parent.kind==='render') return active.passes[parent.pass]?.name ?? null;
+        }
+        return null;
+      }),
       claim: null,
       session: null,
       sessionId: null,
@@ -425,6 +461,7 @@ function trackFor(renderer: RendererLike): Track {
       sinceLastInner: 0,
       costs: { ...ZERO_COSTS },
       slowBufferWrites: [], nextSlowBufferWrites: [],
+      phaseNotes: [],
       nextCosts: { ...ZERO_COSTS },
       nextPreInner: 0,
       disposed: false,
@@ -536,6 +573,12 @@ function finishFrame(t: Track): void {
   }
   t.lastHeapMB = heap;
 
+  // Existing upload/compile/heap evidence keeps its place in the bounded log.
+  // New phase context uses the remaining note slots, largest span first.
+  notes.push(...t.phaseNotes.map(x => x.note));
+
+  s.recordRenderWork(t.objectWork.take(), t.objectWork.supported);
+  recordPerfOverhead('probe', t.objectWork.takeOverhead());
   s.recordFrameParts(parts, costs, notes);
   s.recordCpuFrame(Math.max(0, cpuEnd - t.cpuStart));
   t.windows.push({ id: t.frameId, start: t.cpuStart, end: cpuEnd });
@@ -562,6 +605,7 @@ function startFrame(t: Track, key: number, now: number): void {
   t.sinceLastInner = 0;
   t.costs = t.nextCosts;
   t.slowBufferWrites = t.nextSlowBufferWrites;
+  t.phaseNotes = [];
   t.nextSlowBufferWrites = [];
   t.preInner = t.nextPreInner;
   t.nextCosts = { ...ZERO_COSTS };
@@ -730,6 +774,7 @@ function openPass(t: Track, kind: PassKind, method: string, args: unknown[]): Op
     childWall: 0,
     childTally: zeroTally(),
     innerCost: 0,
+    timerSetupMs: 0,
   };
   if (kind === 'render' && args[0] && typeof args[0] === 'object') {
     const scene = args[0] as ObjectLike;
@@ -761,10 +806,16 @@ function beforeCall(t: Track, kind: PassKind, method: string, args: unknown[]): 
   }
   const call = openPass(t, kind, method, args);
   t.stack.push(call);
-  if (t.timer && t.frameId >= 0) t.timer.begin(t.frameId, call.pass);
+  if (t.timer && t.frameId >= 0) {
+    // Measure the existing setup in place. Moving it would alter the legacy
+    // draw boundary; these clocks add context without rebasing any totals.
+    const began = performance.now();
+    try { t.timer.begin(t.frameId, call.pass); }
+    finally { call.timerSetupMs = Math.max(0, performance.now() - began); }
+  }
 }
 
-function afterCall(t: Track): void {
+function afterCall(t: Track, methodMs?: number): void {
   const call = t.stack.pop();
   if (!call) return;
   const end = performance.now();
@@ -782,6 +833,16 @@ function afterCall(t: Track): void {
     points: add(post.points, call.pre.points),
   };
   const p = t.passes[call.pass];
+  // Preserve the original draw cost below. Only unusually slow calls/setup
+  // retain phase evidence; method time can contain nested render/probe work
+  // and synchronous waiting, so these readings must not be added as CPU work.
+  if (methodMs !== undefined && (wall >= 100 || call.timerSetupMs >= 1)
+    && (t.phaseNotes.length < 3 || wall > t.phaseNotes[t.phaseNotes.length - 1].wallMs)) {
+    const otherMs = Math.max(0,wall-call.timerSetupMs-methodMs);
+    t.phaseNotes.push({wallMs:wall,note:`Renderer phases (${p.name}): setup ${call.timerSetupMs.toFixed(1)} ms before method; method ${methodMs.toFixed(1)} ms; other span ${otherMs.toFixed(1)} ms (nested, not additive).`});
+    t.phaseNotes.sort((a,b)=>b.wallMs-a.wallMs);
+    t.phaseNotes.length = Math.min(3,t.phaseNotes.length);
+  }
   p.cpuMs = Math.max(0, wall - call.childWall - call.innerCost);
   p.drawCalls = Math.max(0, delta.drawCalls - call.childTally.drawCalls);
   p.triangles = Math.max(0, delta.triangles - call.childTally.triangles);
@@ -1017,12 +1078,41 @@ function attachBufferedBrowserReports(t: Track, s: PerfSession, rec: { startMs: 
 }
 
 let longFrameObserver: PerformanceObserver | null = null;
+let longTaskObserver: PerformanceObserver | null = null;
+
+/** Detailed frame reports omit some activity. Keep the task envelope too,
+ * including microtask checkpoints, but give existing detailed scopes priority.
+ * A task envelope is elapsed activity, not a measured function or CPU cause. */
+function recordBrowserTask(entry: PerformanceEntry): void {
+  for (const session of getPerfSessions()) {
+    if (browserCoverage==='longtask') session.setBrowserCoverage('longtask');
+    session.recordPageWork('Long main-thread task (source unavailable)',entry.startTime,entry.startTime+entry.duration,'task');
+  }
+}
+
+function observeParallelLongTasks(supported: readonly string[]): void {
+  // Without LoAF support the existing fallback below already observes tasks.
+  if (longTaskObserver || !supported.includes('long-animation-frame') || !supported.includes('longtask')) return;
+  let observer: PerformanceObserver | null = null;
+  try {
+    observer = new PerformanceObserver(list => {
+      if (!isPerfMeasurementEnabled()) return;
+      const began=performance.now();
+      try { for (const entry of list.getEntries()) recordBrowserTask(entry); }
+      catch { /* Optional observer reporting must not disrupt the application. */ }
+      finally { recordPerfOverhead('long-task observer',Math.max(0,performance.now()-began)); }
+    });
+    observer.observe({type:'longtask',buffered:false});
+    longTaskObserver=observer;
+  } catch { observer?.disconnect(); /* LoAF can still supply detailed evidence. */ }
+}
 let browserCoverage: 'long-animation-frame' | 'longtask' | 'unavailable' = 'unavailable';
 
 function observeLongFrames(): void {
-  if (!isPerfMeasurementEnabled() || longFrameObserver) return;
-  if (typeof PerformanceObserver === 'undefined') return;
+  if (!isPerfMeasurementEnabled() || typeof PerformanceObserver === 'undefined') return;
   const supported=PerformanceObserver.supportedEntryTypes ?? [];
+  observeParallelLongTasks(supported);
+  if (longFrameObserver) return;
   const entryType=supported.includes('long-animation-frame')?'long-animation-frame':supported.includes('longtask')?'longtask':null;
   if (!entryType) return;
   try {
@@ -1032,7 +1122,7 @@ function observeLongFrames(): void {
       for (const entry of list.getEntries()) {
         const e = entry as unknown as LoafLike;
         if (entryType === 'longtask') {
-          for (const t of measured) t.session?.recordPageWork('Long main-thread task (source unavailable)',e.startTime,e.startTime+e.duration,'task');
+          recordBrowserTask(entry);
           continue;
         }
         loafBuffer.push(e);
@@ -1045,7 +1135,7 @@ function observeLongFrames(): void {
     browserCoverage = entryType;
     for (const t of measured) t.session?.setBrowserCoverage(browserCoverage);
   } catch {
-    browserCoverage = 'unavailable';
+    browserCoverage = longTaskObserver ? 'longtask' : 'unavailable';
     for (const t of measured) t.session?.setBrowserCoverage(browserCoverage);
     /* an older browser or denied observer: the remainder keeps its honest name */
   }
@@ -1196,6 +1286,8 @@ function detach(t: Track): void {
   t.frameKey = null;
   t.frameId = -1;
   t.stack.length = 0;
+  t.objectWork.take();
+  t.objectWork.takeOverhead();
   t.scenes.clear();
   t.cameraUse.clear();
   measured.delete(t);
@@ -1219,8 +1311,10 @@ function startSweep(): void {
 // Re-enabling attaches fresh sessions on the next native draw. Existing wrappers
 // remain installed with a cheap conditional so measurements can resume safely.
 subscribePerfMeasurement(() => {
-  if (isPerfMeasurementEnabled()) { if (installed) observeLongFrames(); return; }
+  if (isPerfMeasurementEnabled()) { if (installed) { observeLongFrames(); observeInputWork(); } return; }
+  releaseInputWork?.(); releaseInputWork = null;
   longFrameObserver?.disconnect(); longFrameObserver = null; browserCoverage = 'unavailable';
+  longTaskObserver?.disconnect(); longTaskObserver = null;
   for (const t of [...measured]) detach(t);
   if (sweepTimer !== null) { clearInterval(sweepTimer); sweepTimer = null; }
   loafBuffer.length = 0;
@@ -1283,7 +1377,7 @@ function wrapMethod(owner: Record<string, unknown>, name: string, mode: 'call' |
       } finally {
         const probeAfterStart = performance.now();
         try {
-          afterCall(t);
+          afterCall(t, Math.max(0, probeAfterStart - probeStarted - probeBeforeMs));
         } catch {
           /* a counter read failed; the frame still drew */
         } finally {
@@ -1412,8 +1506,9 @@ function wrapAnimationFrames(): void {
   const native = window.requestAnimationFrame as unknown as Wrappable;
   if (typeof native !== 'function' || native[WRAPPED]) return;
   const wrapped = function (callback: FrameRequestCallback): number {
+    const requestedAt = performance.now();
     return (native as unknown as typeof window.requestAnimationFrame).call(window, (time: number) =>
-      runAsAnimationFrame(time, callback),
+      runAsAnimationFrame(time, callback, requestedAt),
     );
   } as unknown as Wrappable;
   wrapped[WRAPPED] = true;
@@ -1436,10 +1531,34 @@ export function installPerfAutoProbe(): void {
   listenForWebGlRenderers();
   watchWebGpuContexts();
   wrapAnimationFrames();
-  installMessageWorkProbe((name,start,end)=>{
-    for (const t of measured) t.session?.recordPageWork(name,start,end,'event');
+  // The development HTML entry installs this small hook before React imports.
+  // Reuse it rather than wrapping cached scheduler callbacks a second time.
+  connectPageMessageWork({report:(name,start,end)=>{
+    recordPageCallback(name,start,end,'event');
+  },enabled:isPerfMeasurementEnabled});
+  installTimerWorkProbe((name,start,end)=>{
+    recordPageCallback(name,start,end,'event');
   },isPerfMeasurementEnabled);
+  // Optional application scopes share this timeline; the thin producer bridge
+  // cannot import the renderer/overlay bundle into the application's first page.
+  connectNamedWork({
+    enabled: isPerfMeasurementEnabled,
+    report: (name,start,end) => {
+      for (const session of getPerfSessions()) session.recordOperation(name,end-start,end);
+    },
+    overhead: ms => recordPerfOverhead('probe',ms),
+  });
+  // Explicit microtasks can consume a full budget without reaching the browser's
+  // 50 ms reporting threshold. Keep their execution on the shared exclusive timeline.
+  // React also caches queueMicrotask at import time. Connect the early hook
+  // instead of installing a second wrapper after that cache already exists.
+  connectPageMicrotaskWork({
+    report:(name,start,end)=>recordPageCallback(name,start,end,'event'),
+    enabled:isPerfMeasurementEnabled,
+    overhead:ms=>recordPerfOverhead('probe',ms),
+  });
   observeLongFrames();
+  observeInputWork();
   // For a capture rig: the browser's long-frame reports the probe holds.
   const api = (window as unknown as { __araliaPerf?: Record<string, unknown> }).__araliaPerf;
   // For a capture rig: the live scenes a surface drew lately, with the camera

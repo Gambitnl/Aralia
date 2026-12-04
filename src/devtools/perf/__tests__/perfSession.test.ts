@@ -6,7 +6,7 @@
  * happened on screen. They also pin the renderer read, because three ships two
  * renderers whose counters do not share field names.
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { PerfSession, classifyBottleneck } from '../perfSession';
 import {
   acquirePerfSession,
@@ -17,6 +17,103 @@ import {
   clearPerfSessions,
   setPerfSceneDiagnostics,
 } from '../perfRegistry';
+
+describe('trace-clock correlation',()=>{
+  it('reports document-relative frame and snapshot clocks without inventing native causes',()=>{
+    const s=new PerfSession('trace-clock','Trace clock');
+    expect(s.snapshot(90).clock?.lastFrameAtMs).toBeNull();
+    s.frame(100);s.frame(150);
+    const snapshot=s.snapshot(175);
+    expect(snapshot.clock).toEqual({timeOriginMs:performance.timeOrigin,snapshotAtMs:175,lastFrameAtMs:150});
+    const spy=vi.spyOn(s,'snapshot').mockReturnValue(snapshot);
+    try {
+      expect(s.report()).toContain('snapshot 175.000 page ms; last completed frame 150.000 page ms');
+      expect(s.report()).toContain('does not identify uncovered causes');
+      snapshot.clock!.timeOriginMs=null;
+      expect(s.report()).toContain('time origin unavailable');
+    } finally {spy.mockRestore();}
+  });
+});
+
+describe('report sampling labels',()=>{
+  it('keeps live frame accounting on the same completed-frame window as FPS between polls',()=>{
+    const s=new PerfSession('matched-anchor','Matched anchor');s.frame(100);
+    let start=100;
+    for(const end of [300,400,500,600,700,800,900,1000,1100]){
+      s.recordRenderWindow(start,start+20);s.frame(end);start=end;
+    }
+    // The oldest 200 ms interval must not leave only the accounting window
+    // while the FPS label still includes it. No new frame has completed.
+    const snapshot=s.snapshot(1301);
+    expect(snapshot.live).toBe(true);expect(snapshot.frame.samples).toBe(9);
+    expect(snapshot.attribution?.frames).toBe(snapshot.frame.samples);
+    expect(snapshot.attribution?.meanFrameMs).toBeCloseTo(snapshot.frame.meanMs,6);
+    expect(snapshot.attribution?.callbackMs).toBe(20);
+    expect(snapshot.attribution!.callbackMs+snapshot.attribution!.unknownMs).toBeCloseTo(snapshot.frame.meanMs,6);
+    // Stop/held evidence still ages against wall time rather than being pinned
+    // forever to the final draw; existing bounded recent evidence handles it.
+    expect(s.snapshot(3000).attribution).toBeNull();
+  });
+  it('reports clock differences without attributing them to display waits or spare capacity',()=>{
+    const s=new PerfSession('labels','Labels');s.frame(100);s.recordCpuFrame(30);s.frame(150);
+    s.recordGpu([{frame:1,ms:5}]);
+    const snapshot=s.snapshot(150);
+    snapshot.vsync={...snapshot.vsync,locked:true,hz:60,intervalMs:1000/60,refreshesPerFrame:3,lockedShare:1};
+    const spy=vi.spyOn(s,'snapshot').mockReturnValue(snapshot);
+    try {
+      const report=s.report();
+      expect(report).not.toMatch(/^  wait /m);
+      expect(report).toContain('not spare frame capacity');
+      expect(report).not.toContain('waiting for the display');
+      snapshot.vsync={...snapshot.vsync,locked:false};
+      expect(s.report()).toContain('work, scheduling and waiting shares remain unresolved');
+      expect(s.report()).not.toContain('frame time is the work itself');
+    } finally {spy.mockRestore();}
+  });
+});
+
+describe('recent slow evidence during held drawing',()=>{
+  it('keeps bounded owned notes for the latest slow callback when five worse historical frames displace it',()=>{
+    const s=new PerfSession('latest-notes','Latest notes');let at=100;s.frame(at);
+    const costs=s.snapshot(at).costs.lastSecond;
+    for(const delta of [2000,3000,4000,5000,6000]){
+      s.recordCpuFrame(70);s.recordFrameParts([],costs,['older callback'],at);at+=delta;s.frame(at);
+    }
+    const notes=Array.from({length:10},(_,i)=>'latest note '+i),expected=notes.slice(0,8);
+    s.recordCpuFrame(50);s.recordFrameParts([],costs,notes,at);at+=1500;s.frame(at);
+    const reading=s.snapshot(at+200);
+    expect(reading.severeFrames).toHaveLength(5);
+    expect(reading.severeFrames!.some(frame=>frame.atMs===at)).toBe(false);
+    expect(reading.recentSlowFrame?.notes).toEqual(expected);
+    notes[0]='caller mutation';reading.recentSlowFrame!.notes![1]='snapshot mutation';
+    expect(s.snapshot(at+200).recentSlowFrame?.notes).toEqual(expected);
+    expect(s.snapshot(at+10001).recentSlowFrame).toBeUndefined();
+  });
+
+  it('retains a measured slow interval after live timeout, with bounded age and no mutation leak',()=>{
+    const s=new PerfSession('retained','Retained');s.frame(100);s.recordCpuFrame(30);s.frame(150);
+    const snapshot=s.snapshot(750);
+    expect(snapshot.live).toBe(false);
+    expect(snapshot.recentSlowFrame).toMatchObject({atMs:150,ageMs:600,frameMs:50,cpuMs:30,unclassifiedGap:false});
+    snapshot.recentSlowFrame!.parts.push({name:'foreign',ms:99});
+    expect(s.snapshot(750).recentSlowFrame!.parts).toEqual([]);
+    expect(s.snapshot(10151).recentSlowFrame).toBeUndefined();
+  });
+
+  it('keeps an excluded one-second gap visible without putting it into rolling FPS, then clears on recovery',()=>{
+    const s=new PerfSession('gap','Gap');s.frame(100);s.recordCpuFrame(75);s.frame(1600);
+    expect(s.snapshot(1600).frame.samples).toBe(0);
+    expect(s.snapshot(1600).recentSlowFrame).toMatchObject({frameMs:1500,cpuMs:75,unclassifiedGap:true});
+    s.frame(1616);expect(s.snapshot(1616).frame.fps).toBe(62.5);
+    expect(s.snapshot(2216).recentSlowFrame).toBeUndefined();
+  });
+
+  for(const clear of ['resetFrames','reset','suspend'] as const) it('does not retain stale slow evidence after '+clear,()=>{
+    const s=new PerfSession('clear','Clear');s.frame(100);s.frame(150);
+    expect(s.snapshot(750).recentSlowFrame).toBeDefined();
+    s[clear]();expect(s.snapshot(750).recentSlowFrame).toBeUndefined();
+  });
+});
 
 describe('matched page work',()=>{
   it('matches delayed browser reports and main-thread operations without counting worker execution',()=>{

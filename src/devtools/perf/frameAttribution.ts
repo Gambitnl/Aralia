@@ -33,6 +33,12 @@ export interface FrameAttributionReading {
   browserRenderingMs: number;
   unknownMs: number;
   browserCoverage: 'long-animation-frame' | 'longtask' | 'unavailable';
+  /** Largest uncovered intervals, on the same performance.now clock as callbacks. */
+  gaps?: { startMs: number; endMs: number; durationMs: number; frameMs: number; animationPendingMs?: number; frameHeartbeatAtMs?: number[];
+    /** Observed timer points around this hole; never idle duration or causal work. */
+    timerObservations?: { intervalMs: number; beforeMs?: number; afterMs?: number; insideCount: number; firstInsideMs?: number; lastInsideMs?: number } }[];
+  /** Heartbeats prove responsiveness at instants, never idle duration or GPU causation. */
+  responsiveness?: { intervalMs: number; framesWithHeartbeat: number; observedBeats: number };
   /** Exclusive portions after clipping to these frames and removing overlaps. */
   sources: { name: string; ms: number; source: WorkSource }[];
 }
@@ -64,20 +70,33 @@ function clipped(range: Range, frames: Range[]): Range[] {
     .filter(r => r.end > r.start);
 }
 function subtract(ranges: Range[], claimed: Range[]): Range[] {
-  let result = ranges;
-  for (const c of claimed) result = result.flatMap(r => {
-    if (c.end <= r.start || c.start >= r.end) return [r];
-    const rest: Range[] = [];
-    if (c.start > r.start) rest.push({start:r.start,end:c.start});
-    if (c.end < r.end) rest.push({start:c.end,end:r.end});
-    return rest;
-  });
+  // Both inputs come from union/clipped or this function and are ordered.
+  // Walk each claimed interval once instead of repeatedly rebuilding pieces.
+  const result: Range[] = [];
+  let claimIndex = 0;
+  for (const range of ranges) {
+    let start = range.start;
+    while (claimIndex < claimed.length && claimed[claimIndex].end <= start) claimIndex++;
+    let index = claimIndex;
+    while (index < claimed.length && claimed[index].start < range.end) {
+      const claim = claimed[index];
+      if (claim.start > start) result.push({start, end:Math.min(claim.start,range.end)});
+      start = Math.max(start,claim.end);
+      if (start >= range.end) break;
+      index++;
+    }
+    if (start < range.end) result.push({start,end:range.end});
+    claimIndex = index;
+  }
   return result;
 }
 
 export class FrameAttribution {
   private frames: Range[] = [];
   private callbacks: Range[] = [];
+  private animationWaits: Range[] = [];
+  private heartbeats: number[] = [];
+  private heartbeatIntervalMs = 0;
   private work: Work[] = [];
   private cutoff = 0;
   browserCoverage: FrameAttributionReading['browserCoverage'] = 'unavailable';
@@ -88,7 +107,22 @@ export class FrameAttribution {
     this.frames.push({start,end});
     if (this.frames.length > 180) this.frames.shift();
     this.callbacks = this.callbacks.filter(r => r.end > end-4000);
+    this.animationWaits = this.animationWaits.filter(r => r.end > end-4000);
+    this.heartbeats = this.heartbeats.filter(at => at > end-4000);
     this.work = this.work.filter(r => r.end > end-4000);
+  }
+  recordHeartbeat(at: number, intervalMs: number): void {
+    if (!Number.isFinite(at) || at < this.cutoff || !Number.isFinite(intervalMs) || intervalMs <= 0) return;
+    if (this.heartbeats.at(-1) === at) return;
+    this.heartbeatIntervalMs = intervalMs;
+    this.heartbeats.push(at);
+    if (this.heartbeats.length > 256) this.heartbeats.shift();
+  }
+  /** A pending animation request is observable; why the browser delayed it is not. */
+  recordAnimationWait(start: number, end: number): void {
+    if (!valid(start,end) || end <= this.cutoff) return;
+    this.animationWaits.push({start:Math.max(start,this.cutoff),end});
+    if (this.animationWaits.length > 360) this.animationWaits.shift();
   }
   recordCallback(start: number, end: number): void {
     if (!valid(start,end) || end <= this.cutoff) return;
@@ -149,12 +183,44 @@ export class FrameAttribution {
       row.ms += ms; sources.set(key,row);
     }
     const callbackMs = duration(callbacks);
+    // Keep the actual holes visible, rather than replacing unknown time with a
+    // guess about idle/GPU time. Late browser reports can fill these next poll.
+    const waits = union(this.animationWaits);
+    const frameBeats = frames.map(frame => this.heartbeats.filter(at => at > frame.start && at < frame.end));
+    const responsiveFrames = frameBeats.filter(beats => beats.length > 0).length;
+    const responsiveness = responsiveFrames > 0 ? { intervalMs:this.heartbeatIntervalMs,
+      framesWithHeartbeat:responsiveFrames, observedBeats:frameBeats.reduce((sum,beats)=>sum+beats.length,0) } : undefined;
+    const gaps: NonNullable<FrameAttributionReading['gaps']> = frames.flatMap((frame,index) => subtract([frame], claimed).map(gap => {
+      const pending = duration(waits.flatMap(wait=>clipped(wait,[gap])));
+      return { startMs:gap.start, endMs:gap.end, durationMs:gap.end-gap.start, frameMs:frame.end-frame.start,
+        ...(pending > 0 ? { animationPendingMs:pending } : {}),
+        // The timer's own callback is already claimed page work. These samples
+        // belong to the containing frame, not necessarily to this uncovered hole.
+        ...(frameBeats[index].length ? {frameHeartbeatAtMs:frameBeats[index].slice(0,2)} : {}) };
+    })).sort((a,b) => b.durationMs-a.durationMs).slice(0,5);
+    // Only the five retained holes need timer context. The first beats of a
+    // containing frame can be far from its hole; keep nearest outside points
+    // and observed inside points distinct. Future/reset evidence cannot qualify.
+    const beats = gaps.length ? [...new Set(this.heartbeats.filter(at => at <= now))] : [];
+    for (const gap of gaps) {
+      const points: NonNullable<typeof gap.timerObservations> = {intervalMs:this.heartbeatIntervalMs,insideCount:0};
+      for (const at of beats) {
+        if (at <= gap.startMs) points.beforeMs = Math.max(points.beforeMs ?? at,at);
+        else if (at >= gap.endMs) points.afterMs = Math.min(points.afterMs ?? at,at);
+        else {
+          points.insideCount++;
+          points.firstInsideMs = Math.min(points.firstInsideMs ?? at,at);
+          points.lastInsideMs = Math.max(points.lastInsideMs ?? at,at);
+        }
+      }
+      if (beats.length) gap.timerObservations = points;
+    }
     return { frames:count,windowMs,meanFrameMs:windowMs/count,
       callbackMs:callbackMs/count,outsideScriptMs:outside/count,browserRenderingMs:rendering/count,
       unknownMs:Math.max(0,windowMs-callbackMs-outside-rendering)/count,browserCoverage:this.browserCoverage,
-      sources:[...sources.values()].map(s=>({...s,ms:s.ms/count})).sort((a,b)=>b.ms-a.ms) };
+      gaps, responsiveness, sources:[...sources.values()].map(s=>({...s,ms:s.ms/count})).sort((a,b)=>b.ms-a.ms) };
   }
   clear(at = 0): void {
-    this.frames=[];this.callbacks=[];this.work=[];this.cutoff=Math.max(this.cutoff,at);
+    this.frames=[];this.callbacks=[];this.animationWaits=[];this.heartbeats=[];this.heartbeatIntervalMs=0;this.work=[];this.cutoff=Math.max(this.cutoff,at);
   }
 }

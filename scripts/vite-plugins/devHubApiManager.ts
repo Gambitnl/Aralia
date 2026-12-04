@@ -90,6 +90,11 @@ export const devHubApiManager = () => ({
       const { handleUrlInventoryRoutes } = await import('./devhub/urlInventoryRoutes.ts');
       if (await handleUrlInventoryRoutes(ctx)) return;
 
+      // Asset & Repo Visualizer API — serves live filesystem counts and byte
+      // totals across Aralia and Wildkin without coupling Vite's config graph.
+      const { handleAssetLensRoutes } = await import('./devhub/assetLensRoutes.ts');
+      if (await handleAssetLensRoutes(ctx)) return;
+
       const { handleAgentConfigRoutes } = await import('./devhub/agentConfigRoutes.ts');
       if (await handleAgentConfigRoutes(ctx)) return;
 

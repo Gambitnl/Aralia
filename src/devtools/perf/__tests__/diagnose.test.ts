@@ -426,8 +426,14 @@ describe('ranked matched frame causes',()=>{
     const d=summarizePerformance({...reading,attribution},16.67);
     expect(d.reasons?.[0]).toContain('Worker reply: riverLiveClient.ts: 25.0 ms/frame');
     expect(d.headline).toContain('outside render callback');
-    expect(d.pacingGap).toContain('callback 15.0 + outside script 25.0 + browser rendering 5.0 + unexplained 5.0');
+    expect(d.pacingGap).toContain('callback 15.0 + outside page work 25.0 + browser rendering 5.0 + unexplained 5.0');
     expect(d.coverage).toContain('50 ms');expect(d.coverage).toContain('5 ms');
+  });
+  it('labels conditional parts and recorded spans without implying matched per-frame totals',()=>{
+    const d=summarizePerformance({...reading,spans:[{name:'solver',ms:40}],cpuParts:[{name:'conditional draw',ms:100}]},16.67);
+    expect(d.blockers?.join(' ')).toContain('40.0 ms/recorded span');
+    expect(d.blockers?.join(' ')).toContain('100.0 ms/present sample');
+    expect(d.blockers?.join(' ')).toContain('separate rolling window');
   });
   it('keeps the largest unobserved share explicit rather than blaming a small measured cost',()=>{
     const a={...attribution,callbackMs:5,outsideScriptMs:1,browserRenderingMs:0,unknownMs:44,
@@ -443,8 +449,8 @@ describe('evidence summary', () => {
       cpuMs: 32, gpu: { meanMs: 8 }, stalls: 10, passes: [],
       spans: [{ name: 'Comparison waterfall display', ms: 4 }, { name: 'Original waterfall display', ms: 14 },
         { name: 'Invalid', ms: NaN }, { name: 'Tiny', ms: 0.01 }] }, 16.67);
-    expect(d.blockers).toEqual(['Original waterfall display: 14.0 ms/frame inside CPU callback',
-      'Comparison waterfall display: 4.0 ms/frame inside CPU callback']);
+    expect(d.blockers).toEqual(['Original waterfall display: 14.0 ms/recorded span inside CPU callback (separate rolling window)',
+      'Comparison waterfall display: 4.0 ms/recorded span inside CPU callback (separate rolling window)']);
     expect(d.evidence).toContain('CPU callback 32.0 ms');
     expect(d.pacingGap).toContain('28.0 ms');
   });

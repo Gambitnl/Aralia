@@ -4,6 +4,18 @@ import { buildingRenderBatches } from './buildingRenderBatches';
 import type { BuildingSceneModel } from '@/systems/world3d/buildingSceneModel';
 
 describe('building render batches', () => {
+  it('separates downstairs masonry from the upstairs wall while retaining triangle owners', () => {
+    const base = { x: 0, y: 0, z0: 0, w: 1, d: 1, h: 1, kind: 'wall' as const, color: '#888888' };
+    const sources = [new THREE.BoxGeometry(), new THREE.BoxGeometry(), new THREE.BoxGeometry()];
+    const model = { boxes: [base, { ...base, z0: -2, cellarRole: 'lining-wall' },
+      { ...base, kind: 'foundation', z0: -3, cellarRole: 'footing' }],
+      materialTextures: { wall: 'texture/wall/plaster/timber-frame/temperate', cellarWall: 'texture/wall/stone/rubble/temperate', roof: 'roof' } } as BuildingSceneModel;
+    const result = buildingRenderBatches(model, sources, model.materialTextures!.wall);
+    expect(result.batches).toHaveLength(2);
+    expect(new Set(result.batches.find(b => !b.cellar)!.owners)).toEqual(new Set([0]));
+    expect(new Set(result.batches.find(b => b.cellar)!.owners)).toEqual(new Set([1, 2]));
+    result.dispose(); sources.forEach(source => source.dispose());
+  });
   it('preserves independent picking, positions and UVs after merging differently colored parts', () => {
     const boxes = [0, 10].map(x => ({ x, y: 0, z0: 0, w: 2, d: 2, h: 2, kind: 'wall', color: x ? '#ff0000' : '#ffffff' }));
     const sources = boxes.map(() => new THREE.BoxGeometry(2, 2, 2));

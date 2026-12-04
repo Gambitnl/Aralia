@@ -37,9 +37,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 13/10/2026, 06:21:05
+ * Last Sync: 08/11/2026, 21:47:58
  * Dependents: devtools/perf/PerfOverlayHost.tsx, devtools/perf/PerfWindowBadge.tsx, devtools/perf/index.ts
- * Imports: 10 files
+ * Imports: 15 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -51,7 +51,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { perfOverheadSnapshot, recordPerfOverhead } from './perfOverhead';
+import { REACT_RENDER_PROFILING_REQUESTED, recordReactRender } from './reactRenderProbe';
 import { isPerfMeasurementEnabled, subscribePerfMeasurement } from './perfControl';
+import { PerfMeasurementComparison } from './PerfMeasurementComparison';
 import { Z_INDEX } from '../../styles/zIndex';
 import { getPerfSessions, subscribePerfPanelRequests, subscribePerfSessions } from './perfRegistry';
 import { STALL_MS } from './frameStats';
@@ -62,6 +64,8 @@ import { budgetMsFor, readWork, summarizePerformance, type BudgetChoice, type Wo
 import { measureScreenShare, type CoverageResult } from './viewCoverage';
 import { captureCanvasGif, downloadBlob, GIF_CAPTURE_DEFAULTS } from './perfGif';
 import { PAGE_PERF_ID, lastPageFreeze } from './pageFrameProbe';
+import { explainSlowFrame, type SlowFrameExplanation } from './slowFrameDiagnosis';
+import { captureJsProfile, jsProfileLines, JS_SAMPLING_REQUESTED } from './jsSelfProfile';
 
 /** One color per verdict, so the label reads at a glance. */
 const BOUND_COLOR: Record<Bottleneck, string> = {
@@ -76,11 +80,13 @@ const BOUND_COLOR: Record<Bottleneck, string> = {
 const POLL_MS = 250;
 
 const STORAGE_KEY = 'aralia.perfHud';
+const COLLAPSED_KEY = 'aralia.perfExplicitCollapse';
 const TAB_KEY = 'aralia.perfTab';
 const BUDGET_KEY = 'aralia.perfBudget';
 /* MINIFIED PANEL (Remy, 2026-10-30): a fourth state beside the pill (collapsed),
  * the default panel and the maximized view. It keeps the live headline numbers
- * in a small fixed-width box and drops the diagnosis text and detail sections. */
+ * in a small fixed-width box. Below 40 FPS it retains the complete threshold
+ * diagnosis; at higher FPS the detailed sections stay out of the way. */
 const PANEL_SIZE_KEY = 'aralia.perfPanelSize';
 
 type HudMode = 'hidden' | 'pill' | 'panel';
@@ -97,7 +103,7 @@ const TABS: { id: DetailTab; label: string; title: string }[] = [
   { id: 'compare', label: 'compare', title: 'A marked reading beside the live one, with the delta' },
 ];
 
-const PANEL_W = 368;
+const PANEL_W = 420;
 /** Width of the minified panel: wide enough for "CPU callback 17.55 ms elapsed". */
 const MINI_W = 240;
 const GOOD_FPS = 55;
@@ -251,6 +257,82 @@ const rule: React.CSSProperties = { height: 1, background: '#1e293b', margin: '6
 const heading: React.CSSProperties = { fontSize: 10, letterSpacing: 0.5, color: '#7dd3fc', margin: '2px 0' };
 const clip: React.CSSProperties = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
 
+// Short labels identify measured operations without guessing their underlying cause.
+// Exact callback names remain accessible and in reports; unfamiliar names stay intact.
+function compactContributorLabel(name: string): string {
+  const draw = name.match(/^draw: \d+ objects → (.+)$/);
+  if (draw) return 'Scene draw · ' + draw[1];
+  if (/^MessagePort message: performWorkUntilDeadline in .+$/.test(name)) return 'Scheduler callback';
+  if (/^Worker message: riverLiveClient\.ts:\d+:\d+$/.test(name)) return 'River reply handler';
+  if (/^setInterval: tick in PerfOverlay\.tsx:\d+:\d+$/.test(name)) return 'Tracker polling';
+  return name;
+}
+
+/** Cause, matched accounting, contributors and uncertainty stay visible.
+ * Compact mode folds only corroborating samples and detailed interval bounds;
+ * the complete report and full panel retain every original evidence line. */
+const SlowFrameCard: React.FC<{ explanation: SlowFrameExplanation; recovered?: boolean; compact?: boolean }> = ({ explanation: e, recovered = false, compact = false }) => {
+  const next = e.investigation.find(line => line.startsWith('Next:')) ?? e.investigation[0];
+  const submissionContext = e.context.filter(line => line.includes('object submissions/frame')).slice(0, 1);
+  // The largest exact-callback phase stays visible; additional phase notes
+  // remain in supporting evidence and reports without enlarging the core.
+  const phaseContext = e.context.filter(line=>line.startsWith('Renderer phases')).slice(0,1);
+  const visibleContext = compact ? e.context.filter(line =>
+    /^(GPU |Captured render callback|Page-only surface:|Browser report page-time |Reported browser script: |Browser script durations cover |No named script durations in this browser report)/.test(line) || submissionContext.includes(line) || phaseContext.includes(line)) : e.context;
+  const visibleInvestigation = compact ? (next ? [next] : []) : e.investigation;
+  const extraContext = compact ? e.context.filter(line => !visibleContext.includes(line)) : [];
+  const extraInvestigation = compact ? e.investigation.filter(line => !visibleInvestigation.includes(line)) : [];
+  return <section data-testid="perf-slow-explanation" aria-label={recovered ? "Previous below-40 FPS explanation" : "Below 40 FPS explanation"} data-status={recovered ? "recovered" : e.status}
+    style={{ margin:'5px 0', padding:6, border:'1px solid #a16207', borderRadius:4, background:'#111827', overflowWrap:'anywhere', lineHeight:1.35 }}>
+    <strong style={{color:recovered ? '#86efac' : '#fbbf24'}}>{recovered ? 'FPS RECOVERED · last slow reading' : e.retained ? 'RECENT SLOW FRAME · current FPS unavailable' : <>BELOW 40 FPS · {e.status === 'measured' ? 'measured accounting' : 'investigation open'}</>}</strong>
+    <div>{e.summary}</div>
+    <div data-testid="perf-slow-accounting" style={{color:'#bae6fd',margin:'3px 0'}}>{e.accounting}</div>
+    {e.contributors.map((line,i)=>{
+      // Every name and cost remains in the accessible text. Two columns keep
+      // long source paths from pushing the explanation below a small viewport;
+      // the full name is also available on hover and in the complete report.
+      // A retained stall describes one captured callback, never a rolling sample.
+      // Keep that unit explicit while reusing the same short operation labels.
+      const cells = compact ? (e.retained
+        ? line.match(/^(.*): ([0-9.]+ ms) in the captured callback \(nested context\)$/)
+        : line.match(/^(.*): ([0-9.]+ ms\/(?:present sample|frame))(?: \((?:render part; separate rolling window|exclusive page work)\))?$/)) : null;
+      // Cost-only polls preserve the row, including hover and assistive-tool context.
+      return <div key={cells ? cells[1]+':'+i : line} style={cells ? {display:'flex',gap:5,alignItems:'baseline'} : undefined}>
+        <span style={{color:'#7dd3fc'}}>{i+1}. </span>
+        {cells ? <><span title={cells[1]} style={{...clip,flex:1,minWidth:0}}>
+          {compactContributorLabel(cells[1]) === cells[1] ? cells[1] : <>
+            <span aria-hidden="true">{compactContributorLabel(cells[1])}</span>
+            <span className="sr-only">{cells[1]}</span>
+          </>}
+        </span>
+          <span style={{flex:'0 0 auto',color:'#e2e8f0'}}>{e.retained ? cells[2]+' captured' : cells[2].replace('present sample','sample')}</span></> : line}
+      </div>;
+    })}
+    {compact && e.contributors.length > 0 && <div style={dim}>{e.retained
+      ? 'Captured parts: elapsed ms in one render callback; nested context, not additive frame time. CPU saturation is not established.'
+      : 'Render parts: separate rolling ms/sample. Page work: matched exclusive ms/frame. Timings overlap; CPU saturation is not established.'}</div>}
+    {visibleContext.length>0 && <div style={{borderTop:'1px solid #334155',marginTop:3,paddingTop:3,color:'#cbd5e1'}}>
+      <strong>Supporting evidence (not additive)</strong>
+      {visibleContext.map(line=><div key={line}>{line}</div>)}
+    </div>}
+    {visibleInvestigation.length>0 && <div data-testid="perf-slow-investigation" style={{borderTop:'1px solid #334155',marginTop:3,paddingTop:3,color:'#fde68a'}}>
+      <strong>Missing evidence / next investigation</strong>
+      {compact && e.status === 'incomplete' && <div>Evidence is incomplete; unmeasured script, browser and driver shares remain unknown.</div>}
+      {visibleInvestigation.map(line=><div key={line}>{line}</div>)}
+    </div>}
+    {compact && (extraContext.length>0 || extraInvestigation.length>0) && <details data-testid="perf-slow-supporting-details" style={{marginTop:4}}>
+      <summary style={{color:'#7dd3fc',cursor:'pointer'}}>Supporting measurements and unresolved intervals</summary>
+      {extraContext.length>0 && <div><strong>Supporting measurements (not additive)</strong>{extraContext.map(line=><div key={line}>{line}</div>)}</div>}
+      {extraInvestigation.length>0 && <div><strong>Unresolved measurements and interval bounds</strong>{extraInvestigation.map(line=><div key={line}>{line}</div>)}</div>}
+    </details>}
+    {/* This record describes investigations, not a diagnosis of this frame. */}
+    <a href={import.meta.env.BASE_URL + 'docs/architecture/domains/perf-tools.md#agent-readable-diagnosis-below-40-fps'}
+      target="_blank" rel="noreferrer" style={{display:'block',marginTop:4,color:'#7dd3fc'}}>
+      Investigation record · measured controls and limits
+    </a>
+  </section>;
+};
+
 // Native disclosures keep their own open state through the live polling updates.
 // Only presentation changes: hidden readings still update and remain in reports.
 const DetailSection: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
@@ -265,7 +347,7 @@ const DetailSection: React.FC<{ label: string; children: React.ReactNode }> = ({
 /** Same-window accounting is separate from rolling CPU/GPU averages. */
 const FrameBreakdown: React.FC<{ a: NonNullable<PerfSnapshot['attribution']> }> = ({a}) => {
   const rows=[{name:'Render callbacks/submission',ms:a.callbackMs,color:'#38bdf8'},
-    {name:'Other page scripts',ms:a.outsideScriptMs,color:'#c084fc'},
+    {name:'Other page work',ms:a.outsideScriptMs,color:'#c084fc'},
     {name:'Browser rendering',ms:a.browserRenderingMs,color:'#4ade80'},
     {name:'Still unexplained',ms:a.unknownMs,color:'#fbbf24'}];
   return <div data-testid="perf-frame-accounting" style={{marginTop:6}}>
@@ -422,8 +504,8 @@ const VsyncBlock: React.FC<{ s: PerfSnapshot; work: WorkReading }> = ({ s, work 
           </div>
           {work.waitMs !== null && (
             <div style={row}>
-              <span>wait</span>
-              <span style={bright}>{work.waitMs.toFixed(2)} ms for the display</span>
+              <span>clock difference</span>
+              <span style={bright} title="Frame interval minus the longer rolling render clock. This does not identify idle, scheduling, GPU or display waiting.">{work.waitMs.toFixed(2)} ms · cause unmeasured</span>
             </div>
           )}
           <div style={{ color: headroomColor, marginTop: 2 }}>
@@ -719,7 +801,8 @@ const CausesTab: React.FC<{ s: PerfSnapshot }> = ({ s }) => {
   const c10 = s.costs.lastTenSeconds;
   return (
     <>
-      <div style={heading}>WHERE THE CPU GOES (mean ms a frame)</div>
+      <div style={heading}>RENDER PARTS (ms/present sample)</div>
+      <div style={dim}>Conditional rolling means include only samples containing each part. These are not additive matched-frame shares; bars compare separate clocks.</div>
       {s.cpuParts.length === 0 && <div style={dim}>No parts measured yet.</div>}
       {s.cpuParts.slice(0, 8).map((p) => (
         <div key={p.name} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
@@ -875,12 +958,37 @@ const CompareTab: React.FC<{ s: PerfSnapshot; base: PerfSnapshot | null; baseAt:
  * restarting the page's own render work. `PerfOverlayHost.tsx` records what
  * that cost when the two shared a root.
  */
-const PerfOverlayBody: React.FC = () => {
+/** Keep selection policy identical for polling and rendering. */
+function selectedPerfSnapshot(snapshots: PerfSnapshot[], activeId: string | null): PerfSnapshot | null {
+  return snapshots.find(s=>s.id===activeId) ?? snapshots.find(s=>s.live && s.id!==PAGE_PERF_ID)
+    ?? snapshots.find(s=>s.live) ?? snapshots.find(s=>s.id!==PAGE_PERF_ID) ?? snapshots[0] ?? null;
+}
+type HudReadings = { snapshots: PerfSnapshot[]; diagnosis: { snapshot: PerfSnapshot;
+  current: SlowFrameExplanation | null; previous: SlowFrameExplanation | null } | null };
+
+const PerfOverlayBody: React.FC<{ onCompareMeasurement: () => void }> = ({ onCompareMeasurement }) => {
   const measurementEnabled = React.useSyncExternalStore(subscribePerfMeasurement, isPerfMeasurementEnabled, () => true);
   const [mode, setMode] = useState<HudMode>(() => readMode());
+  // A person closing the diagnosis owns that choice, including after reload.
+  // Automatic slow-frame alerts must not fight them on the next sample.
+  const [explicitCollapse, setExplicitCollapse] = useState(() => readStored(COLLAPSED_KEY, ['yes','no'], 'no') === 'yes');
   // Maximizing changes this portal's layout only. It never pauses, hides, resizes
   // or remounts the scene, and keeps the chosen tab and disclosure states intact.
   const [maximized, setMaximized] = useState(false);
+  // A mandatory slow-frame explanation must remain movable when a game
+  // window opens beneath it. This changes only the diagnostic panel.
+  const [dock, setDock] = useState<'right' | 'left' | 'center'>('right');
+  // Native trade controls were covered at every fixed dock. This handle moves
+  // only the diagnostic portal; content remains selectable and the game keeps
+  // its viewport, scene, input ownership and state. Docking clears free placement.
+  const [floating, setFloating] = useState<{ left: number; top: number } | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ id: number; x: number; y: number; left: number; top: number } | null>(null);
+  useEffect(() => {
+    const resize = () => setFloating(value => value ? { ...value } : null);
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
   useEffect(() => {
     if (!maximized || mode !== 'panel') return;
     const restore = (event: KeyboardEvent) => {
@@ -891,10 +999,16 @@ const PerfOverlayBody: React.FC = () => {
     window.addEventListener('keydown', restore);
     return () => window.removeEventListener('keydown', restore);
   }, [maximized, mode]);
-  const [snapshots, setSnapshots] = useState<PerfSnapshot[]>([]);
+  // Retain the last slow reading through recovery so crossing 40 cannot flash
+  // between a large panel and a pill. Recovery is labelled; only the user
+  // collapses it. A reset, stopped/removed surface or bypass clears the history.
+  const [readings, setReadings] = useState<HudReadings>({snapshots:[],diagnosis:null});
+  const snapshots = readings.snapshots;
   const [activeId, setActiveId] = useState<string | null>(null);
   const [capture, setCapture] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copyFallback, setCopyFallback] = useState<string | null>(null);
+  const [copyPending, setCopyPending] = useState(false);
   /* CAPTURE GIF (Remy, 2026-10-10: "add a 'capture GIF' menu button at the bottom of the
    * FPS tracker"). The text on the button while a capture runs: a frame count, then
    * a download request, then the file size. Null when idle. The capture reads the active
@@ -938,37 +1052,37 @@ const PerfOverlayBody: React.FC = () => {
   const [tab, setTab] = useState<DetailTab>(() =>
     readStored<DetailTab>(TAB_KEY, ['passes', 'groups', 'view', 'causes', 'memory', 'compare'], 'passes'),
   );
-  const [budget, setBudget] = useState<BudgetChoice>(() => readStored<BudgetChoice>(BUDGET_KEY, ['display', '60', '30'], 'display'));
+  const [budget, setBudget] = useState<BudgetChoice>(() => readStored<BudgetChoice>(BUDGET_KEY, ['display', '60', '40', '30'], 'display'));
   const [panelSize, setPanelSize] = useState<PanelSize>(() => readStored<PanelSize>(PANEL_SIZE_KEY, ['default', 'minified'], 'default'));
   const [coverage, setCoverage] = useState<Record<string, CoverageResult | { error: string }>>({});
   const [measuring, setMeasuring] = useState(false);
   const [pollCostMs, setPollCostMs] = useState(0);
+  const [jsSampling, setJsSampling] = useState(false);
 
   useEffect(() => writeStored(STORAGE_KEY, mode), [mode]);
+  useEffect(() => writeStored(COLLAPSED_KEY, explicitCollapse ? 'yes' : 'no'), [explicitCollapse]);
   useEffect(() => writeStored(TAB_KEY, tab), [tab]);
   useEffect(() => writeStored(BUDGET_KEY, budget), [budget]);
   useEffect(() => writeStored(PANEL_SIZE_KEY, panelSize), [panelSize]);
 
-  // Alt+P cycles the display. Alt is used because a bare key would fire while
-  // typing a seed into any of the sandbox inputs.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!e.altKey || e.key.toLowerCase() !== 'p') return;
-      e.preventDefault();
-      setMode((m) => (m === 'panel' ? 'pill' : m === 'pill' ? 'hidden' : 'panel'));
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
-
   // One timer drives every reading. Sessions also push when they mount so a
   // freshly opened step does not wait a quarter second to appear.
   useEffect(() => {
-    if (!measurementEnabled || mode === 'hidden') return;
+    if (!measurementEnabled) {
+      setReadings(previous=>previous.diagnosis ? {...previous,diagnosis:null} : previous);
+      return;
+    }
     const tick = () => {
       if (!isPerfMeasurementEnabled()) return;
       const start = performance.now();
-      setSnapshots(getPerfSessions().map((s) => s.snapshot()));
+      const nextSnapshots=getPerfSessions().map(s=>s.snapshot());
+      const selected=selectedPerfSnapshot(nextSnapshots,activeId);
+      const current=selected ? explainSlowFrame(selected) : null;
+      setReadings(previous=>({snapshots:nextSnapshots,diagnosis:selected ? {
+        snapshot:selected,current,
+        previous:current ?? (selected.live && selected.frame.samples>0 && previous.diagnosis?.snapshot.id===selected.id
+          ? previous.diagnosis.previous : null),
+      } : null}));
       const elapsed = performance.now() - start;
       recordPerfOverhead('HUD sampling', elapsed);
       setPollCostMs(elapsed);
@@ -980,7 +1094,7 @@ const PerfOverlayBody: React.FC = () => {
       window.clearInterval(timer);
       stop();
     };
-  }, [mode, measurementEnabled]);
+  }, [mode, measurementEnabled, activeId]);
 
   // A badge in a window title bar asks for one surface through the registry,
   // because this view sits in a React root of its own and shares no state.
@@ -988,6 +1102,7 @@ const PerfOverlayBody: React.FC = () => {
     () =>
       subscribePerfPanelRequests((id) => {
         setActiveId(id);
+        setExplicitCollapse(false);
         setMode('panel');
       }),
     [],
@@ -999,16 +1114,7 @@ const PerfOverlayBody: React.FC = () => {
   // The page meter (pageFrameProbe.ts) counts every browser frame, so it is
   // live on every page. A drawing 3D surface still takes the pill first; the
   // page meter takes it only when no 3D surface draws (Remy, 2026-11-01).
-  const active = useMemo(() => {
-    if (snapshots.length === 0) return null;
-    return (
-      snapshots.find((s) => s.id === activeId) ??
-      snapshots.find((s) => s.live && s.id !== PAGE_PERF_ID) ??
-      snapshots.find((s) => s.live) ??
-      snapshots.find((s) => s.id !== PAGE_PERF_ID) ??
-      snapshots[0]
-    );
-  }, [snapshots, activeId]);
+  const active = useMemo(() => selectedPerfSnapshot(snapshots,activeId), [snapshots,activeId]);
   const liveCount = snapshots.filter((s) => s.live && s.id !== PAGE_PERF_ID).length;
 
   const bound = useMemo(
@@ -1025,10 +1131,21 @@ const PerfOverlayBody: React.FC = () => {
 
   const sessionFor = useCallback((id: string) => getPerfSessions().find((s) => s.id === id) ?? null, []);
 
-  const onCopy = useCallback((text: string) => {
-    void navigator.clipboard?.writeText(text);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1200);
+  const onCopy = useCallback(async (text: string) => {
+    setCopied(false);
+    setCopyFallback(text);
+    setCopyPending(true);
+    // Embedded browsers may omit or reject clipboard writes. Keep the exact
+    // report selectable immediately, including while a browser permission
+    // promise remains pending. Only a resolved write earns the copied label.
+    try {
+      if (typeof navigator.clipboard?.writeText !== 'function') throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(text);
+      // Keep the requested report readable even when embedded clipboard reads fail.
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1200);
+    } catch { /* The selectable report is already available. */ }
+    finally { setCopyPending(false); }
   }, []);
 
   const toggleMark = useCallback(() => {
@@ -1055,7 +1172,40 @@ const PerfOverlayBody: React.FC = () => {
     }, 0);
   }, [active]);
 
-  if (!measurementEnabled || mode === 'hidden') return null;
+  const liveSlow = active===readings.diagnosis?.snapshot ? readings.diagnosis.current : active ? explainSlowFrame(active) : null;
+  const previousSlow = readings.diagnosis?.snapshot.id===active?.id ? readings.diagnosis?.previous : null;
+  const slow = liveSlow ?? previousSlow;
+  const hasDiagnosis = Boolean(slow);
+  // Full and compact controls export the same unabridged evidence. Retained
+  // recovery is explicitly separate from the live report in either layout.
+  const copyActiveEvidence = () => {
+    if (!active) return;
+    const session = sessionFor(active.id);
+    if (!session) return;
+    const history = !liveSlow && slow ? ['PREVIOUS BELOW-40 DIAGNOSIS (recovered; not current timing)',
+      slow.summary,slow.accounting,...slow.contributors,...slow.context,...slow.investigation].join('\n') : '';
+    void onCopy(session.report() + (history ? '\n\n' + history : ''));
+  };
+  const minimizePanel = useCallback(() => {
+    // Keep recording evidence, but honor an explicit collapse through future
+    // slow/fast samples and reloads. The pill reopens the current explanation.
+    setExplicitCollapse(true);
+    setMaximized(false);
+    setMode('pill');
+  }, []);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!event.altKey || event.key.toLowerCase() !== 'p') return;
+      event.preventDefault();
+      if (mode === 'panel' || (hasDiagnosis && !explicitCollapse)) minimizePanel();
+      else { setExplicitCollapse(false); setMode('panel'); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [hasDiagnosis, explicitCollapse, mode, minimizePanel]);
+  // Initial threshold alerts stay available; an explicit user collapse wins.
+  // Measurement bypass still means no diagnostics and remains respected.
+  if (!measurementEnabled || (mode === 'hidden' && (!slow || explicitCollapse))) return null;
 
   const shell: React.CSSProperties = {
     position: 'fixed',
@@ -1071,10 +1221,12 @@ const PerfOverlayBody: React.FC = () => {
     border: '1px solid #334155',
     borderRadius: 6,
     boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
-    userSelect: 'none',
+    userSelect: 'text',
   };
 
-  if (mode === 'pill') {
+  // Recovery retains the explanation until the person collapses it. After
+  // that, fresh slow samples update the pill without reopening the panel.
+  if (mode === 'pill' && (!slow || explicitCollapse)) {
     const fps = active?.frame.fps ?? 0;
     // A freeze is shown for 30 s after it ends. The pill cannot update DURING
     // a freeze (it shares the frozen main thread), so this is the first moment
@@ -1087,7 +1239,7 @@ const PerfOverlayBody: React.FC = () => {
     return createPortal(
       <button
         type="button"
-        onClick={() => setMode('panel')}
+        onClick={() => { setExplicitCollapse(false); setMode('panel'); }}
         title="Performance (Alt+P)"
         style={{ ...shell, padding: '4px 9px', cursor: 'pointer' }}
       >
@@ -1112,7 +1264,7 @@ const PerfOverlayBody: React.FC = () => {
                 data-kind={freezeKind}
                 style={{ color: freezeKind === 'work' ? '#f87171' : '#64748b', fontWeight: freezeKind === 'work' ? 700 : 400 }}
                 title={freezeKind === 'held'
-                  ? 'No frame for this long, but the page kept running. The browser held frames for a hidden or throttled view; the page did not freeze.'
+                  ? 'Frame callbacks were delayed while timer callbacks ran. The page was responsive at those instants; script scheduling, throttling and driver/presentation waits are not separated.'
                   : `No frame for ${(recentFreeze.ms / 1000).toFixed(1)} s. ${recentFreeze.causes.map((c) => c.name).join('; ') || 'No script names in the browser report.'}`}
               >
                 {' '}· {freezeKind === 'work' ? 'froze' : 'frames held'} {recentFreeze.ms >= 1000 ? `${(recentFreeze.ms / 1000).toFixed(1)} s` : `${Math.round(recentFreeze.ms)} ms`}
@@ -1131,24 +1283,71 @@ const PerfOverlayBody: React.FC = () => {
   const cover = active ? coverage[active.id] ?? null : null;
   // Maximized wins over minified. Restore returns to the stored size.
   const minified = panelSize === 'minified' && !maximized;
-  const panelW = minified ? MINI_W : PANEL_W;
+  const panelW = minified ? (slow ? 340 : MINI_W) : PANEL_W;
+  // The game's command row lives at the bottom. A mandatory low-FPS alert
+  // must not cover Menu/Save or party controls, even when it expands itself.
+  const clearGameControls = typeof window !== 'undefined'
+    && new URLSearchParams(window.location.search).get('phase') === 'playing';
+
+  // Keep the handle inside the viewport and the bottom command strip clear.
+  // Moving down shortens this scrollable panel rather than covering that strip.
+  const floatingLeft = floating ? Math.max(10, Math.min(floating.left, window.innerWidth - Math.min(panelW, window.innerWidth - 20) - 10)) : 0;
+  const floatingTop = floating ? Math.max(clearGameControls ? 60 : 10, Math.min(floating.top, window.innerHeight - (clearGameControls ? 100 : 10) - 180)) : 0;
+  const stopDrag = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (dragRef.current?.id !== event.pointerId) return;
+    dragRef.current = null;
+    event.stopPropagation();
+  };
 
   return createPortal(
     <div
+      ref={panelRef}
       data-testid="perf-panel"
       data-maximized={maximized}
       data-minified={minified}
+      data-dock={floating ? 'free' : dock}
       role="region"
       aria-label="Performance monitor"
-      style={{ ...shell, ...(maximized ? { top: 0, left: 0, right: 0, bottom: 0, width: '100%', height: '100dvh', borderRadius: 0, fontSize: 12 } : { top: 'auto', left: 'auto', width: `min(${panelW}px, calc(100vw - 20px))` }), padding: maximized ? 16 : 8, maxHeight: maximized ? '100dvh' : 'calc(100vh - 20px)', overflowY: 'auto', boxSizing: 'border-box' }}
+      style={{ ...shell, ...(maximized ? { top: 0, left: 0, right: 0, bottom: 0, width: '100%', height: '100dvh', borderRadius: 0, fontSize: 12 } : { top: clearGameControls ? 60 : 'auto', bottom: clearGameControls ? 'auto' : 10, left: dock === 'left' ? 10 : dock === 'center' ? '50%' : 'auto', right: dock === 'right' ? 10 : 'auto', transform: dock === 'center' ? 'translateX(-50%)' : undefined, width: `min(${panelW}px, calc(100vw - 20px))` }), ...(floating && !maximized ? { left: floatingLeft, top: floatingTop, right: 'auto', bottom: 'auto', transform: undefined } : {}), padding: maximized ? 16 : 8, fontSize: maximized ? 12 : minified ? 10 : 11, maxHeight: maximized ? '100dvh' : floating ? `calc(100dvh - ${floatingTop + (clearGameControls ? 100 : 10)}px)` : clearGameControls ? 'calc(100dvh - 160px)' : 'min(84dvh, calc(100vh - 20px))', overflowY: 'auto', boxSizing: 'border-box' }}
     >
       <div style={{ position: 'sticky', top: maximized ? -16 : -8, zIndex: 1, background: '#020617', padding: '6px 0', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4, marginBottom: 6 }}>
-        <strong style={{ flex: 1, fontSize: 10, letterSpacing: 0.6, color: '#7dd3fc' }}>PERFORMANCE</strong>
+        {/* Preset docks are convenient; free placement handles windows at either edge. */}
+        {!maximized && <button type="button" style={{...button,flex:'0 0 auto'}} onClick={() => { setFloating(null); dragRef.current = null; setDock(value => value === 'right' ? 'left' : value === 'left' ? 'center' : 'right'); }}
+          aria-label={'Move performance monitor to '+(dock === 'right' ? 'left' : dock === 'left' ? 'center' : 'right')}
+          title={'Move to '+(dock === 'right' ? 'left' : dock === 'left' ? 'center' : 'right')+' so game windows stay reachable'}>↔</button>}
+        {maximized ? <strong style={{ flex: 1, fontSize: 10, color: '#7dd3fc' }}>PERFORMANCE</strong> :
+          <button type="button" aria-label="Move performance monitor freely"
+            title="Drag to a clear area, or focus and use arrow keys (32 px). The dock button resets placement."
+            style={{ ...button, flex: 1, minWidth: 0, textAlign: 'left', fontSize: 10, letterSpacing: 0.6, color: '#7dd3fc', cursor: 'move', touchAction: 'none' }}
+            onPointerDown={event => {
+              if (event.button !== 0 || dragRef.current) return;
+              const rect = panelRef.current?.getBoundingClientRect();
+              if (!rect) return;
+              event.preventDefault(); event.stopPropagation();
+              event.currentTarget.focus();
+              event.currentTarget.setPointerCapture?.(event.pointerId);
+              dragRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, top: rect.top };
+            }}
+            onPointerMove={event => {
+              const drag = dragRef.current;
+              if (!drag || drag.id !== event.pointerId) return;
+              event.preventDefault(); event.stopPropagation();
+              setFloating({ left: drag.left + event.clientX - drag.x, top: drag.top + event.clientY - drag.y });
+            }}
+            onPointerUp={stopDrag} onPointerCancel={stopDrag} onLostPointerCapture={stopDrag}
+            onKeyDown={event => {
+              const delta = ({ ArrowLeft: [-32, 0], ArrowRight: [32, 0], ArrowUp: [0, -32], ArrowDown: [0, 32] } as Record<string, number[]>)[event.key];
+              if (!delta) return;
+              const rect = panelRef.current?.getBoundingClientRect();
+              if (!rect) return;
+              event.preventDefault(); event.stopPropagation();
+              setFloating({ left: rect.left + delta[0], top: rect.top + delta[1] });
+            }}>⠿ PERFORMANCE</button>}
         {!minified && <span style={{ ...dim, fontSize: 10 }} title="The budget each pass and the headroom are judged against">
           budget
         </span>}
         {/* The budget chips need the full width. A minified panel keeps the stored choice. */}
-        {!minified && (['display', '60', '30'] as BudgetChoice[]).map((b) => (
+        {!minified && (['display', '60', '40', '30'] as BudgetChoice[]).map((b) => (
           <button key={b} type="button" style={chip(budget === b)} onClick={() => setBudget(b)}
             title={b === 'display' ? 'The refresh interval this page shows' : `${b} fps: ${(1000 / Number(b)).toFixed(1)} ms a frame`}>
             {b === 'display' ? 'display' : `${b}`}
@@ -1165,7 +1364,7 @@ const PerfOverlayBody: React.FC = () => {
           }}
           aria-label={minified ? 'Show the full performance monitor' : 'Minify performance monitor'}
           aria-pressed={minified}
-          title={minified ? 'Minified: live numbers only. Press to show the full panel' : 'Minify: keep the live numbers, hide the diagnosis'}
+          title={minified ? 'Compact: live numbers and any sub-40 FPS explanation' : 'Compact: keep numbers and the sub-40 FPS explanation'}
           style={{ ...chip(minified), flex: '0 0 auto' }}>
           mini
         </button>
@@ -1176,7 +1375,7 @@ const PerfOverlayBody: React.FC = () => {
           style={{ ...button, flex: '0 0 auto', padding: '1px 6px' }}>
           {maximized ? '❐' : '□'}
         </button>
-        <button type="button" onClick={() => setMode('pill')} title="Collapse (Alt+P)" style={{ ...button, flex: '0 0 auto', padding: '1px 6px' }}>
+        <button type="button" onClick={minimizePanel} aria-label="Collapse performance monitor" title="Collapse (Alt+P)" style={{ ...button, flex: '0 0 auto', padding: '1px 6px' }}>
           –
         </button>
         {/* PINNED ACTIONS (Remy, 2026-11-04: the capture and readings buttons "should be
@@ -1209,10 +1408,7 @@ const PerfOverlayBody: React.FC = () => {
             <button
               type="button"
               style={pinnedButton}
-              onClick={() => {
-                const s = sessionFor(active.id);
-                if (s) onCopy(s.report());
-              }}
+              onClick={copyActiveEvidence}
               title="Copy the live reading and the diagnosis as text"
             >
               {copied ? 'copied' : 'copy'}
@@ -1252,6 +1448,14 @@ const PerfOverlayBody: React.FC = () => {
       </div>
 
       {maximized && <div style={{ color: '#94a3b8', marginBottom: 12 }}>Live scene continues in the background · Restore or press Escape to return.</div>}
+
+      {copyFallback !== null && <section aria-label="Selectable performance report" style={{ marginBottom: 8 }}>
+        <div style={dim}>{copyPending ? 'Report ready to select. Clipboard write pending.' : 'Report ready to select. Clipboard result is shown on the copy button.'}</div>
+        <textarea aria-label="Performance report text" readOnly autoFocus value={copyFallback}
+          onFocus={event => event.currentTarget.select()}
+          style={{ width: '100%', boxSizing: 'border-box', height: 160, fontFamily: 'monospace', fontSize: 11, color: '#e2e8f0', background: '#0f172a' }} />
+        <button type="button" style={button} onClick={() => setCopyFallback(null)}>Dismiss report</button>
+      </section>}
       {!active ? (
         <div style={{ color: '#64748b', padding: '6px 2px' }}>No three.js surface is drawing on this page.</div>
       ) : (
@@ -1286,8 +1490,8 @@ const PerfOverlayBody: React.FC = () => {
             * is still shown, dimmed and labeled, because it describes the frame
             * on screen. */}
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
-            <span style={{ fontSize: 26, fontWeight: 700, color: active.live ? fpsColor(active.frame.fps) : '#475569' }}>
-              {active.frame.fps.toFixed(0)}
+            <span style={{ fontSize: 22, fontWeight: 700, color: active.live ? fpsColor(active.frame.fps) : '#475569' }}>
+              {active.frame.fps < 40 && Number(active.frame.fps.toFixed(0)) >= 40 ? "<40" : active.frame.fps.toFixed(0)}
             </span>
             <span style={dim}>{active.live ? 'fps' : 'fps when last drawn'}</span>
             <span style={{ flex: 1 }} />
@@ -1296,9 +1500,9 @@ const PerfOverlayBody: React.FC = () => {
             </span>
           </div>
 
-          <div style={{ margin: '4px 0 5px' }}>
-            <FrameGraph history={active.history} width={panelW - 16} height={38} budgetMs={budgetMs} />
-          </div>
+          {!minified && <div style={{ margin: '4px 0 5px' }}>
+            <FrameGraph history={active.history} width={panelW - 16} height={24} budgetMs={budgetMs} />
+          </div>}
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
             {[
@@ -1331,8 +1535,33 @@ const PerfOverlayBody: React.FC = () => {
               {active.cpuMs === null ? 'waiting…' : `${active.cpuMs.toFixed(2)} ms elapsed`}
             </span>
           </div>
-          {/* Minified ends at the CPU callback line. Everything below is diagnosis. */}
+          {/* Compact keeps the explanation visible; full evidence stays expandable and copyable. */}
+          {slow && <SlowFrameCard explanation={slow} recovered={!liveSlow} compact={minified} />}
+          {minified && slow && <button type="button" style={button} aria-label="Copy full evidence"
+            disabled={copyPending} onClick={copyActiveEvidence}>{copied ? 'Copied' : 'Copy full evidence'}</button>}
+      <details style={{marginBottom:6}}>
+        <summary style={dim}>Investigate tracker overhead</summary>
+        <div style={dim}>Compare tracker measurement on, off, then on for 10 s each. The first 2 s of each phase settle. A separate page-cadence reader stays visible; this does not measure scene FPS or prove causality. Keep the scene and other GPU work fixed.</div>
+        <button type="button" style={button} onClick={onCompareMeasurement}>Compare tracker cost (30 s)</button>
+      </details>
+      {<details style={{marginBottom:6}}>
+        <summary style={dim}>Investigate uncovered JS (optional sampling)</summary>
+        <div style={dim}>One diagnostic run: 1 s, at most 512 stack samples. Samples do not measure CPU duration or explain driver waits. Sampling changes overhead.</div>
+        {JS_SAMPLING_REQUESTED
+          ? <button type="button" style={button} disabled={jsSampling} onClick={() => {
+              const id=active.id;
+              setJsSampling(true);
+              void captureJsProfile(id,()=>sessionFor(id)?.snapshot().attribution?.gaps ?? []).finally(()=>setJsSampling(false));
+            }}>{jsSampling ? 'Sampling JS…' : 'Sample JS for 1 s'}</button>
+          : <a style={{...dim,color:'#7dd3fc'}} href={(() => {const url=new URL(window.location.href);url.searchParams.set('perfSampling','1');return url.href;})()}>Enable optional JS sampling (reloads page)</a>}
+        {import.meta.env.DEV && <div style={{...dim,marginTop:6}}>Optional React subtree profiling adds overhead and reloads the page. App/3D/HUD scopes can overlap; render duration excludes commit/effects.
+          <a style={{display:'block',color:'#7dd3fc'}} href={(() => {const url=new URL(window.location.href);if(REACT_RENDER_PROFILING_REQUESTED)url.searchParams.delete('perfReact');else url.searchParams.set('perfReact','1');return url.href;})()}>{REACT_RENDER_PROFILING_REQUESTED ? 'Disable React subtree profiling (reloads page)' : 'Enable React subtree profiling (reloads page)'}</a>
+        </div>}
+        {active.jsProfile?.status === 'unavailable' && <div style={dim}>Sampling unavailable: {active.jsProfile.reason}</div>}
+        {active.jsProfile?.status === 'complete' && <div style={{...dim,overflowWrap:'anywhere'}}>{jsProfileLines(active.jsProfile).map((line,index)=><div key={index}>{line}</div>)}</div>}
+      </details>}
           {!minified && <>
+          <DetailSection label="Timing evidence and measurement coverage">
           {bound && (
             <div style={{ marginTop: 3, textAlign: 'center', color: BOUND_COLOR[bound.kind], fontWeight: 700, ...clip }}>{bound.label}</div>
           )}
@@ -1395,6 +1624,7 @@ const PerfOverlayBody: React.FC = () => {
                 <div style={{ color: '#94a3b8' }}>{active.stats.filter(stat => stat.name.startsWith('worker:') || stat.name.startsWith('main:')).map(stat => <div key={stat.name}>{stat.name} · {stat.value}</div>)}</div>
               </DetailSection>
               <DetailSection label="Measurement details">
+                {active.clock && <div style={dim}>Trace clock: origin {active.clock.timeOriginMs === null ? 'unavailable' : active.clock.timeOriginMs.toFixed(3)} epoch ms · snapshot {active.clock.snapshotAtMs.toFixed(3)} page ms · last frame {active.clock.lastFrameAtMs === null ? 'none' : active.clock.lastFrameAtMs.toFixed(3) + ' page ms'}. Epoch = origin + page time; verify cross-tool precision. Correlation does not identify a cause.</div>}
                 <div style={dim}>Frame: last 1 s · {active.frame.samples} samples. CPU/GPU: up to 120 measured samples; pass CPU: up to 60 samples. Timings may cover different windows.</div>
                 <div style={dim}>HUD sampling {pollCostMs.toFixed(2)} ms / {POLL_MS} ms.</div>
                 <div style={dim}>Tool elapsed / 10 s: {perfOverheadSnapshot().map(row => row.kind + ' ' + row.totalMs.toFixed(1) + ' ms').join(' · ')}. Excludes browser layout/paint and measurement-clock overhead.</div>
@@ -1521,6 +1751,7 @@ const PerfOverlayBody: React.FC = () => {
           )}
 
           <div style={rule} />
+          </DetailSection>
           </>}
 
           </div>
@@ -1583,10 +1814,16 @@ const PerfOverlayBody: React.FC = () => {
 
 // React supplies subtree render duration in development. Keep it separate
 // from snapshot polling and renderer bookkeeping; it excludes browser paint.
-export const PerfOverlayView: React.FC = () => (
-  <React.Profiler id="performance-panel" onRender={(_id, _phase, actualDuration) => recordPerfOverhead('React render', actualDuration)}>
-    <PerfOverlayBody />
-  </React.Profiler>
-);
+export const PerfOverlayView: React.FC = () => {
+  const [comparing, setComparing] = useState(false);
+  // The independent restoration card must survive the normal HUD disappearing
+  // during measurement bypass. This state never changes game or save state.
+  return <>
+    <React.Profiler id="performance-panel" onRender={(...args) => {recordPerfOverhead('React render', args[2]);recordReactRender(...args);}}>
+      <PerfOverlayBody onCompareMeasurement={() => setComparing(true)} />
+    </React.Profiler>
+    {comparing && <PerfMeasurementComparison onClose={() => setComparing(false)} />}
+  </>;
+};
 
 export default PerfOverlayView;

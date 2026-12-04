@@ -1,6 +1,6 @@
 import path from 'path';
 import fs from 'fs';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig, loadEnv, type PluginOption } from 'vite';
 import type { ServerResponse } from 'http';
 import react from '@vitejs/plugin-react';
 
@@ -76,6 +76,14 @@ const shellTerminalManager = () => ({
   async configureServer(server: unknown) {
     const mod = await import('./scripts/vite-plugins/ptyTerminalManager');
     return (mod.shellTerminalManager() as { configureServer: (s: unknown) => void }).configureServer(server);
+  },
+});
+// Lazy wrapper so editing the MotionBricks sidecar start/stop plugin never restarts Vite.
+const motionBricksSidecarManager = () => ({
+  name: 'motionbricks-sidecar-manager-lazy',
+  async configureServer(server: unknown) {
+    const mod = await import('./scripts/vite-plugins/motionBricksSidecarManager');
+    return (mod.motionBricksSidecarManager() as { configureServer: (s: unknown) => void }).configureServer(server);
   },
 });
 import { portraitApiManager } from './scripts/vite-plugins/portraitApiManager';
@@ -230,10 +238,63 @@ export default defineConfig(async ({ mode, command }) => {
   ];
 
   const planmapOnlyPlugins = [planmapRedirect()];
-  const plugins = isRoadmapOnlyDev ? roadmapOnlyPlugins
+  const plugins: PluginOption[] = isRoadmapOnlyDev ? roadmapOnlyPlugins
     : isHubOnlyDev ? hubOnlyPlugins
     : isPlanmapOnlyDev ? planmapOnlyPlugins
     : mainPlugins;
+
+  // Install only the thin message hook before the React module graph can cache
+  // scheduler callbacks. Production HTML and the lazy renderer boundary stay intact.
+  if (isDevServer) plugins.push(motionBricksSidecarManager());
+  if (isDevServer) plugins.push({
+    name: 'early-page-message-work',
+    transformIndexHtml: {
+      order: 'pre',
+      handler: () => [{tag:'script',attrs:{type:'module',src:'/src/devtools/perf/earlyPageWork.ts'},injectTo:'head-prepend'}],
+    },
+  });
+
+  // Browser stack sampling is an explicit diagnostic reload, never a default
+  // document policy: some browsers incur profiling overhead even before capture.
+  // This grants no remote transport and changes no game or save behavior.
+  if (isDevServer) plugins.push({
+    name: 'optional-perf-js-sampling',
+    configureServer(server) {
+      server.middlewares.use((req: {url?: string}, res: ServerResponse, next: () => void) => {
+        const parsed = new URL(req.url ?? '/', 'http://localhost');
+        if (
+          parsed.pathname === '/api/motionbricks-health' ||
+          parsed.pathname === '/Aralia/api/motionbricks-health'
+        ) {
+          // Optional local MotionBricks CUDA sidecar status probe: check TCP 8791
+          // server-side and answer HTTP 200 `{ ok: false }` when offline so browser
+          // consoles and Playwright verification runs stay free of ERR_CONNECTION_REFUSED
+          // spam while preserving live sidecar recovery detection.
+          fetch('http://127.0.0.1:8791/health', { signal: AbortSignal.timeout(2500) })
+            .then(async (upstream) => {
+              const body = upstream.ok ? await upstream.text() : JSON.stringify({ ok: false });
+              if (!res.headersSent) {
+                res.statusCode = 200;
+                res.setHeader('Content-Type', 'application/json');
+                res.end(body);
+              }
+            })
+            .catch(() => {
+              if (!res.headersSent) {
+                res.statusCode = 200;
+                res.setHeader('Content-Type', 'application/json');
+                res.end(JSON.stringify({ ok: false }));
+              }
+            });
+          return;
+        }
+        if (parsed.searchParams.get('perfSampling') === '1') {
+          res.setHeader('Document-Policy', 'js-profiling');
+        }
+        next();
+      });
+    },
+  });
 
   const includeRoadmapBuildEntries = isRoadmapMode;
 
@@ -384,6 +445,13 @@ export default defineConfig(async ({ mode, command }) => {
          * there is nothing left to discover and no reason to reload. */
         'three/webgpu',
         'three/tsl',
+        // The world post chain loads these together after the renderer starts.
+        // Discovering them then can invalidate the optimizer epoch and return
+        // 504 Outdated Optimize Dep, leaving a plain world with no live river.
+        // Warm the actual installed display modules with the existing GPU pair.
+        'three/examples/jsm/tsl/display/GTAONode.js',
+        'three/examples/jsm/tsl/display/DenoiseNode.js',
+        'three/examples/jsm/tsl/display/SMAANode.js',
         /* THE ENTITY-GENERATOR EXAMPLES, same reasoning as the WebGPU pair.
          *
          * `entities3d` reaches three deep `three/examples` modules, and every
@@ -449,6 +517,9 @@ export default defineConfig(async ({ mode, command }) => {
             : {}),
           ...(fs.existsSync(path.resolve(__dirname, 'misc', 'dev_hub.html'))
             ? { dev_hub: path.resolve(__dirname, 'misc', 'dev_hub.html') }
+            : {}),
+          ...(fs.existsSync(path.resolve(__dirname, 'misc', 'asset_lens.html'))
+            ? { asset_lens: path.resolve(__dirname, 'misc', 'asset_lens.html') }
             : {}),
           ...(fs.existsSync(path.resolve(__dirname, 'misc', 'url_directory.html'))
             && fs.existsSync(path.resolve(__dirname, 'src', 'url-directory-entry.ts'))

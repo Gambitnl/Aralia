@@ -13,8 +13,8 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 18/10/2026, 14:31:23
- * Dependents: devtools/perf/PerfOverlay.tsx, devtools/perf/index.ts, devtools/perf/perfSession.ts, devtools/perf/rendererProbe.ts
+ * Last Sync: 07/11/2026, 00:05:15
+ * Dependents: devtools/perf/PerfOverlay.tsx, devtools/perf/index.ts, devtools/perf/pageFrameProbe.ts, devtools/perf/perfSession.ts, devtools/perf/rendererProbe.ts
  * Imports: 1 files
  *
  * MULTI-AGENT SAFETY:
@@ -248,19 +248,20 @@ export function summarizePerformance(s: PerformanceEvidence, budgetMs: number): 
     reasons, coverage,
     evidence: `${cpu === null ? 'CPU unavailable' : `CPU callback ${cpu.toFixed(1)} ms`}; ${gpu === null ? 'GPU duration unavailable' : `GPU passes ${gpu.toFixed(1)} ms`}. ${s.stalls}/${s.frame.samples} intervals >33.3 ms${s.stalls === s.frame.samples ? ' (sustained slow pacing, not isolated stalls)' : ''}.`,
     next: blocking ? 'The named handler blocks input and rendering between frames. Optimize its work; do not add it to overlapping GPU/render clocks. Worker execution is separate.' : over ? 'Inspect top CPU passes and Causes. Renderer CPU includes submission and possible GPU waiting; use a browser trace to separate them.' : 'Inspect Causes and a browser trace for scheduling or main-thread work. Total worker utilization needs its own timer; triangle counts alone do not establish a bottleneck.',
-    pacingGap: a ? `Matched ${a.frames} intervals: ${a.meanFrameMs.toFixed(1)} ms/frame = callback ${a.callbackMs.toFixed(1)} + outside script ${a.outsideScriptMs.toFixed(1)} + browser rendering ${a.browserRenderingMs.toFixed(1)} + unexplained ${a.unknownMs.toFixed(1)} ms. GPU overlaps these times; unexplained is not proven idle.` : `Frame interval ${s.frame.meanMs.toFixed(1)} ms; gap beyond the longer measured render clock ≈ ${gap.toFixed(1)} ms. Different sampling windows: this is not measured idle time or spare capacity.`,
+    pacingGap: a ? `Matched ${a.frames} intervals: ${a.meanFrameMs.toFixed(1)} ms/frame = callback ${a.callbackMs.toFixed(1)} + outside page work ${a.outsideScriptMs.toFixed(1)} + browser rendering ${a.browserRenderingMs.toFixed(1)} + unexplained ${a.unknownMs.toFixed(1)} ms. GPU overlaps these times; unexplained is not proven idle.` : `Frame interval ${s.frame.meanMs.toFixed(1)} ms; gap beyond the longer measured render clock ≈ ${gap.toFixed(1)} ms. Different sampling windows: this is not measured idle time or spare capacity.`,
     // Named spans explain work inside the callback even when each part is below
     // budget. Together they can exhaust it; these are not independent totals.
-    blockers: [...(s.spans ?? []).filter(p => Number.isFinite(p.ms) && p.ms > 0.1).slice().sort((a,b) => b.ms-a.ms).slice(0,3).map(p => p.name + ': ' + p.ms.toFixed(1) + ' ms/frame inside CPU callback'), ...operations.slice(0,3).map(op=>`${op.name}: ${op.meanMs.toFixed(1)} ms/call · p95 ${op.p95Ms.toFixed(1)} · ${op.samples} calls in 2 s`), ...(s.cpuParts ?? []).filter(p=>p.ms>budgetMs).slice(0,2).map(p=>`${p.name}: ${p.ms.toFixed(1)} ms/rendered frame`)],
+    blockers: [...(s.spans ?? []).filter(p => Number.isFinite(p.ms) && p.ms > 0.1).slice().sort((a,b) => b.ms-a.ms).slice(0,3).map(p => p.name + ': ' + p.ms.toFixed(1) + ' ms/recorded span inside CPU callback (separate rolling window)'), ...operations.slice(0,3).map(op=>`${op.name}: ${op.meanMs.toFixed(1)} ms/call · p95 ${op.p95Ms.toFixed(1)} · ${op.samples} calls in 2 s`), ...(s.cpuParts ?? []).filter(p=>p.ms>budgetMs).slice(0,2).map(p=>`${p.name}: ${p.ms.toFixed(1)} ms/present sample (separate rolling window)`)],
     costly,
   };
 }
 
 /** The budgets a reader can pick. `display` follows the refresh rate the page shows. */
-export type BudgetChoice = 'display' | '60' | '30';
+export type BudgetChoice = 'display' | '60' | '40' | '30';
 
 export function budgetMsFor(choice: BudgetChoice, vsync: VsyncReading): number {
   if (choice === '60') return 1000 / 60;
+  if (choice === '40') return 25;
   if (choice === '30') return 1000 / 30;
   return vsync.intervalMs ?? 1000 / 60;
 }

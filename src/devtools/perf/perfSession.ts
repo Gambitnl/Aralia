@@ -17,9 +17,9 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 18/10/2026, 14:31:23
- * Dependents: devtools/buildingIdentityLab/BuildingSceneDiagnostics.tsx, devtools/perf/PerfOverlay.tsx, devtools/perf/index.ts, devtools/perf/perfRegistry.ts, devtools/perf/rendererProbe.ts
- * Imports: 6 files
+ * Last Sync: 07/11/2026, 23:16:10
+ * Dependents: devtools/buildingIdentityLab/BuildingSceneDiagnostics.tsx, devtools/perf/PerfOverlay.tsx, devtools/perf/index.ts, devtools/perf/pageFrameProbe.ts, devtools/perf/perfRegistry.ts, devtools/perf/rendererProbe.ts, devtools/perf/slowFrameDiagnosis.ts
+ * Imports: 12 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -41,6 +41,12 @@ import {
   type VsyncReading,
 } from './diagnose';
 import type { SceneInventory } from './sceneInventory';
+import type { RenderWorkReading } from './renderWorkProbe';
+import { slowFrameReport } from './slowFrameDiagnosis';
+import { readInputTiming, type InputTimingReading } from './inputWorkProbe';
+import { perfOverheadSnapshot } from './perfOverhead';
+import { readReactRender, type ReactRenderReading } from './reactRenderProbe';
+import { readJsProfile, type JsProfileReading } from './jsSelfProfile';
 import { FrameAttribution, type FrameAttributionReading, type WorkSource, type BrowserFrameTiming } from './frameAttribution';
 
 export type GraphicsApi = 'webgl' | 'webgpu' | 'unknown';
@@ -161,7 +167,29 @@ export interface SevereFrameReading {
   spans?: { name: string; ms: number }[];
 }
 
+/** Last completed slow interval, retained briefly when current FPS is unavailable.
+ * It is historical evidence, never a claim that paused/held frames consume CPU. */
+export interface RecentSlowFrameReading {
+  atMs: number; ageMs: number; frameMs: number; cpuMs: number | null;
+  parts: { name: string; ms: number }[]; unclassifiedGap: boolean;
+  /** Exact latest-callback notes survive displacement from worst-frame history. */
+  notes?: string[];
+}
+
 export interface PerfSnapshot {
+  /** Correlates page-relative intervals with independent traces; never assigns a cause. */
+  clock?: { timeOriginMs: number | null; snapshotAtMs: number; lastFrameAtMs: number | null };
+  /** Optional bounded stack-sampling context; never added to matched CPU time. */
+  jsProfile?: JsProfileReading;
+  /** Page-wide committed subtree render durations; scopes may overlap. */
+  reactRender?: ReactRenderReading;
+  recentSlowFrame?: RecentSlowFrameReading;
+  /** Page-wide diagnostic clocks; scopes may overlap and exclude browser/clock costs. */
+  toolOverhead?: ReturnType<typeof perfOverheadSnapshot>;
+  /** Browser input context; dispatch alone joins the shared page timeline. */
+  inputTiming?: InputTimingReading;
+  /** Object-submission CPU context; nested in pass CPU, never additive. */
+  renderWork?: { supported: boolean; frames: number; groups: RenderWorkReading[] };
   id: string;
   label: string;
   api: GraphicsApi;
@@ -344,6 +372,7 @@ export class PerfSession {
   /** Counts every frame, so a late GPU result can name the frame it measured. */
   private frameIndex = 0;
   private pendingCpuMs: number | null = null;
+  private lastSlowFrame: Omit<RecentSlowFrameReading, 'ageMs'> | null = null;
   private suspended = false;
   private discardedGpuThrough = -1;
   private gpuUnavailable: GpuTimerUnavailable | null = null;
@@ -361,6 +390,8 @@ export class PerfSession {
   private readonly severeBrowserReports: SevereBrowserReport[] = [];
   private browserResetBefore = 0;
   private readonly attribution = new FrameAttribution();
+  private renderWorkSupported = false;
+  private readonly renderWorkFrames: { at: number; groups: RenderWorkReading[] }[] = [];
 
   // ── Diagnosis state (2026-09-29) ──────────────────────────────────────────
   private readonly passStats = new Map<
@@ -429,6 +460,16 @@ export class PerfSession {
 
     const delta = nowMs - previous;
     const unclassifiedGap = delta > IMPLAUSIBLE_FRAME_MS;
+    // Native >1 s gaps reset the rolling meter to zero. Preserve a bounded
+    // exact interval so that a severe stall cannot erase its own explanation.
+    // No extra frame-stat sorting or work is added to the renderer callback.
+    if (delta > 25) {
+      this.lastSlowFrame = { atMs: nowMs, frameMs: delta,
+        cpuMs: this.pendingCpuMs, parts: parts.slice().sort((a,b)=>b.ms-a.ms).slice(0,5).map(p=>({...p})), unclassifiedGap };
+      // The five worst historical intervals can exclude a newer, smaller one.
+      // Own at most eight notes with this latest interval instead of losing its evidence.
+      if (notes.length) this.lastSlowFrame.notes = notes.slice(0,8);
+    }
     // A visible one-second gap can be a real freeze. Retain its evidence even
     // when it is too ambiguous for rolling FPS (sleep/debugger suspension can
     // look identical). Explicit hidden/resumed intervals were excluded above.
@@ -464,7 +505,9 @@ export class PerfSession {
       this.severeFrames.length = Math.min(5, this.severeFrames.length);
     }
     if (unclassifiedGap) {
+      const evidence = this.lastSlowFrame;
       this.resetFrames();
+      this.lastSlowFrame = evidence;
       this.lastFrameAt = nowMs;
       return null;
     }
@@ -596,6 +639,33 @@ export class PerfSession {
   /** The frame a GPU query opened now belongs to. */
   get currentFrame(): number {
     return this.frameIndex + 1;
+  }
+
+  /** Completed-frame groups include zero-work frames in the denominator. */
+  recordRenderWork(groups: RenderWorkReading[], supported: boolean, at = performance.now()): void {
+    this.renderWorkSupported = supported;
+    this.renderWorkFrames.push({ at, groups });
+    while (this.renderWorkFrames.length > 120 || (this.renderWorkFrames.length && at-this.renderWorkFrames[0].at > 1000)) this.renderWorkFrames.shift();
+  }
+
+  private readRenderWork(now: number): NonNullable<PerfSnapshot['renderWork']> {
+    const frames = this.renderWorkFrames.filter(f => now-f.at <= 1000 && now >= f.at);
+    const groups = new Map<string, RenderWorkReading>();
+    for (const f of frames) for (const g of f.groups) {
+      const row = groups.get(g.name) ?? { name:g.name, ms:0, calls:0 };
+      row.ms += g.ms; row.calls += g.calls; groups.set(g.name,row);
+    }
+    return { supported:this.renderWorkSupported, frames:frames.length,
+      groups:[...groups.values()].map(g=>({...g,ms:g.ms/Math.max(1,frames.length),calls:g.calls/Math.max(1,frames.length)})).sort((a,b)=>b.ms-a.ms) };
+  }
+
+  /** A real timer callback proves the page could run JS at that instant only. */
+  recordPageHeartbeat(at: number, intervalMs: number): void {
+    if (!this.suspended && !(typeof document !== 'undefined' && document.hidden)) this.attribution.recordHeartbeat(at,intervalMs);
+  }
+
+  recordAnimationWait(start: number, end: number): void {
+    if (!this.suspended) this.attribution.recordAnimationWait(start,end);
   }
 
   /** Exact callback windows let delayed page reports explain the remaining time. */
@@ -823,6 +893,7 @@ export class PerfSession {
    * frames it is explaining.
    */
   resetFrames(): void {
+    this.lastSlowFrame = null;
     this.attribution.clear(this.lastFrameAt);
     this.frames.clear();
     this.gpu.clear();
@@ -833,6 +904,7 @@ export class PerfSession {
     this.passStats.clear();
     this.partMeans.clear();
     this.operations.clear();
+    this.renderWorkFrames.length = 0;
     this.framePassKeys.clear();
     this.discardedGpuThrough = this.currentFrame;
     this.vsyncIntervalMs = null;
@@ -893,10 +965,34 @@ export class PerfSession {
   }
 
   snapshot(nowMs = performance.now()): PerfSnapshot {
+    const reading = this.frameReading(nowMs);
+    // FPS retains the window ending at the last completed frame. A poll between
+    // frames must not age one interval out of accounting while FPS still counts
+    // it. Stopped/hidden readings keep their existing wall-clock expiry.
+    const attributionAt = reading.live && nowMs >= this.lastFrameAt ? this.lastFrameAt : nowMs;
+    const previous = this.lastSlowFrame;
+    const ageMs = previous ? nowMs - previous.atMs : Infinity;
+    const retain = previous && ageMs >= 0 && ageMs <= 10_000 && !this.suspended
+      && !(typeof document !== 'undefined' && document.hidden)
+      && (!reading.live || reading.frame.samples === 0)
+      && (reading.frame.samples === 0 || reading.frame.meanMs > 25);
     return {
-      ...this.frameReading(nowMs),
+      ...reading,
+      // performance.timeOrigin bridges this document's monotonic clock to epoch
+      // time. It is a correlation reference, not evidence of native/driver work.
+      clock: {
+        timeOriginMs: Number.isFinite(performance.timeOrigin) ? performance.timeOrigin : null,
+        snapshotAtMs: nowMs,
+        lastFrameAtMs: this.lastFrameAt > 0 ? this.lastFrameAt : null,
+      },
+      recentSlowFrame: retain ? {...previous, ageMs, parts:previous.parts.map(p=>({...p})), notes:previous.notes?.slice()} : undefined,
+      inputTiming: readInputTiming(nowMs),
+      toolOverhead: perfOverheadSnapshot(nowMs),
+      reactRender: readReactRender(nowMs),
+      jsProfile: readJsProfile(this.id, nowMs),
       operations: this.readOperations(nowMs),
-      attribution: this.attribution.read(nowMs),
+      renderWork: this.readRenderWork(nowMs),
+      attribution: this.attribution.read(attributionAt),
       severeFrames: this.severeFrames.map(r => ({ ...r, spans: r.spans?.map(p=>({...p})), notes: r.notes?.slice(), parts: r.parts.map(p=>({...p})), operations: r.operations.map(p=>({...p})), browserFrames: r.browserFrames.map(b=>({...b,parts:b.parts.map(p=>({...p}))})) })),
       gpu: this.readGpu(),
       cpuMs: this.cpu.read().samples > 0 ? this.cpu.read().meanMs : null,
@@ -986,6 +1082,12 @@ export class PerfSession {
     const s = this.snapshot();
     const diagnosis = summarizePerformance(s, 1000 / 60);
     const lines = [
+      ...slowFrameReport(s),
+      ...(s.clock ? [
+        'Trace clock: page milliseconds since performance.timeOrigin; epoch ms = origin + page ms.',
+        '  time origin ' + (s.clock.timeOriginMs === null ? 'unavailable' : s.clock.timeOriginMs.toFixed(3)) + ' epoch ms; snapshot ' + s.clock.snapshotAtMs.toFixed(3) + ' page ms; last completed frame ' + (s.clock.lastFrameAtMs === null ? 'none' : s.clock.lastFrameAtMs.toFixed(3) + ' page ms'),
+        '  Correlation only; clock precision and cross-tool alignment must be checked. This does not identify uncovered causes.',
+      ] : []),
       diagnosis.headline,
       diagnosis.evidence,
       diagnosis.next,
@@ -1084,11 +1186,11 @@ export function describeDiagnosis(s: PerfSnapshot): string[] {
   const work = readWork(s.frame.meanMs, s.gpu.meanMs, s.cpuMs, v, v.intervalMs ?? 1000 / 60);
   if (v.locked && v.intervalMs !== null) {
     out.push(
-      `  vsync    frame time is the display rhythm: ${v.hz} Hz, ${v.intervalMs.toFixed(1)} ms per refresh, ` +
+      `  vsync    inferred pacing rhythm, not a monitor measurement or wait attribution: ${v.hz} Hz, ${v.intervalMs.toFixed(1)} ms per refresh, ` +
         `${v.refreshesPerFrame} refresh${v.refreshesPerFrame === 1 ? '' : 'es'} per frame (${Math.round(v.lockedShare * 100)}% of frames on it)`,
     );
   } else {
-    out.push('  vsync    not locked to a display rhythm: the frame time is the work itself');
+    out.push('  vsync    no stable pacing rhythm; work, scheduling and waiting shares remain unresolved');
   }
   if (work.busiestMs !== null) {
     out.push(
@@ -1096,11 +1198,11 @@ export function describeDiagnosis(s: PerfSnapshot): string[] {
         (work.serialMs !== null ? ` · ${work.serialMs.toFixed(2)} ms if CPU and GPU ran in series` : '') +
         (s.gpu.meanMs === null ? ' · GPU not measured' : ''),
     );
-    if (work.waitMs !== null) out.push(`  wait     ${work.waitMs.toFixed(2)} ms per frame waiting for the display`);
+    if (work.waitMs !== null) out.push(`  wait     ${work.waitMs.toFixed(2)} ms clock difference; separate rolling windows, wait cause unmeasured`);
     if (work.headroomMs !== null && work.headroomShare !== null) {
       out.push(
         `  headroom ${work.headroomMs.toFixed(2)} ms (${Math.round(work.headroomShare * 100)}%) against ${work.budgetMs.toFixed(1)} ms per frame` +
-          (work.gpuMeasured ? '' : ' — CPU side only; the GPU side is not measured and may already fill the frame'),
+          (work.gpuMeasured ? '' : ' — CPU side only; the GPU side is not measured and may already fill the frame') + ' · measured-clock margin, not spare frame capacity',
       );
     }
   }
@@ -1116,12 +1218,12 @@ export function describeDiagnosis(s: PerfSnapshot): string[] {
     if (s.passGpuNote) out.push(`    gpu per pass: ${s.passGpuNote}`);
   }
   if (s.cpuParts.length > 0) {
-    out.push(`  cpu      ${s.cpuParts.slice(0, 6).map((p) => `${p.name} ${p.ms.toFixed(2)}`).join(' · ')}`);
+    out.push(`  cpu      ms/present sample, separate rolling windows: ${s.cpuParts.slice(0, 6).map((p) => `${p.name} ${p.ms.toFixed(2)}`).join(' · ')}`);
   }
   if (s.attribution) {
     const a=s.attribution;
     out.push('  matched  '+a.frames+' intervals; '+a.meanFrameMs.toFixed(1)+' ms/frame; callback '+a.callbackMs.toFixed(1)
-      +'; outside script '+a.outsideScriptMs.toFixed(1)+'; browser rendering '+a.browserRenderingMs.toFixed(1)+'; unexplained '+a.unknownMs.toFixed(1));
+      +'; outside page work '+a.outsideScriptMs.toFixed(1)+'; browser rendering '+a.browserRenderingMs.toFixed(1)+'; unexplained '+a.unknownMs.toFixed(1));
     for (const row of a.sources.slice(0,8)) out.push('    '+row.source+': '+row.name+' '+row.ms.toFixed(1)+' ms/frame exclusive');
     out.push('    browser coverage: '+a.browserCoverage+'; GPU overlaps; unobserved time is not proven idle.');
   }

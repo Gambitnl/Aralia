@@ -10,8 +10,8 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 18/10/2026, 14:31:23
- * Dependents: devtools/perf/rendererProbe.ts
+ * Last Sync: 07/11/2026, 18:58:38
+ * Dependents: devtools/perf/pageMessageBridge.ts
  * Imports: None
  *
  * MULTI-AGENT SAFETY:
@@ -31,6 +31,20 @@ function registration(): string {
   const line = new Error().stack?.split('\n').find(l => !l.includes('pageWorkProbe') && /https?:\/\//.test(l));
   const url = line?.match(/https?:\/\/[^\s)]+/)?.[0];
   return url?.split('/').pop()?.replace(/\?[^:)]*/, '') ?? 'source unavailable';
+}
+
+function messageLabel(kind:string,listener:Listener):string {
+  let callback='';
+  if(kind==='MessagePort' && typeof listener==='function'){
+    // An opaque optimized bundle filename hides useful scheduler identity.
+    // Read only an existing data property: metadata getters must not execute
+    // merely because the application registers its ordinary native listener.
+    try {
+      const observed=Object.getOwnPropertyDescriptor(listener,'name')?.value;
+      if(typeof observed==='string' && observed)callback=observed.slice(0,100)+' in ';
+    } catch { /* Keep the original source-only label if metadata is unavailable. */ }
+  }
+  return kind+' message: '+callback+registration();
 }
 
 export function installMessageWorkProbe(report: Reporter, enabled: () => boolean,
@@ -59,7 +73,7 @@ export function installMessageWorkProbe(report: Reporter, enabled: () => boolean
         get(){const actual=getter.call(this),saved=assigned.get(this);return saved && saved.wrapped===actual?saved.original:actual;},
         set(value:unknown){
           if(typeof value!=='function'){assigned.delete(this);setter.call(this,value);return;}
-          const wrapped=wrap(value as EventListener,kind+' message: '+registration());
+          const wrapped=wrap(value as EventListener,messageLabel(kind,value as EventListener));
           assigned.set(this,{original:value as EventListener,wrapped});setter.call(this,wrapped);
         },
       });
@@ -73,7 +87,7 @@ export function installMessageWorkProbe(report: Reporter, enabled: () => boolean
       if(type!=='message'||!listener){add.call(this,type,listener,options);return;}
       let target=listeners.get(this);if(!target){target=new Map();listeners.set(this,target);}
       const key=type+':'+capture(options);let table=target.get(key);if(!table){table=new WeakMap();target.set(key,table);}
-      let wrapped=table.get(listener);if(!wrapped){wrapped=wrap(listener,kind+' message: '+registration());table.set(listener,wrapped);}
+      let wrapped=table.get(listener);if(!wrapped){wrapped=wrap(listener,messageLabel(kind,listener));table.set(listener,wrapped);}
       add.call(this,type,wrapped,options);
     };
     proto.removeEventListener=function(type:string,listener:Listener|null,options?:boolean|EventListenerOptions){

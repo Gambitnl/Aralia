@@ -466,8 +466,10 @@ const PreviewBuilding3D: React.FC<PreviewBuilding3DProps> = ({
   // receipts still choose the construction; diagonal placeholder hatches no
   // longer masquerade as timber beams on otherwise plain plaster walls.
   const wallTextureKey = model.materialTextures?.wall;
+  const cellarWallTextureKey = model.materialTextures?.cellarWall;
   const roofTextureKey = model.materialTextures?.roof;
   const wallTexture = wallTextureKey ? townSurfaceTexture('wall', wallTextureKey) : undefined;
+  const cellarWallTexture = cellarWallTextureKey ? townSurfaceTexture('wall', cellarWallTextureKey) : undefined;
   const roofTexture = roofTextureKey ? townSurfaceTexture('roof', roofTextureKey) : undefined;
 
   // Parse solved roof meshes into a Three.js buffer geometry if closed
@@ -649,7 +651,7 @@ const PreviewBuilding3D: React.FC<PreviewBuilding3DProps> = ({
         key: wallTextureKey ?? null,
         loaded: wallTexture !== undefined,
         objectUuid: wallTexture?.uuid ?? null,
-        meshUses: model.boxes.filter((box) => box.kind === 'wall').length,
+        meshUses: model.boxes.filter((box) => box.kind === 'wall' && !box.cellarRole).length,
       },
       roof: {
         key: roofTextureKey ?? null,
@@ -657,6 +659,9 @@ const PreviewBuilding3D: React.FC<PreviewBuilding3DProps> = ({
         objectUuid: roofTexture?.uuid ?? null,
         meshUses: model.roof ? 1 : 0,
       },
+      ...(cellarWallTextureKey ? { cellarWall: { key: cellarWallTextureKey, loaded: cellarWallTexture !== undefined,
+        material: plan.cellarConstruction?.wallMaterial, objectUuid: cellarWallTexture?.uuid ?? null,
+        meshUses: model.boxes.filter(box => box.cellarRole === 'lining-wall' || box.cellarRole === 'footing').length } } : {}),
     },
     // Extended camera and bounding box metadata for inspection assertions
     bounds: {
@@ -823,7 +828,7 @@ const PreviewBuilding3D: React.FC<PreviewBuilding3DProps> = ({
               outer silhouette and sharp construction creases without changing size. */}
           {boxBatches.batches.map((batch, i) => (
             <mesh key={i} name={batch.wall ? 'Wall surfaces' : batch.intensity ? 'Lit building details' : 'Building details'} {...partEvents(face => `box:${batch.owners[face]}`)} geometry={batch.geometry} castShadow receiveShadow>
-              <meshStandardMaterial vertexColors roughness={batch.roughness} map={batch.wall ? wallTexture ?? null : null} emissive={batch.emissive} emissiveIntensity={batch.intensity} />
+              <meshStandardMaterial vertexColors roughness={batch.roughness} map={batch.cellar ? cellarWallTexture ?? null : batch.wall ? wallTexture ?? null : null} emissive={batch.emissive} emissiveIntensity={batch.intensity} />
             </mesh>
           ))}
           <lineSegments geometry={boxBatches.edges} raycast={() => null}><lineBasicMaterial color={NPR_OUTLINE_COLOR} /></lineSegments>

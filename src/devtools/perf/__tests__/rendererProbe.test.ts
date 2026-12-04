@@ -18,6 +18,7 @@ import { acquirePerfSession, clearPerfSessions, getPerfSession, getPerfSessions 
 
 import { setPerfMeasurementEnabled } from '../perfControl';
 import { clearPerfOverhead, perfOverheadSnapshot } from '../perfOverhead';
+import { WebGpuPassTimer } from '../webGpuTimer';
 
 const { runAsAnimationFrame, wrapRenderer, wrapClass, reset } = rendererProbeInternals;
 
@@ -118,6 +119,162 @@ afterEach(() => {
 });
 
 describe('matched callback attribution',()=>{
+  it('separates initial timer setup from native method elapsed without changing draw costs or return values',()=>{
+    let setupMs=40;
+    const timer={begin:vi.fn(()=>{clock+=setupMs;}),pause:vi.fn(),closeFrame:vi.fn(),collect:()=>[],dispose:vi.fn()};
+    vi.spyOn(WebGpuPassTimer,'forRenderer').mockReturnValue(timer as unknown as WebGpuPassTimer);
+    const receipt={native:true},native=vi.fn(()=>{clock+=10;return receipt;});
+    class TimedRenderer {
+      isWebGPURenderer=true;
+      info=new FakeWebGpu().info;
+      domElement=document.createElement('canvas');
+      render(){return native();}
+    }
+    const r=new TimedRenderer();
+    document.body.append(r.domElement);
+    instrumentRenderer(r,{id:'timer-phases'});
+    displayFrame(16,()=>expect(r.render()).toBe(receipt));
+    setupMs=0;
+    displayFrame(200,()=>expect(r.render()).toBe(receipt));
+    displayFrame(380,()=>expect(r.render()).toBe(receipt));
+    const session=getPerfSession('timer-phases')!,snapshot=session.snapshot(clock);
+    const captured=snapshot.severeFrames!.find(row=>row.atMs===200)!;
+    const note=captured.notes!.find(row=>row.startsWith('Renderer phases'))!;
+    expect(note).toContain('setup 40.0 ms before method; method 10.0 ms');
+    expect(note).toContain('other span 0.0 ms');
+    expect(note).toContain('nested, not additive');
+    expect(captured.parts.find(row=>row.name.startsWith('draw:'))?.ms).toBe(50);
+    expect(captured.cpuMs).toBe(50);
+    expect(snapshot.severeFrames!.find(row=>row.atMs===380)?.notes).toEqual([]);
+    expect(session.report()).toContain(note);
+    expect(native).toHaveBeenCalledTimes(3);
+  });
+  it('retains only three slow phase notes per callback, ordered by their containing spans',()=>{
+    const timer={begin:vi.fn(),pause:vi.fn(),closeFrame:vi.fn(),collect:()=>[],dispose:vi.fn()};
+    vi.spyOn(WebGpuPassTimer,'forRenderer').mockReturnValue(timer as unknown as WebGpuPassTimer);
+    class ManyPasses {
+      isWebGPURenderer=true;
+      info=new FakeWebGpu().info;
+      domElement=document.createElement('canvas');
+      render(ms:number){clock+=ms;}
+    }
+    const r=new ManyPasses();document.body.append(r.domElement);instrumentRenderer(r,{id:'bounded-phases'});
+    displayFrame(16,()=>{for(const ms of [100,110,120,130,140])r.render(ms);});
+    displayFrame(1000,()=>r.render(1));
+    const captured=getPerfSession('bounded-phases')!.snapshot(clock).severeFrames!.find(row=>row.atMs===1000)!;
+    const notes=captured.notes!.filter(note=>note.startsWith('Renderer phases'));
+    expect(notes).toHaveLength(3);
+    expect(notes[0]).toContain('method 140.0 ms');
+    expect(notes[1]).toContain('method 130.0 ms');
+    expect(notes[2]).toContain('method 120.0 ms');
+    expect(captured.cpuMs).toBe(600);
+  });
+  it('labels owned helper submissions by enclosing render and clears context after native failure',()=>{
+    const owner={userData:{perfGroup:'world3d:post:SMAA input composite'}};
+    const failure=Error('native render failure');
+    class ContextRenderer {
+      isWebGPURenderer=true;
+      info={autoReset:false,render:{drawCalls:0,triangles:0},memory:{}};
+      domElement=document.createElement('canvas');
+      target:{texture:{name:string}}|null=null;
+      getRenderTarget(){return this.target;}
+      renderObject(..._args:unknown[]){clock+=3;this.info.render.drawCalls++;}
+      render(node:object){
+        clock++;
+        if(node===owner)this.renderObject(node);
+        else{
+          const saved=this.target;this.target={texture:{name:'owned RTT target'}};
+          try{this.render(owner);}finally{this.target=saved;}
+          if((node as {name?:string}).name==='throwing stage')throw failure;
+        }
+        clock++;
+      }
+    }
+    const r=new ContextRenderer();document.body.append(r.domElement);instrumentRenderer(r,{id:'owned-context'});
+    displayFrame(0,()=>{
+      r.target={texture:{name:'SMAANode.edges'}};r.render({name:'edge stage'});
+      r.target={texture:{name:'SMAANode.blend'}};r.render({name:'blend stage'});
+    });
+    displayFrame(30,()=>r.render(owner));
+    const rows=getPerfSession('owned-context')!.snapshot(clock).renderWork!.groups;
+    expect(rows).toEqual(expect.arrayContaining([
+      {name:'world3d:post:SMAA input composite [within edge stage → SMAANode.edges]',ms:3,calls:1},
+      {name:'world3d:post:SMAA input composite [within blend stage → SMAANode.blend]',ms:3,calls:1},
+    ]));
+    expect(rows.reduce((sum,row)=>sum+row.ms,0)).toBe(6);
+    expect(()=>displayFrame(60,()=>r.render({name:'throwing stage'}))).toThrow(failure);
+    displayFrame(90,()=>r.render(owner));displayFrame(120,()=>r.render(owner));
+    expect(getPerfSession('owned-context')!.snapshot(clock).renderWork!.groups.some(row=>row.name==='world3d:post:SMAA input composite')).toBe(true);
+  });
+  it('keeps parallel task envelopes behind named LoAF/callback work on renderer and page without duplicate time',()=>{
+    const original=globalThis.PerformanceObserver;
+    const reports=new Map<string,(entries:unknown[])=>void>();const disconnected=vi.fn();
+    class BrowserObserver {
+      static supportedEntryTypes=['long-animation-frame','longtask'];
+      constructor(private callback:(list:{getEntries():unknown[]})=>void){}
+      observe(options:{type:string}){reports.set(options.type,entries=>this.callback({getEntries:()=>entries}));}
+      disconnect=disconnected;
+    }
+    try {
+      setPerfMeasurementEnabled(false);vi.stubGlobal('PerformanceObserver',BrowserObserver);
+      installPerfAutoProbe();setPerfMeasurementEnabled(true);
+      expect([...reports.keys()].sort()).toEqual(['long-animation-frame','longtask']);
+      const page=acquirePerfSession('page','Page');page.frame(100);
+      const r=fakeWebGl();document.body.append(r.domElement);instrumentRenderer(r,{id:'parallel-task'});
+      clock=100;runAsAnimationFrame(100,()=>{r.render();clock=110;});
+      page.frame(180);clock=180;runAsAnimationFrame(180,()=>{r.render();clock=190;});
+      const loaf={startTime:100,duration:80,scripts:[{startTime:115,duration:20,sourceFunctionName:'known promise step'}]};
+      reports.get('long-animation-frame')!([loaf]);page.recordBrowserWork(loaf); // the page meter's own observer
+      const task={startTime:100,duration:60};reports.get('longtask')!([task,task]);
+      const renderer=getPerfSession('parallel-task')!.snapshot(190).attribution!,wholePage=page.snapshot(190).attribution!;
+      expect(renderer.callbackMs).toBe(10);expect(renderer.outsideScriptMs).toBe(50);expect(renderer.unknownMs).toBe(20);
+      expect(wholePage.outsideScriptMs).toBe(60);expect(wholePage.unknownMs).toBe(20);
+      expect(renderer.sources.find(s=>s.source==='task')?.ms).toBe(30);
+      expect(wholePage.sources.find(s=>s.source==='task')?.ms).toBe(30);
+      setPerfMeasurementEnabled(false);expect(disconnected).toHaveBeenCalledTimes(2);
+      reports.get('longtask')!([{startTime:160,duration:60}]);
+      expect(page.snapshot(190).attribution?.unknownMs).toBe(20);
+    } finally {setPerfMeasurementEnabled(false);vi.stubGlobal('PerformanceObserver',original);setPerfMeasurementEnabled(true);}
+  });
+  it('keeps LoAF when parallel task observation is rejected, and task fallback when LoAF is rejected',()=>{
+    const original=globalThis.PerformanceObserver;
+    for(const rejected of ['longtask','long-animation-frame']){
+      const reports=new Map<string,(entries:unknown[])=>void>();
+      class BrowserObserver {
+        static supportedEntryTypes=['long-animation-frame','longtask'];
+        constructor(private callback:(list:{getEntries():unknown[]})=>void){}
+        observe(options:{type:string}){if(options.type===rejected)throw Error('denied');reports.set(options.type,entries=>this.callback({getEntries:()=>entries}));}
+        disconnect(){}
+      }
+      try {
+        setPerfMeasurementEnabled(false);vi.stubGlobal('PerformanceObserver',BrowserObserver);installPerfAutoProbe();setPerfMeasurementEnabled(true);
+        const r=fakeWebGl();document.body.append(r.domElement);instrumentRenderer(r,{id:'partial-'+rejected});
+        clock=100;runAsAnimationFrame(100,()=>{r.render();clock=110;});clock=180;runAsAnimationFrame(180,()=>{r.render();clock=190;});
+        const s=getPerfSession('partial-'+rejected)!;
+        expect(s.snapshot(190).attribution?.browserCoverage).toBe(rejected==='longtask'?'long-animation-frame':'longtask');
+        if(rejected==='long-animation-frame'){
+          reports.get('longtask')!([{startTime:100,duration:60}]);
+          expect(s.snapshot(190).attribution?.unknownMs).toBe(20);
+        }
+      } finally {setPerfMeasurementEnabled(false);vi.stubGlobal('PerformanceObserver',original);setPerfMeasurementEnabled(true);clearPerfSessions();}
+    }
+  });
+  it('shares a short animation callback with the whole-page meter even without a measured renderer',()=>{
+    const page=acquirePerfSession('page','Page');page.frame(100);
+    clock=100;runAsAnimationFrame(100,function shortPageWork(){clock+=20;});
+    page.frame(150);
+    const a=page.snapshot(150).attribution!;
+    expect(a.outsideScriptMs).toBe(20);expect(a.unknownMs).toBe(30);
+    expect(a.sources[0].name).toContain('shortPageWork');
+  });
+  it('identifies renderer callbacks in page evidence without counting them twice in their own surface',()=>{
+    const page=acquirePerfSession('page','Page');page.frame(100);
+    const r=fakeWebGl();document.body.append(r.domElement);instrumentRenderer(r,{id:'shared-page'});
+    clock=100;runAsAnimationFrame(100,()=>{r.render();clock+=20;});
+    page.frame(150);clock=150;runAsAnimationFrame(150,()=>r.render());
+    expect(page.snapshot(150).attribution?.sources[0].name).toContain('includes scene rendering');
+    expect(getPerfSession('shared-page')!.snapshot(150).attribution?.outsideScriptMs).toBe(0);
+  });
   it('counts later synchronous render submissions without counting the asynchronous wait',()=>{
     const r=fakeWebGl(),original=r.render.bind(r);r.render=(...args)=>{original(...args);clock+=3;};
     document.body.append(r.domElement);instrumentRenderer(r,{id:'async-submission'});

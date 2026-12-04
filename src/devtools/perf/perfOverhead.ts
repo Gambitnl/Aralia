@@ -8,10 +8,10 @@
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 05/10/2026, 04:17:39
- * Dependents: devtools/perf/PerfOverlay.tsx, devtools/perf/rendererProbe.ts
+ * Last Sync: 07/11/2026, 02:10:45
+ * Dependents: devtools/perf/PerfOverlay.tsx, devtools/perf/inputWorkProbe.ts, devtools/perf/perfSession.ts, devtools/perf/rendererProbe.ts, devtools/perf/webGpuTimer.ts
  * Imports: 1 files
  *
  * MULTI-AGENT SAFETY:
@@ -23,7 +23,7 @@
 
 import { isPerfMeasurementEnabled } from './perfControl';
 
-export type PerfOverheadKind = 'probe' | 'graphics bookkeeping' | 'inventory' | 'HUD sampling' | 'React render';
+export type PerfOverheadKind = 'long-task observer' | 'probe' | 'graphics bookkeeping' | 'inventory' | 'HUD sampling' | 'React render';
 const WINDOW_MS = 10_000;
 const CAPACITY = 4096;
 const samples = new Map<PerfOverheadKind, Array<{ at: number; ms: number; calls: number }>>();

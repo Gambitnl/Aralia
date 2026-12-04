@@ -24,19 +24,21 @@ import type { BuildingSceneModel } from '@/systems/world3d/buildingSceneModel';
 import { houseSurfaceColor } from '@/components/World3D/townSurfaceTextures';
 
 export function buildingRenderBatches(model: BuildingSceneModel, sources: THREE.BufferGeometry[], wallKey?: string) {
-  const groups = new Map<string, { wall: boolean; roughness: number; emissive: string; intensity: number; sources: THREE.BufferGeometry[]; owners: number[] }>();
+  const groups = new Map<string, { wall: boolean; cellar?: true; roughness: number; emissive: string; intensity: number; sources: THREE.BufferGeometry[]; owners: number[] }>();
   const lines: number[] = [];
   model.boxes.forEach((box, index) => {
-    const wall = box.kind === 'wall';
+    const cellar = box.cellarRole === 'lining-wall' || box.cellarRole === 'footing';
+    const wall = box.kind === 'wall' || cellar;
+    const surfaceKey = cellar ? model.materialTextures?.cellarWall : wallKey;
     const roughness = box.kind === 'window-pane' ? 0.28 : 0.9;
     const emissive = box.emissive ?? '#000000';
     const intensity = box.emissive ? box.emissiveIntensity ?? 1 : 0;
-    const key = `${wall}|${roughness}|${emissive}|${intensity}`;
+    const key = `${wall}|${roughness}|${emissive}|${intensity}${cellar ? '|cellar' : ''}`;
     let group = groups.get(key);
-    if (!group) { group = { wall, roughness, emissive, intensity, sources: [], owners: [] }; groups.set(key, group); }
+    if (!group) { group = { wall, ...(cellar ? { cellar: true as const } : {}), roughness, emissive, intensity, sources: [], owners: [] }; groups.set(key, group); }
     const geometry = sources[index].toNonIndexed();
     geometry.translate(box.x, box.z0 + box.h / 2, box.y);
-    const color = wall && wallKey ? houseSurfaceColor('wall', wallKey, box.color) : new THREE.Color(box.color);
+    const color = wall && surfaceKey ? houseSurfaceColor('wall', surfaceKey, box.color) : new THREE.Color(box.color);
     const count = geometry.getAttribute('position').count;
     const colors = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) color.toArray(colors, i * 3);
