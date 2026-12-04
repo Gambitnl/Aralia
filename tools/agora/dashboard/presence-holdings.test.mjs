@@ -50,7 +50,9 @@ async function postJson(baseUrl, pathname, body, token) {
 }
 
 test('presence rows show the campaigns each live agent owns by seat and the locks it holds', {
-  timeout: 30000,
+  // A cold branded-Chrome start on a loaded CI runner measured past the old 30 s
+  // test budget once the launch bound below was honest about warm-up (GG-664).
+  timeout: 60000,
 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-presence-holdings-'));
   const app = createAgoraServer({ dir });
@@ -121,8 +123,11 @@ test('presence rows show the campaigns each live agent owns by seat and the lock
       channel: 'chrome',
       chromiumSandbox: true,
       headless: true,
-      timeout: 5000,
-    }));
+      // Cold Chrome start under a loaded CI runner measured beyond the old 5 s
+      // bound and failed as "Chromium launch timed out" before any assertion ran
+      // (GG-664). The edge still fails; it just no longer fails on warm-up.
+      timeout: 20000,
+    }), 20000);
     const page = await within('browser page creation', browser.newPage({ viewport: { width: 1280, height: 900 } }));
     page.setDefaultTimeout(5000);
     await within('dashboard navigation', page.goto(baseUrl + '/', { waitUntil: 'domcontentloaded', timeout: 5000 }));
