@@ -16,7 +16,7 @@ const {publicVisit} = vi.hoisted(() => ({publicVisit: vi.fn<(...args: unknown[])
 vi.mock('../../publicBuildingDiscovery', () => ({publicBuildingDiscovery: publicVisit}));
 const mockState = {
   playerCell: { cellId: 400 },
-  discoveredHiddenSites: [] as Array<{ id: string }>,
+  discoveredHiddenSites: [] as Array<{ id: string; cellId: number }>,
   worldSeed: 42,
   gameTime: new Date('0351-01-01T07:00:00.000Z'),
   discoveryLog: [] as DiscoveryEntry[],
@@ -37,6 +37,7 @@ describe('useWorld3DDiscovery', () => {
   beforeEach(() => {
     mockDispatch.mockClear();
     mockState.discoveredHiddenSites = [];
+    mockState.playerCell = {cellId:400};
     mockState.discoveryLog = [];
     publicVisit.mockReset().mockReturnValue(null);
   });
@@ -59,6 +60,59 @@ describe('useWorld3DDiscovery', () => {
     const loaded=renderHook(()=>useWorld3DDiscovery({groundRef}));
     act(()=>loaded.result.current.checkProximityDiscoveries(5,6,0,0,10.1));
     expect(mockDispatch).not.toHaveBeenCalled();
+  });
+
+  it('reveals both places when the same mounted session crosses cells', () => {
+    mockState.playerCell = {cellId:5681};
+    const site = {id:'hp:3',name:'Cave',kind:'cave',xM:50,zM:50,discoveryRadiusM:10};
+    const groundRef = {current:{extentMetersX:100,extentMetersZ:100,hiddenSites:[site]} as unknown as GroundWorld};
+    const mounted = renderHook(()=>useWorld3DDiscovery({groundRef}));
+    act(()=>mounted.result.current.checkProximityDiscoveries(50,50,0,0));
+    const first = mockDispatch.mock.calls.find(([a])=>a.type==='REVEAL_HIDDEN_SITE')![0].payload;
+    const firstSnapshot = JSON.parse(JSON.stringify(first));
+    const firstAccount = mockDispatch.mock.calls.find(([a])=>a.type==='ADD_DISCOVERY_ENTRY')![0].payload;
+    mockState.discoveredHiddenSites = [first];
+    mockState.discoveryLog = [firstAccount];
+
+    // Keep the hook and its refs alive as the loaded ground changes after travel.
+    mockState.playerCell = {cellId:5751};
+    groundRef.current = {...groundRef.current,hiddenSites:[{...site,name:'Shrine',kind:'shrine'}]};
+    mounted.rerender();
+    mockDispatch.mockClear();
+    act(()=>mounted.result.current.checkProximityDiscoveries(0,0,50,50));
+    expect(mockDispatch).not.toHaveBeenCalled();
+    act(()=>mounted.result.current.checkProximityDiscoveries(50,50,0,0));
+    expect(mockDispatch).toHaveBeenCalledWith({type:'REVEAL_HIDDEN_SITE',
+      payload:expect.objectContaining({id:'hp:3',cellId:5751,name:'Shrine'})});
+    expect(mockDispatch).toHaveBeenCalledWith({type:'ADD_DISCOVERY_ENTRY',
+      payload:expect.objectContaining({source:expect.objectContaining({id:'world:42:cell:5751:site:hp:3'})})});
+    expect(first).toEqual(firstSnapshot);
+    expect(firstAccount.source.id).toBe('world:42:cell:5681:site:hp:3');
+    mockDispatch.mockClear();
+    act(()=>mounted.result.current.checkProximityDiscoveries(50,50,0,0));
+    expect(mockDispatch).not.toHaveBeenCalled();
+  });
+
+  it('keeps cell-local identities distinct after travel and remount', () => {
+    const old = {id:'hp:3',cellId:5681,name:'Cave',kind:'cave'};
+    mockState.playerCell = {cellId:5751};
+    mockState.discoveredHiddenSites = [old];
+    const groundRef = {current:{extentMetersX:100,extentMetersZ:100,hiddenSites:[{
+      id:'hp:3',name:'Shrine',kind:'shrine',xM:50,zM:50,discoveryRadiusM:10,
+    }]} as unknown as GroundWorld};
+    const mounted = renderHook(()=>useWorld3DDiscovery({groundRef}));
+    act(()=>mounted.result.current.checkProximityDiscoveries(50,50,0,0));
+    const reveal = mockDispatch.mock.calls.find(([action])=>action.type==='REVEAL_HIDDEN_SITE')?.[0];
+    expect(reveal?.payload).toMatchObject({id:'hp:3',cellId:5751,name:'Shrine'});
+    const account = mockDispatch.mock.calls.find(([action])=>action.type==='ADD_DISCOVERY_ENTRY')?.[0].payload;
+    expect(account.source.id).toBe('world:42:cell:5751:site:hp:3');
+    mockState.discoveryLog = [account];
+    mockState.discoveredHiddenSites = [old,reveal!.payload];
+    mounted.unmount();mockDispatch.mockClear();
+    const loaded = renderHook(()=>useWorld3DDiscovery({groundRef}));
+    act(()=>loaded.result.current.checkProximityDiscoveries(50,50,0,0));
+    expect(mockDispatch).not.toHaveBeenCalled();
+    expect(mockState.discoveredHiddenSites[0]).toEqual(old);
   });
 
   it('reveals a hidden site when the player comes within range', () => {
@@ -181,7 +235,7 @@ describe('useWorld3DDiscovery', () => {
 
     const account = mockDispatch.mock.calls.find(([action])=>action.type==='ADD_DISCOVERY_ENTRY')?.[0].payload;
     expect(account.title).toBe('Place Discovered: Ancient Crypt');
-    mockState.discoveredHiddenSites = [{id:'dungeon-1'}];
+    mockState.discoveredHiddenSites = [{id:'dungeon-1',cellId:400}];
     mockState.discoveryLog = [account];
     mockDispatch.mockClear();
     // A full hook remount represents returning after save/reload.

@@ -147,3 +147,64 @@ it('never jumps across a prohibited intermediate stair region in either pass',()
  expect(options.acceptsFoot(from)).toBe(true);expect(options.acceptsFoot(goal)).toBe(true);
  const snapshot=structuredClone(from);expect(findGroundInteriorRoute(g,from,goal,options).kind).toBe('refused');expect(from).toEqual(snapshot);
 });
+
+
+// A short entry must not wait for an unsuitable distant-road lattice. The
+// bounded fine probe retains the same physical checks and complete fallbacks.
+it('finds a nearby narrow entry before exhausting an unsuitable coarse grid',()=>{
+ const g=ground([{...floor,w:100,d:100},
+  {x:-1.65,z:0,w:2.7,d:4,h:3,baseY:.12,colorHex:'#bbb'},
+  {x:1.65,z:0,w:2.7,d:4,h:3,baseY:.12,colorHex:'#bbb'}]);
+ const from=Object.freeze({xM:100.4,yM:.12,zM:97.4}),goal=Object.freeze({xM:100,yM:.12,zM:99.4});
+ const q:InteriorRouteQuery={bodyRadiusM:.14,standingHeightM:1.9,doors:new Set(),
+  grid:{originXM:100.4,originZM:99.4,yawRad:0,stepM:.1524},maxNodes:3000,
+  coarseSearch:{stepMultiplier:8,maxNodes:1000,includeLevelRoutes:true},
+  acceptsFoot:p=>Math.abs(p.xM-100)<40&&Math.abs(p.zM-100)<40&&Math.abs(p.yM-.12)<.02};
+ expect(resolveGroundWalk(g,from,goal,q.doors,undefined,1.9,.14).blocked).toBe(true);
+ const task=createGroundInteriorRouteSearch(g,from,goal,q);let work=0,update;
+ // Work units are deterministic physical probes, not host-dependent wall time.
+ // A nearby legal doorway should not wait through the distant-road search.
+ while(work<8000){update=task.advance({maxWork:64,maxMs:Infinity,now:()=>0});work+=update.work;if(update.kind==='done')break;}
+ expect(update?.kind,'short doorway remained pending after '+work+' physical work units').toBe('done');
+ if(update?.kind!=='done')return;
+ expect(update.result.kind).toBe('route');if(update.result.kind!=='route')return;
+ replay(g,update.result.points,q);expect(update.result.points[0]).toEqual(from);
+ expect(update.result.points.at(-1)).toEqual(goal);expect(work).toBeLessThan(8000);
+});
+
+
+it('the bounded fine grid can physically clear the short-entry regression',()=>{
+ const g=ground([{...floor,w:100,d:100},
+  {x:-1.65,z:0,w:2.7,d:4,h:3,baseY:.12,colorHex:'#bbb'},
+  {x:1.65,z:0,w:2.7,d:4,h:3,baseY:.12,colorHex:'#bbb'}]);
+ const from=Object.freeze({xM:100.4,yM:.12,zM:97.4}),goal=Object.freeze({xM:100,yM:.12,zM:99.4});
+ const q:InteriorRouteQuery={bodyRadiusM:.14,standingHeightM:1.9,doors:new Set(),
+  grid:{originXM:100.4,originZM:99.4,yawRad:0,stepM:.1524},maxNodes:128,
+  coarseSearch:undefined,
+  acceptsFoot:p=>Math.abs(p.xM-100)<40&&Math.abs(p.zM-100)<40&&Math.abs(p.yM-.12)<.02};
+ expect(resolveGroundWalk(g,from,goal,q.doors,undefined,1.9,.14).blocked).toBe(true);
+ const task=createGroundInteriorRouteSearch(g,from,goal,q);let work=0,update;
+ // Work units are deterministic physical probes, not host-dependent wall time.
+ // A nearby legal doorway should not wait through the distant-road search.
+ while(work<8000){update=task.advance({maxWork:64,maxMs:Infinity,now:()=>0});work+=update.work;if(update.kind==='done')break;}
+ expect(update?.kind,'short doorway remained pending after '+work+' physical work units').toBe('done');
+ if(update?.kind!=='done')return;
+ expect(update.result.kind).toBe('route');if(update.result.kind!=='route')return;
+ replay(g,update.result.points,q);expect(update.result.points[0]).toEqual(from);
+ expect(update.result.points.at(-1)).toEqual(goal);expect(work).toBeLessThan(8000);
+});
+
+
+it('keeps the broad fallback after a short fine probe cannot get around a long wall',()=>{
+ const g=ground([{...floor,w:12,d:12},{...wall,d:8}]),from={xM:99.6,yM:.12,zM:100},goal={xM:100.4,yM:.12,zM:100};
+ const q:InteriorRouteQuery={...query(.3),grid:{originXM:100,originZM:100,yawRad:0,stepM:.1524},maxNodes:3000,
+  coarseSearch:{stepMultiplier:8,maxNodes:1000,includeLevelRoutes:true},
+  acceptsFoot:p=>Math.abs(p.xM-100)<5.5&&Math.abs(p.zM-100)<5.5&&Math.abs(p.yM-.12)<.02};
+ const limited=findGroundInteriorRoute(g,from,goal,{...q,maxNodes:128,coarseSearch:undefined});
+ expect(limited.kind).toBe('refused');
+ const complete=findGroundInteriorRoute(g,from,goal,q);expect(complete.kind).toBe('route');
+ if(complete.kind!=='route')return;
+ expect(complete.expanded).toBeGreaterThan(128);replay(g,complete.points,q);
+ expect(complete.points.at(-1)).toEqual(goal);
+ expect(complete.points.some(p=>Math.abs(p.zM-100)>4.2)).toBe(true);
+});

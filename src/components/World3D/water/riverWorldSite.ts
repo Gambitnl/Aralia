@@ -51,6 +51,23 @@
  * - The reach is the page's grid size (350 m x 140 m at 0.5 m) and does not
  *   move with the player.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 07/11/2026, 04:48:28
+ * Dependents: components/World3D/World3DScene.tsx
+ * Imports: 22 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import * as THREE from 'three/webgpu';
 import { Fn, nodeObject, uv } from 'three/tsl';
 import type { WorldGpuPostHandle } from '../gpu/worldGpuPost';
@@ -92,18 +109,8 @@ type RiverPageModule = typeof import('./riverReachScene');
  * buildings, the far shell, the river's bed, the sky dome and the lights;
  * grass, bushes, understory, props, people and the static water stay out.
  */
-export const RIVER_MIRROR_LAYER = 7;
-const MIRROR_NAMES = ['world3d:terrain', 'world3d:trees', 'world3d:site-building', 'world3d:walls', 'world3d:gates', 'world3d:far-shell', 'world3d:roads', 'world3d:decks', 'river-site-bed'];
-/** Does this object join the mirror? (Tree shadow copies stay out.) */
-export function joinsRiverMirror(o: THREE.Object3D): boolean {
-  if ((o as THREE.Light).isLight) return true;
-  const n = o.name || o.parent?.name || '';
-  if (n.endsWith(':shadow')) return false;
-  if (MIRROR_NAMES.some((p) => n.startsWith(p))) return true;
-  // The sky dome: an unnamed mesh seen from inside.
-  const m = (o as THREE.Mesh).material as THREE.Material | undefined;
-  return !!(o as THREE.Mesh).isMesh && !!m && !Array.isArray(m) && m.side === THREE.BackSide;
-}
+import { RIVER_MIRROR_LAYER, updateRiverMirrorLayer } from './riverMirrorAdmission';
+export { RIVER_MIRROR_LAYER, joinsRiverMirror } from './riverMirrorAdmission';
 
 /** The world mode's frame and checks, for probes and the report. */
 export interface RiverWorldSiteWorldInfo {
@@ -373,8 +380,7 @@ function buildCore(handle: WorldGpuPostHandle, page: RiverPageModule, data: Rive
         shadowLights.length = 0;
         mirrorMeshes.length = 0;
         scene.traverse((o) => {
-          if (joinsRiverMirror(o)) {
-            o.layers.enable(RIVER_MIRROR_LAYER);
+          if (updateRiverMirrorLayer(o)) {
             // Instanced and batched meshes stay out of the cull: their bounds
             // are the instances', which a streamed chunk can change between
             // tag passes, and one batch spans the whole window anyway.
@@ -1210,7 +1216,9 @@ export function autoMountRiverWorldSite(): void {
   const w = window as unknown as { __wf3dRiverSite?: RiverWorldSite | { error: string } | 'loading' };
   const params = new URLSearchParams(window.location.search);
   const seed = params.get('riverSeed') ? Number(params.get('riverSeed')) : undefined;
-  const world = params.get('riverSite') === 'world';
+  // Normal gameplay now uses its own river; only the explicit comparison flag
+  // mounts the old isolated test site. World3DScene owns opt-out/fallback gating.
+  const world = params.get('riverSite') !== '1';
   let stopFollow: (() => void) | null = null;
   const mount = (handle: WorldGpuPostHandle | null): void => {
     // The world mode's follow owns its reaches; stop it before anything else.

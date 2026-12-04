@@ -10,11 +10,31 @@
  * Flat design, CSS variable colors, monospace font for data.
  */
 
-import React from 'react';
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 08/11/2026, 21:37:21
+ * Dependents: components/World3D/InWorldHUD.tsx
+ * Imports: 4 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
+import React, {useState} from 'react';
+import {Button} from '../ui/Button';
+import type {ReadResidentMovementEvidence} from './residentMovementEvidence';
 import type { WorldGenDiagnostics } from '../../types/world';
 import { PerfFpsText } from '../../devtools/perf/PerfFpsText';
 
 interface DebugHUDProps {
+  /** Explicit snapshot only; opening the HUD never polls collision bodies. */
+  readResidentMovementEvidence?: ReadResidentMovementEvidence;
   /** Number of chunks currently loaded. */
   chunkCount: number;
   /** Player world position (or null). */
@@ -39,7 +59,8 @@ const WORLD_SOURCE_META: Record<
   'biome-derived': { label: 'BIOME-DERIVED', color: '#f0ad4e', isFallback: true },
 };
 
-const DebugHUD: React.FC<DebugHUDProps> = ({ chunkCount, playerPos, streamerStats, worldGen }) => {
+const DebugHUD: React.FC<DebugHUDProps> = ({ chunkCount, playerPos, streamerStats, worldGen, readResidentMovementEvidence }) => {
+  const [movementSnapshot,setMovementSnapshot]=useState<string|null>(null);
   const posStr = playerPos
     ? `X: ${playerPos.x.toFixed(1)}  Y: ${playerPos.y.toFixed(1)}  Z: ${playerPos.z.toFixed(1)}`
     : 'X: —  Y: —  Z: —';
@@ -77,6 +98,18 @@ const DebugHUD: React.FC<DebugHUDProps> = ({ chunkCount, playerPos, streamerStat
       <div>
         <span style={{ color: 'var(--text-secondary, #8a9aaa)' }}>Pos:</span> {posStr}
       </div>
+
+      {/* Read only on request; this captured text never drives actors or saves. */}
+      {readResidentMovementEvidence && <div style={{marginTop:8}}>
+        <Button size="sm" variant="secondary" onClick={()=>setMovementSnapshot(JSON.stringify(readResidentMovementEvidence(),null,2))}>
+          Record resident bodies
+        </Button>
+        {movementSnapshot!==null && <>
+          <div>Captured snapshot · not live</div>
+          <pre data-testid="resident-body-snapshot" tabIndex={0} aria-label="Captured resident body snapshot"
+            style={{maxWidth:'min(560px, calc(100vw - 48px))',maxHeight:'min(320px, 45vh)',overflow:'auto',whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{movementSnapshot}</pre>
+        </>}
+      </div>}
 
       {/* World generation provenance — surfaces silent fallback/flat worlds (WSS-004). */}
       {worldGen && (() => {

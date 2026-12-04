@@ -270,6 +270,17 @@ export function pushUpwardTriangles(
   }
 }
 
+/** Only an explicitly paired native packet can disregard coarse display
+ * aliases. The sampler's source samples still own clipping, including dry
+ * islands; incomplete samples refuse instead of inventing a water sheet. */
+function polygonWaterBed(data:ChunkData,lake:NonNullable<ChunkData['lakes']>[number],sourceBed:number|undefined,drawn:number):number {
+  if(data.groundLakeTerrainTiles!==undefined&&(lake.kind==='lake'||lake.kind==='river')){
+    if(!data.groundLakeTerrainTiles.length||!Number.isFinite(sourceBed))throw Error('Native polygon water bed unavailable');
+    return sourceBed!;
+  }
+  return Math.max(sourceBed??drawn,drawn);
+}
+
 function emitLake(
   lake: NonNullable<ChunkData['lakes']>[number],
   data: ChunkData,
@@ -294,9 +305,11 @@ function emitLake(
     // cannot hold a 10 m pool 0.5 m deep: measured against the fine bed alone,
     // the pool stood over flat drawn ground as a hard-edged staircase of grid
     // squares (Remy, 17,4, 2026-10-28). Up close the drawn ground holds the
-    // basin and the pool shows at its full depth.
+    // basin and the pool shows at its full depth. Explicit paired native
+    // packets now reproduce that original bed in terrain too, so they retain
+    // the lake even when the surrounding display grid stays coarse.
     const drawn = waterHeightAt(data, p.x, p.y);
-    pushDepthEncoding(colors, y - Math.max(lake.bedY?.[i] ?? drawn, drawn));
+    pushDepthEncoding(colors, y - polygonWaterBed(data, lake, lake.bedY?.[i], drawn));
     const f = lakeFlowAt(lake, p.x, p.y);
     flow.push(f.x, f.z);
   });
@@ -306,8 +319,9 @@ function emitLake(
  * A body with inner samples (2026-10-30; the loader's `townWaterFill`): its
  * fine outline plus its inner points, filled with a Delaunay mesh. Each vertex
  * takes its height and depth by the same rules as an outline vertex (the
- * body's surface at that point; depth against the shallower of the fine bed and
- * the drawn ground), so the deep channel goes dark and opaque and only the true
+ * body's surface at that point; native paired packets use their original bed,
+ * while legacy packets retain the shallower source/display bed), so the deep
+ * channel goes dark and opaque and only the true
  * shore fades. Delaunay fills the points' convex hull, so a triangle whose
  * center falls outside the outline is dropped, and so is a triangle over dry
  * ground (all three vertices at or above the water): that one would only stand
@@ -336,7 +350,7 @@ function emitFilledBody(
     positions.push(local.x, y, local.z);
     normals.push(0, 1, 0);
     const drawn = waterHeightAt(data, p.x, p.y);
-    const d = y - Math.max(beds[i] ?? drawn, drawn);
+    const d = y - polygonWaterBed(data, lake, beds[i], drawn);
     depth.push(d);
     pushDepthEncoding(colors, d);
     const f = lakeFlowAt(lake, p.x, p.y);

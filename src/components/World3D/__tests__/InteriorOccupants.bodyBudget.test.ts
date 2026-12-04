@@ -6,6 +6,45 @@ const eye = {x: 0, y: 0, z: 0};
 const resident = (key: string, x: number, extra: Partial<InteriorBodyCandidate> = {}): InteriorBodyCandidate =>
   ({key, x, y: 0, z: 0, interiorOwned: true, ...extra});
 
+describe('nearby residents while the camera surveys the town', () => {
+  const acceptedFeet = {x: 0, y: 0, z: 0};
+  const overview = {x: 100, y: 100, z: 0};
+
+  it('keeps the physically reached keeper eligible without moving them to the overhead camera', () => {
+    const people = [resident('keeper', 2), resident('camera-neighbor', 100, {y:100})];
+    const before = structuredClone(people);
+    expect([...selectInteriorBodyKeys(people, overview, new Set(), 10, acceptedFeet)]).toEqual(['keeper']);
+    expect(people).toEqual(before);
+  });
+
+  it('keeps close contact bodies ahead of ten farther commuters within the same ten-body cap', () => {
+    const walkers = Array.from({length:10}, (_,i) => resident('walker-'+i, 12+i/10, {moving:true}));
+    const selected = selectInteriorBodyKeys([...walkers, resident('keeper',2)], overview,
+      new Set(walkers.map(p=>p.key)), 10, acceptedFeet);
+    expect(selected.size).toBe(10);
+    expect(selected.has('keeper')).toBe(true);
+    expect(selected.has('walker-9')).toBe(false);
+  });
+
+  it('does not swap physical neighbors when only camera visibility changes', () => {
+    const people = Array.from({length:12}, (_,i)=>resident('neighbor-'+i, 6+i/10, {inView:i>5}));
+    const first=selectInteriorBodyKeys(people, eye, new Set(), 10, acceptedFeet);
+    const turned=selectInteriorBodyKeys(people.map(p=>({...p,inView:!p.inView})), overview, new Set(),10,acceptedFeet);
+    expect([...turned]).toEqual([...first]);
+  });
+
+  it('retains the existing full-height entry/exit radii around accepted feet', () => {
+    const selected=selectInteriorBodyKeys([resident('new-far',19),resident('held',23),
+      resident('held-far',25),resident('other-height',0,{y:25})],overview,new Set(['held','held-far']),10,acceptedFeet);
+    expect([...selected]).toEqual(['held']);
+  });
+
+  it('uses the existing camera-only behavior until actual finite feet are available', () => {
+    const people=[resident('near-camera',2),resident('far',100)];
+    expect([...selectInteriorBodyKeys(people,eye,new Set(),10,{x:NaN,y:0,z:0})]).toEqual(['near-camera']);
+  });
+});
+
 describe('nearby household body budget after walking between buildings', () => {
   it('admits the reached host before ten retained distant neighbors without raising the cap', () => {
     const neighbors = Array.from({length: 10}, (_, i) => resident('neighbor-' + i, 12 + i / 10));

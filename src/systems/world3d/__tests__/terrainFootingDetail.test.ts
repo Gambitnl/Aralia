@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { footingDetailReady, GROUND_EDIT_BLEND_M, groundEditDetail, refineTerrainForDetails, refineTerrainForFooting, type TerrainFootingDetail } from '../terrainFootingDetail';
+import { terrainOutsideVolume, terrainReplacementChunksReady, footingDetailReady, GROUND_EDIT_BLEND_M, groundEditDetail, refineTerrainForDetails, refineTerrainForFooting, type TerrainFootingDetail } from '../terrainFootingDetail';
 import { applyGroundShape } from '@/systems/worldforge/bridge/groundRecord';
 import { GROUND_METERS_PER_CELL } from '@/systems/worldforge/bridge/groundWorldAdapter';
 import { groundShapeBounds, type GroundShape } from '@/systems/worldforge/terrain/groundShapeProfile';
@@ -13,6 +13,82 @@ const plane = (): TerrainMesh => ({
   indices: new Uint32Array([0, 2, 1, 1, 2, 3]),
   normals: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]),
   colors: new Float32Array(12).fill(.5),
+});
+
+describe('exact mounted-volume terrain replacement', () => {
+  const area = (m: TerrainMesh) => {
+    let total = 0;
+    for (let i = 0; i < m.indices.length; i += 3) {
+      const [a, b, c] = Array.from(m.indices.subarray(i, i + 3)).map(v => v * 3), p = m.positions;
+      total += Math.abs((p[b] - p[a]) * (p[c + 2] - p[a + 2]) - (p[b + 2] - p[a + 2]) * (p[c] - p[a])) / 2;
+    }
+    return total;
+  };
+  it('cuts only the exact box from coarse faces and preserves the source plane and attributes outside it', () => {
+    const original = plane();
+    for (let i = 0; i < original.positions.length; i += 3) {
+      const x = original.positions[i], z = original.positions[i + 2];
+      original.positions[i + 1] = x + 2 * z;
+      original.colors.set([x / 16, z / 16, .5], i);
+    }
+    // Compare bytes across realms; structuredClone typed-array prototypes in
+    // this test environment differ even when every source byte is identical.
+    const bytes = Object.values(original).map(a => Array.from(new Uint8Array(a.buffer, a.byteOffset, a.byteLength)));
+    const origin = { x: 1000, z: -2000 };
+    const result = terrainOutsideVolume(original, origin, { key: 'volume:epoch1', bounds: { minX: 1004, maxX: 1008, minZ: -1996, maxZ: -1992 } });
+    expect(area(result)).toBeCloseTo(256 - 16, 6);
+    expect(() => heightAt(result, 6, 6)).toThrow('Uncovered');
+    for (const [x, z] of [[1, 1], [3.9, 6], [8.1, 6], [12, 12], [6, 3.9], [6, 8.1]]) expect(heightAt(result, x, z)).toBeCloseTo(x + 2 * z, 5);
+    for (const v of new Set(result.indices)) {
+      const x = result.positions[v * 3], z = result.positions[v * 3 + 2];
+      expect(result.positions[v * 3 + 1]).toBeCloseTo(x + 2 * z, 5);
+      expect(result.colors[v * 3]).toBeCloseTo(x / 16, 6);
+      expect(result.colors[v * 3 + 1]).toBeCloseTo(z / 16, 6);
+    }
+    expect(Object.values(original).map(a => Array.from(new Uint8Array(a.buffer, a.byteOffset, a.byteLength)))).toEqual(bytes);
+  });
+  it('keeps identical retained shared edges when a replacement crosses two chunk origins', () => {
+    const r = { key: 'volume:crossing', bounds: { minX: 12, maxX: 20, minZ: 4, maxZ: 12 } };
+    const left = terrainOutsideVolume(plane(), { x: 0, z: 0 }, r), right = terrainOutsideVolume(plane(), { x: 16, z: 0 }, r);
+    expect(area(left) + area(right)).toBeCloseTo(512 - 64, 6);
+    const border = (m: TerrainMesh, x: number) => [...edges(m)].filter(([key, count]) => count === 1 && key.split(':').every(v => m.positions[Number(v) * 3] === x))
+      .map(([key]) => key.split(':').map(v => m.positions[Number(v) * 3 + 2]).sort((a, b) => a - b).join(':')).sort();
+    expect(border(left, 16)).toEqual(border(right, 0));
+    expect(border(left, 16)).toEqual(['0:4', '12:16']);
+  });
+  it('clips frontier skirts too, retaining their vertical faces outside the footprint', () => {
+    const strip: TerrainMesh = { ...plane(), positions: new Float32Array([0, 0, 0, 16, 0, 0, 0, -4, 0, 16, -4, 0]) };
+    const source = { ...plane(), skirts: { north: strip, east: strip, south: strip, west: strip } };
+    const result = terrainOutsideVolume(source, { x: 0, z: 0 }, { key: 'volume:frontier', bounds: { minX: 4, maxX: 12, minZ: -1, maxZ: 1 } });
+    const m = result.skirts!.north; let verticalArea = 0;
+    for (let i = 0; i < m.indices.length; i += 3) {
+      const [a, b, c] = Array.from(m.indices.subarray(i, i + 3)).map(v => v * 3), p = m.positions;
+      verticalArea += Math.abs((p[b] - p[a]) * (p[c + 1] - p[a + 1]) - (p[b + 1] - p[a + 1]) * (p[c] - p[a])) / 2;
+    }
+    expect(verticalArea).toBeCloseTo(32, 6);
+    expect(strip.positions[3]).toBe(16);
+    expect(result.skirts!.north).not.toBe(strip);
+  });
+  it('keeps absent/far replacements exact and refuses invalid or oversized work without partial output', () => {
+    const source = plane();
+    expect(terrainOutsideVolume(source, { x: 0, z: 0 })).toBe(source);
+    expect(terrainOutsideVolume(source, { x: 0, z: 0 }, { key: 'far', bounds: { minX: 20, maxX: 30, minZ: 20, maxZ: 30 } })).toBe(source);
+    expect(() => terrainOutsideVolume(source, { x: 0, z: 0 }, { key: '', bounds: { minX: 0, maxX: 8, minZ: 0, maxZ: 8 } })).toThrow('Invalid');
+    expect(() => terrainOutsideVolume(source, { x: 0, z: 0 }, { key: 'bad', bounds: { minX: NaN, maxX: 8, minZ: 0, maxZ: 8 } })).toThrow('Invalid');
+    expect(() => terrainOutsideVolume({ ...source, positions: new Float32Array(750003) }, { x: 0, z: 0 }, { key: 'large', bounds: { minX: 0, maxX: 8, minZ: 0, maxZ: 8 } })).toThrow('budget');
+    expect(source).toEqual(plane());
+  });
+  it('waits for every intersected full-detail chunk and treats exact far edges as half-open', () => {
+    const r = { key: 'volume:epoch1', bounds: { minX: -16, maxX: 0, minZ: -16, maxZ: 0 } };
+    expect(terrainReplacementChunksReady(r, [{ cx: -1, cy: -1, lod: 'full' }], 16)).toBe(true);
+    expect(terrainReplacementChunksReady(r, [{ cx: -1, cy: -1, lod: 'mid' }], 16)).toBe(false);
+    const crossing = { ...r, bounds: { ...r.bounds, maxX: 1 } };
+    expect(terrainReplacementChunksReady(crossing, [{ cx: -1, cy: -1, lod: 'full' }], 16)).toBe(false);
+    expect(terrainReplacementChunksReady(crossing, [{ cx: -1, cy: -1, lod: 'full' }, { cx: 0, cy: -1, lod: 'full' }], 16)).toBe(true);
+    expect(terrainReplacementChunksReady(r, [], 0)).toBe(false);
+    expect(terrainReplacementChunksReady({ key: 'overflow', bounds: { minX: 1e300, maxX: 2e300, minZ: 0, maxZ: 1 } }, [], 1e-300)).toBe(false);
+    expect(terrainReplacementChunksReady({ key: 'unsafe', bounds: { minX: 1e20, maxX: 2e20, minZ: 0, maxZ: 1 } }, [], 16)).toBe(false);
+  });
 });
 const detail = (overrides: Partial<TerrainFootingDetail> = {}): TerrainFootingDetail => ({
   centerX: 8, centerZ: 8, innerRadius: 4, outerRadius: 6, maxEdgeM: .5,
@@ -226,3 +302,31 @@ describe('ground edits on the drawn ground', () => {
     expect(heightAt(a, s.x - 256, 127.9)).toBeLessThan(flat - 1);
   });
 });
+
+describe('source feature unions through one existing terrain refinement',()=>{
+ it('uses an explicit feature blend without changing unrelated land or source buffers',()=>{
+  const mesh=plane(),before=JSON.stringify(mesh),request=detail({innerRadius:0,outerRadius:8,blendAt:(x,z)=>x>4&&x<12&&z>4&&z<12?1:0,heightAt:()=>-2});
+  const result=refineTerrainForFooting(mesh,{x:0,z:0},request);
+  expect(heightAt(result,8,8)).toBeCloseTo(-2,5);expect(heightAt(result,2,2)).toBeCloseTo(0,5);
+  expect(JSON.stringify(mesh)).toBe(before);
+ });
+ it('refuses a malformed source-feature blend instead of publishing partial terrain',()=>{
+  for(const blend of [NaN,-.1,1.1])expect(()=>refineTerrainForFooting(plane(),{x:0,z:0},detail({blendAt:()=>blend}))).toThrow('blend');
+ });
+});
+
+ it('preserves area, winding and every shared boundary cut in the source-feature triangulation',()=>{
+  const result=refineTerrainForFooting(plane(),{x:0,z:0},detail({blendAt:()=>1}));
+  let area=0;
+  for(let i=0;i<result.indices.length;i+=3){
+   const [a,b,c]=Array.from(result.indices.subarray(i,i+3)).map(v=>v*3),p=result.positions;
+   const cross=(p[b]-p[a])*(p[c+2]-p[a+2])-(p[b+2]-p[a+2])*(p[c]-p[a]);
+   expect(cross).toBeLessThan(0);area-=cross/2;
+  }
+  expect(area).toBeCloseTo(256,5);
+  for(const [key,count]of edges(result)){
+   expect(count).toBeLessThanOrEqual(2);if(count!==1)continue;
+   const [a,b]=key.split(':').map(Number),p=result.positions;
+   expect((p[a*3]===p[b*3]&&[0,16].includes(p[a*3]))||(p[a*3+2]===p[b*3+2]&&[0,16].includes(p[a*3+2]))).toBe(true);
+  }
+ });

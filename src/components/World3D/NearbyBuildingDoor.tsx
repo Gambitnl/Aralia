@@ -29,7 +29,7 @@ import {GroundFurnishingContext} from './GroundFurnishingContext';
 import type {AvatarFootfall,FurnishingPick} from './groundFurnishingInteraction';
 
 type Candidate={id:string;name:string;pick:FurnishingPick};
-export type NearbyBuildingDoorAction={id:string;name:string;open:boolean;users:readonly string[];activate:()=>void};
+export type NearbyBuildingDoorAction={id:string;name:string;open:boolean;users:readonly string[];activate:()=>void;reviewEntrance?:()=>void};
 
 /** Build once for the mounted source set, rather than scanning geometry every
  * frame. Unloaded buildings and non-town parts cannot advertise an action. */
@@ -81,7 +81,7 @@ export function NearbyBuildingDoor({ground,loaded,readFootfall,enabled,onChange}
     const doors=c.context?.doors?.read();
     const found=c.enabled&&c.context?.onDoor?nearestBuildingDoor(c.candidates,c.readFootfall(),doors?.openDoors??CLOSED):null;
     const users=found?doors?.doorUsers?.get(found.candidate.id)??[]:[];
-    const signature=found?JSON.stringify([found.candidate.id,found.open,users,found.candidate.name]):'';
+    const signature=found?JSON.stringify([found.candidate.id,found.open,users,found.candidate.name,!!c.context?.onReviewEntrance]):'';
     if(signature===last.current)return;last.current=signature;
     if(!found){c.onChange?.(null);return;}
     const id=found.candidate.id;
@@ -94,7 +94,14 @@ export function NearbyBuildingDoor({ground,loaded,readFootfall,enabled,onChange}
       const now=nearestBuildingDoor(live.candidates,live.readFootfall(),liveDoors?.openDoors??CLOSED);
       if(now?.candidate.id!==id||now.open!==found.open||liveDoors?.doorUsers?.get(id)?.length)return;
       live.context.onDoor(now.candidate.pick);
-    }});
+    },reviewEntrance:c.context?.onReviewEntrance?()=>{
+      const live=current.current;
+      if(!alive.current||!live.enabled||!live.context?.onReviewEntrance)return;
+      // Review starts only at the currently reached door. It never operates the
+      // leaf, and a retained button cannot review a now-unloaded source.
+      const now=nearestBuildingDoor(live.candidates,live.readFootfall(),live.context.doors?.read().openDoors??CLOSED);
+      if(now?.candidate.id===id)live.context.onReviewEntrance(now.candidate.pick);
+    }:undefined});
   });
   return null;
 }

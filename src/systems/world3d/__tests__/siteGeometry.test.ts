@@ -4,6 +4,13 @@ import type { ChunkData } from '../types';
 
 const SITE_RAW_HEIGHT = 40;
 
+it('carries explicit excavated roof policy without adding it to legacy packets', () => {
+  const data = chunkWithTown();
+  expect(buildSiteMeshes(data)[0]).not.toHaveProperty('roofPolicy');
+  data.sites[0].roofPolicy = 'excavated-parts-only-v1';
+  expect(buildSiteMeshes(data)[0].roofPolicy).toBe('excavated-parts-only-v1');
+});
+
 it('carries exact front-door offsets to live resident packets, including zero', () => {
   const data = chunkWithTown();
   data.sites[0].frontDoorOffsetX = 0;

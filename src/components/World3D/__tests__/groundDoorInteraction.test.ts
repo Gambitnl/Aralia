@@ -65,6 +65,45 @@ describe('physical entry door', () => {
     expect(doorInteractionError(plan, pick, foot(-.45, .4), false)).toContain('before opening');
   });
 
+  it('checks the supplied exterior player body beyond the legacy center proxy', () => {
+    for(const axis of ['x','y'] as const) for(const sign of [-1,1]){
+      const {plan,pick,foot}=fixture(axis,1,.73,sign),player=foot();
+      const local=sitePartLocalOffset(pick.part,sign);
+      const center=new THREE.Vector3(local.x,4,local.z).applyAxisAngle(new THREE.Vector3(0,1,0),.73);
+      const facing=Math.atan2(100+center.x-player.xM,200+center.z-player.zM);
+      const measured={...player,heightM:1.8,radiusM:Math.hypot(.15,1),
+        footprint:{minXM:-.15,maxXM:.15,minZM:-.15,maxZM:1,yawRad:facing}};
+      // The feet clear the old 0.3m proxy, but the actual forward anatomy does
+      // not clear the closed leaf or its arc. Rotation/reflection cannot omit it.
+      expect(doorInteractionError(plan,pick,player,false)).toBeNull();
+      expect(doorInteractionError(plan,pick,player,false,undefined,new Map([['player',measured]])))
+        .toContain('Someone is in the door swing');
+    }
+  });
+
+  it('protects other people from opening and closing an exterior leaf', () => {
+    const {plan,pick,foot}=fixture(),player=foot();
+    const measured={...player,heightM:1.8,radiusM:.1,
+      footprint:{minXM:-.1,maxXM:.1,minZM:-.1,maxZM:.1,yawRad:0}};
+    const neighbor={...measured,...foot(-.45,.4)};
+    const bodies=new Map([['player',measured],['resident:neighbor',neighbor]]);
+    for(const open of [false,true]) expect(doorInteractionError(plan,pick,player,open,undefined,bodies))
+      .toContain('Someone is in the door swing');
+    bodies.set('resident:neighbor',{...neighbor,yM:7});
+    expect(doorInteractionError(plan,pick,player,false,undefined,bodies)).toBeNull();
+  });
+
+  it('waits for a supplied exterior ledger to contain the current player body', () => {
+    const {plan,pick,foot}=fixture(),player=foot();
+    expect(doorInteractionError(plan,pick,player,false,undefined,null)).toContain('doorway is ready');
+    expect(doorInteractionError(plan,pick,player,false,undefined,new Map())).toContain('doorway is ready');
+    const stale={...player,xM:player.xM+1,heightM:1.8,radiusM:.1};
+    expect(doorInteractionError(plan,pick,player,false,undefined,new Map([['player',stale]]))).toContain('doorway is ready');
+    // Pure legacy callers without a live ledger retain their established
+    // source/reach contract. The normal scene always supplies its live reader.
+    expect(doorInteractionError(plan,pick,player,false)).toBeNull();
+  });
+
   it('stamps the production entry with its actual plan identity and inward swing', () => {
     const plan = generateBuilding({ buildingId: 3, type: 'townhouse', seedPath: rootSeedPath(19), storeys: 2, basement: true });
     const parts = buildInteriorParts({ id: 3, role: 'house', storeys: 2,

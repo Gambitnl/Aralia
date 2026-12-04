@@ -24,6 +24,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 // GG-378: HUD buttons keep their inline glass style and get the shared keyboard focus ring.
 import { BTN_FOCUS_VISIBLE } from '../../styles/buttonStyles';
+import AmbientVolumeControl from './AmbientVolumeControl';
 
 interface HUDControlPanelProps {
   /** Callback when "Open Map" is clicked. */
@@ -34,7 +35,7 @@ interface HUDControlPanelProps {
   isLocaleMapAvailable?: boolean;
   /** Current Locale map visibility, used to label the toggle honestly. */
   isLocaleMapOpen?: boolean;
-  /** Reveal or hide the lower-left Locale map. */
+  /** Open current-area inspection and walking controls. */
   onToggleLocaleMap?: () => void;
   /** Developer inspector launchers are omitted outside dev mode. */
   isDevModeEnabled?: boolean;
@@ -139,6 +140,9 @@ const HUDControlPanel: React.FC<HUDControlPanelProps> = ({
             boxShadow: '0 6px 20px rgba(0, 0, 0, 0.45)',
           }}
         >
+          {/* Ambient sound volume and global mute controls (renders only when AudioControlsContext is provided). */}
+          <AmbientVolumeControl />
+
           {/* Movement help — how to drive the map camera (MapControls bindings). */}
           <div
             data-testid="hud-movement-help"
@@ -208,7 +212,7 @@ const HUDControlPanel: React.FC<HUDControlPanelProps> = ({
                 >
                   <div style={{ fontWeight: 600 }}>{isLocaleMapOpen ? 'Hide Locale map' : 'Show Locale map'}</div>
                   <div style={{ fontSize: '11px', color: 'var(--text-secondary, #8a9aaa)', marginTop: '1px' }}>
-                    Click-to-move view of the current Locale
+                    Inspect your current area and choose a walk
                   </div>
                 </button>
               )}

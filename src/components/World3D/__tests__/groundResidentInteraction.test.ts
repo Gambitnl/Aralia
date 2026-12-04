@@ -1,7 +1,7 @@
 /** Meetings must use a real nearby household member, not a destination or a
  * duplicate stranger. Family facts must survive the rich-NPC generation bridge. */
 import { describe, expect, it } from 'vitest';
-import { createHouseholdResidentNpc, civicResidentHomePlot, residentMemberIndex, residentNpcId, residentReachError, residentRoomAt, residentSiteAt, type ResidentPick } from '../groundResidentInteraction';
+import { createHouseholdResidentNpc, civicResidentHomePlot, residentMemberIndex, residentNpcId, residentWithinContactRange, residentReachError, residentRoomAt, residentSiteAt, type ResidentPick } from '../groundResidentInteraction';
 import type { TownBuildingVisit } from '../../Worldforge/townBuildingVisit';
 import { householdMemberIdentity } from '../../../systems/worldforge/town/householdBrief';
 import { siteLocalToScene } from '../interiorPlacement';
@@ -177,4 +177,16 @@ describe('one household person at a public institution', () => {
     expect(residentReachError(visit,p,pose(p,18.5,7.5,1),{ground,spaceVisit:space})).toContain('same room');
     expect(residentReachError(visit,{...p,siteId:'wf-plot-10-100'},player,{ground,spaceVisit:space})).toContain('moved');
   });
+});
+
+// This prefilter deliberately does not replace room, source or route access.
+it.each([
+ [{xM:2.5,yM:.75,zM:0},true],
+ [{xM:2.50001,yM:0,zM:0},false],
+ [{xM:0,yM:.75001,zM:0},false],
+ [{xM:0,yM:3.048,zM:0},false],
+ [{xM:NaN,yM:0,zM:0},false],
+ [null,false],
+] as const)('filters resident prompt by measured feet %j',(player,expected)=>{
+ expect(residentWithinContactRange(pick(),player)).toBe(expected);
 });

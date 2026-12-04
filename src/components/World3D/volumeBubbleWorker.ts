@@ -15,6 +15,22 @@
  * below it in `surfaceNets.ts`, both of which vitest runs directly.
  */
 
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 07/11/2026, 01:52:39
+ * Dependents: components/World3D/createVolumeBubbleClient.ts
+ * Imports: 12 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 /// <reference lib="webworker" />
 import type { GroundWorld } from '@/systems/worldforge/bridge/groundChunkLoader';
 import { streamedTerrainSurfaceY } from '@/systems/worldforge/bridge/streamedSurface';
@@ -52,6 +68,8 @@ import {
  * EACH WAY. Absorbs a ridge narrower than the height pre-pass's sample step,
  * and leaves room under the surface for a cut to have somewhere to go.
  */
+import { emitPreparedExcavatedBubble, type PreparedExcavatedBubbleSource } from './preparedExcavatedBubble';
+
 const SLAB_MARGIN_M = 24;
 
 let ground: GroundWorld | null = null;
@@ -68,6 +86,7 @@ interface BuildMessage {
    * the cube every walking bubble has always been. See `slabHeightForFootprint`.
    */
   heightM?: number;
+  preparedSource?: PreparedExcavatedBubbleSource;
   preCut?: {
     xM: number;
     zM: number;
@@ -95,6 +114,16 @@ self.onmessage = (ev: MessageEvent) => {
 
   if (msg.type !== 'build' || !ground) return;
   const req = msg as BuildMessage;
+  // Use the same fill/slab handoff, without refilling a prepared cavity from
+  // the overlying heightfield or leaving a second mutable worker owner.
+  if (req.preparedSource) {
+    try {
+      if (req.preCut) throw new Error('Prepared source and rig cut are mutually exclusive');
+      emitPreparedExcavatedBubble(req.preparedSource, req.id, post);
+    }
+    catch (error) { post({ type: 'refused', id: req.id, reason: error instanceof Error ? error.message : String(error) }); }
+    return;
+  }
   const g = ground;
 
   const drawnY = (x: number, z: number): number => streamedTerrainSurfaceY(g, x, z);

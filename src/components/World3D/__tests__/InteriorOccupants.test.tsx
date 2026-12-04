@@ -40,6 +40,13 @@ import {
   selectInteriorBodyKeys,
 } from "../InteriorOccupants";
 import { GroundFurnishingContext } from "../GroundFurnishingContext";
+import {ActorPersonalSpaceContext,ResidentPoseContext} from '../ActorPersonalSpaceContext';
+import {ResidentPoseLedger} from '../residentPoseLedger';
+import * as residentMotion from '../residentInteriorMotion';
+import * as marketDetours from '../residentMarketDetour';
+import * as routineDebugLog from '../../../utils/debugLog';
+import * as physicalStreet from '../residentStreetProgress';
+import {groundWalkHeight} from '../groundBuildingMotion';
 import { streetOwnedAgentNodes } from "../streetOwnedAgents";
 import * as groundMotion from '@/systems/worldforge/bridge/groundAgentMotion';
 import {buildStreetGraph,frontDoorForPlot} from '@/systems/worldforge/roster/agentPath';
@@ -68,9 +75,47 @@ vi.mock("@react-three/drei", () => ({
 }));
 
 
-vi.mock("../OccupantFigure", () => ({ default: () => null }));
+const marketTestBody=vi.hoisted(()=>({current:null as {radiusM:number;heightM:number}|null}));
+vi.mock("../OccupantFigure", () => ({ default: (props:{onBodySpace?:(body:{radiusM:number;heightM:number})=>void}) => {
+  if(marketTestBody.current)props.onBodySpace?.(marketTestBody.current);return null;
+} }));
+
+// Supply native pointer fields in jsdom as well as browser coordinates. This
+// exercises the same held-pointer guard used by canvas walking.
+function bodyPointer(target: Element | Window, type: string, changes: Partial<PointerEvent> = {}) {
+  const event = new MouseEvent(type, {bubbles: true, button: 0, clientX: 100, clientY: 100, ...changes});
+  Object.defineProperties(event, {pointerId: {value: changes.pointerId ?? 1}, isPrimary: {value: changes.isPrimary ?? true}});
+  fireEvent(target, event);
+}
 
 describe("resident body pointer selection", () => {
+  it('lends one stable live reader to counters and removes it when the body unmounts', () => {
+    const release = vi.fn(), registerResident = vi.fn((_reader: () => unknown, _ground: unknown) => release), select = vi.fn();
+    const context = {origin: {x: 0, z: 0}, onResident: select, registerResident};
+    const figure = {
+      key: '675:b34:head', siteId: 'wf-plot-675-35',
+      occ: {id: 81, householdMemberId: 'b34:head', ageBand: 'adult', body: {}, stationsByHour: Array(24).fill(null)},
+      frame: {widthFt: 30, depthFt: 30}, placement: {gx: 0, gz: 0, rotationY: 0, doorZSign: -1},
+      surfaceY: 0, doorPosition: {x: 0, y: 0, z: 0},
+    } as React.ComponentProps<typeof InteriorOccupantActor>['figure'];
+    const view = (clock: number, ground?: React.ComponentProps<typeof InteriorOccupantActor>['ground']) => <GroundFurnishingContext.Provider value={context}>
+      <InteriorOccupantActor figure={figure} clockRef={{current: clock}} ground={ground}/>
+    </GroundFurnishingContext.Provider>;
+    const rendered = render(view(12));
+    expect(registerResident).toHaveBeenCalledOnce();
+    const reader = registerResident.mock.calls[0][0] as () => unknown;
+    expect(reader()).toBeNull(); // Mounted hidden actors cannot staff counters.
+    rendered.rerender(view(13));
+    expect(registerResident).toHaveBeenCalledOnce();
+    expect(select).not.toHaveBeenCalled();
+    const nextGround = {} as NonNullable<React.ComponentProps<typeof InteriorOccupantActor>['ground']>;
+    rendered.rerender(view(13, nextGround));
+    expect(release).toHaveBeenCalledOnce();
+    expect(registerResident).toHaveBeenCalledTimes(2);
+    expect(registerResident.mock.calls[1][1]).toBe(nextGround);
+    rendered.unmount();
+    expect(release).toHaveBeenCalledTimes(2);
+  });
   function hoverFixture(selectable = true, street = false) {
     const select = vi.fn(), behindHover = vi.fn();
     const figure = {
@@ -121,6 +166,33 @@ describe("resident body pointer selection", () => {
     expect(f.select).not.toHaveBeenCalled();
   });
 
+  it('does not meet a resident during a camera drag, including a return to the starting point', () => {
+    const f = hoverFixture();
+    bodyPointer(f.body, 'pointerdown');
+    expect(f.select).not.toHaveBeenCalled();
+    bodyPointer(window, 'pointermove', {clientX: 180});
+    bodyPointer(window, 'pointermove');
+    bodyPointer(f.body, 'pointerup');
+    expect(f.select).not.toHaveBeenCalled();
+    // A later deliberate tap still works; the canceled drag grants no meeting.
+    bodyPointer(f.body, 'pointerdown'); bodyPointer(f.body, 'pointerup');
+    expect(f.select).toHaveBeenCalledOnce();
+  });
+
+  it('drops interrupted, mismatched and off-body releases and cleans active listeners', () => {
+    const f = hoverFixture(), remove = vi.spyOn(window, 'removeEventListener');
+    for (const interrupt of ['pointercancel', 'blur']) {
+      bodyPointer(f.body, 'pointerdown'); fireEvent(window, new Event(interrupt)); bodyPointer(f.body, 'pointerup');
+    }
+    bodyPointer(f.body, 'pointerdown'); bodyPointer(f.body, 'pointerup', {pointerId: 2});
+    bodyPointer(f.body, 'pointerdown'); bodyPointer(window, 'pointerup'); bodyPointer(f.body, 'pointerup');
+    bodyPointer(f.body, 'pointerdown'); bodyPointer(window, 'pointerdown', {button: 2}); bodyPointer(f.body, 'pointerup');
+    expect(f.select).not.toHaveBeenCalled();
+    bodyPointer(f.body, 'pointerdown'); f.unmount();
+    expect(remove.mock.calls.some(([name]) => String(name) === 'pointermove')).toBe(true);
+    remove.mockRestore();
+  });
+
   it('leaves camera buttons free while primary selection still consumes its pointer', () => {
     const select = vi.fn(), camera = vi.fn();
     const figure = {
@@ -139,7 +211,9 @@ describe("resident body pointer selection", () => {
     for (const button of [2, 1]) fireEvent(body, new MouseEvent('pointerdown', {bubbles: true, button}));
     expect(select).not.toHaveBeenCalled();
     expect(camera).toHaveBeenCalledTimes(2);
-    fireEvent(body, new MouseEvent('pointerdown', {bubbles: true, button: 0}));
+    bodyPointer(body, 'pointerdown');
+    expect(select).not.toHaveBeenCalled();
+    bodyPointer(body, 'pointerup');
     expect(select).toHaveBeenCalledOnce();
     expect(camera).toHaveBeenCalledTimes(2);
   });
@@ -569,6 +643,11 @@ describe("resident handoff ownership", () => {
     const personalStreet = streetOwnedAgentNodes(nodes, [roster], handoffs, 8,
       new Set([`${314}:${occupant.householdMemberId}`]));
     expect(personalStreet.map(node => node.occupantId)).toEqual([5]);
+    const physicallyDelayed=streetOwnedAgentNodes(nodes,[roster],handoffs,7,new Set(),()=>true);
+    expect(physicallyDelayed.map(node=>node.occupantId)).toEqual([4,5]);
+    const onePersonalOwner=streetOwnedAgentNodes(nodes,[roster],handoffs,7,
+      new Set([`${314}:${occupant.householdMemberId}`]),()=>true);
+    expect(onePersonalOwner.map(node=>node.occupantId)).toEqual([5]);
     expect(atHomeStreet.length + 1).toBe(roster.occupants.length);
     expect(outStreet.length + 0).toBe(roster.occupants.length);
   });
@@ -851,7 +930,203 @@ describe("selectInteriorBodyKeys", () => {
 
 
 describe('contact with the current street-owned resident body',()=>{
+ it.each([true,false])('starts the detailed street model only from a measured source stance (body ready: %s)',ready=>{
+  const figure=source();figure.occ.burgId=675;
+  const observation={sourceIdentity:'qualified-placement-source',observedAt:'0351-01-01T14:30:00Z'};
+  const ledger=new ResidentPoseLedger(()=>observation),space=new Map();
+  marketTestBody.current=ready?{radiusM:.4,heightM:1.7,footprint:{minXM:-.2,maxXM:.2,minZM:-.2,maxZM:.2,yawRad:0}} as typeof marketTestBody.current:null;
+  const ground={cols:32,rows:32,heights:Array(1024).fill(0),biomeIds:Array(1024).fill('plains'),extentMetersX:48,extentMetersZ:48,
+    features:[],props:[],hostiles:[],hiddenSites:[],dungeonEntrances:[],roads:[],walls:[],waterBodies:[],decks:[],gatehouses:[],towns:[],buildings:[],rosters:[],occupants:[],
+    rivers:[{sourceKind:'river',points:[{x:5,z:10},{x:40,z:10}],widthM:8,waterlineY:[2,2]}]} as never;
+  const request=vi.spyOn(groundMotion,'groundResidentStreetRequest').mockReturnValue({kind:'ready',sourceKey:'shared-placement-origin',
+    leg:{occupantId:141,memberId:figure.occ.householdMemberId!,fromPlotId:54,toPlotId:55,
+      legHour:14,elapsedHours:.5,departureDelayHours:0,departed:true,route:[{xM:20,zM:1},{xM:20,zM:19}]}});
+  const rendered=render(<ActorPersonalSpaceContext.Provider value={space}><ResidentPoseContext.Provider value={ledger}>
+    <GroundFurnishingContext.Provider value={{origin:{x:0,z:0},residentLife:{readObservation:()=>observation}}}>
+      <InteriorOccupantActor figure={figure} clockRef={{current:14.5}} ground={ground}
+        streetMotion={()=>({position:{x:20,y:0,z:10},rotationY:0,moving:true})}/>
+    </GroundFurnishingContext.Provider></ResidentPoseContext.Provider></ActorPersonalSpaceContext.Provider>);
+  try{
+    const group=rendered.container.querySelector('group')!;
+    Object.assign(group,{visible:false,position:{x:99,y:-2,z:99,set(x:number,y:number,z:number){this.x=x;this.y=y;this.z=z;}},rotation:{y:0,set(_x:number,y:number,_z:number){this.y=y;}}});
+    const frame=frameSubscriptions.filter(s=>s.callback.length===2).at(-1)!.callback as unknown as (frame:{clock:{elapsedTime:number}},delta:number)=>void;
+    act(()=>frame({clock:{elapsedTime:0}},.1));
+    if(!ready){
+      expect(ledger.read(figure.key)).toBeUndefined();
+      expect(space.has('resident:'+figure.key)).toBe(false);
+      expect((group as unknown as {visible:boolean}).visible).toBe(false);
+      return;
+    }
+    expect(ledger.read(figure.key)).toMatchObject({xM:20,yM:0});
+    expect(ledger.read(figure.key)!.zM).toBeGreaterThanOrEqual(1);
+    expect(ledger.read(figure.key)!.zM).toBeLessThan(2);
+    expect(ledger.readReceipt(figure.key)!.streetRoute).toEqual({sourceKey:'shared-placement-origin',nextWaypointIndex:1});
+    expect(space.get('resident:'+figure.key)?.zM).toBeCloseTo(ledger.read(figure.key)!.zM);
+    expect((group as unknown as {visible:boolean}).visible).toBe(true);
+  }finally{rendered.unmount();request.mockRestore();marketTestBody.current=null;}
+ });
+ it.each([true,false])('walks the unvisited street corner only with qualified source time (source ready=%s)',ready=>{
+  const figure=source(),ledger=new ResidentPoseLedger();
+  figure.occ.burgId=675;figure.occ.privateDoorAccess=undefined;
+  figure.occ.stationsByHour=Array(24).fill({xFt:10,yFt:10,level:0,activity:'home'});
+  figure.frame.floorLevels=new Map([[0,[{x:0,z:0,w:8,d:8,h:.1}]]]);
+  const ground={cols:32,rows:32,heights:Array(1024).fill(0),biomeIds:Array(1024).fill('plains'),extentMetersX:48,extentMetersZ:48,
+    features:[],props:[],hostiles:[],hiddenSites:[],dungeonEntrances:[],roads:[],walls:[],waterBodies:[],decks:[],gatehouses:[],towns:[],buildings:[],rosters:[],occupants:[],rivers:[]} as never;
+  const accepted={xM:2,zM:2,yM:groundWalkHeight(ground,{xM:2,zM:2}),yawRad:0};
+  ledger.accept(figure.key,accepted);
+  const body={radiusM:.4,heightM:1.7};marketTestBody.current=body;
+  const space=new Map([['resident:'+figure.key,{...accepted,...body}]]);
+  // The canonical route/key/clock is independently exercised by the real
+  // adapter tests. Here the real actor frame and walking solver must honor
+  // that first corner rather than the clock's distant destination slab.
+  const target=vi.spyOn(physicalStreet,'residentStreetTarget').mockReturnValue({kind:'target',
+    target:{xM:2,zM:3},cursor:{sourceKey:'qualified-test-leg',nextWaypointIndex:1},arrived:false,departed:true,
+    leg:{occupantId:81,memberId:figure.occ.householdMemberId!,fromPlotId:35,toPlotId:34,
+      legHour:18,elapsedHours:.5,departureDelayHours:.1,departed:true,route:[{xM:2,zM:2},{xM:2,zM:3},{xM:20,zM:3}]}});
+  const rendered=render(<ActorPersonalSpaceContext.Provider value={space}><ResidentPoseContext.Provider value={ledger}>
+    <GroundFurnishingContext.Provider value={{origin:{x:0,z:0},residentLife:{readObservation:()=>ready?({sourceIdentity:'qualified-test-source',observedAt:'0351-01-01T18:30:00Z'}):null}}}>
+      <InteriorOccupantActor figure={figure} clockRef={{current:18.5}} ground={ground}/>
+    </GroundFurnishingContext.Provider></ResidentPoseContext.Provider></ActorPersonalSpaceContext.Provider>);
+  try{
+    const group=rendered.container.querySelector('group')!;
+    Object.assign(group,{visible:true,position:{x:2,y:accepted.yM,z:2,set(x:number,y:number,z:number){this.x=x;this.y=y;this.z=z;}},rotation:{y:0,set(_x:number,y:number,_z:number){this.y=y;}}});
+    const frame=frameSubscriptions.filter(s=>s.callback.length===2).at(-1)!.callback as unknown as (frame:{clock:{elapsedTime:number}},delta:number)=>void;
+    for(let i=0;i<5;i++)act(()=>frame({clock:{elapsedTime:i*.1}},.1));
+    expect(ledger.read(figure.key)!.xM).toBeCloseTo(2);
+    if(ready)expect(ledger.read(figure.key)!.zM).toBeGreaterThan(2);
+    else expect(ledger.read(figure.key)).toEqual(accepted);
+    expect(ledger.read(figure.key)!.zM).toBeLessThanOrEqual(3);
+    if(ready)expect(ledger.readReceipt(figure.key)!.streetRoute).toEqual({sourceKey:'qualified-test-leg',nextWaypointIndex:1});
+    else{expect(ledger.readReceipt(figure.key)!.streetRoute).toBeUndefined();expect(target).not.toHaveBeenCalled();}
+    expect((group as unknown as {visible:boolean}).visible).toBe(true);
+  }finally{rendered.unmount();target.mockRestore();marketTestBody.current=null;}
+ });
+ it('records a sustained ordinary home-approach refusal once without moving the accepted body',()=>{
+  const figure=source(),accepted={xM:2,yM:0,zM:2,yawRad:0},ledger=new ResidentPoseLedger();
+  // Match the source facing so the existing unobstructed idle turn does not
+  // obscure this fixture's separate claim about refused translation.
+  figure.placement.rotationY=0;
+  figure.occ.stationsByHour=Array(24).fill({xFt:10,yFt:10,level:0,activity:'home'});
+  figure.frame.floorLevels=new Map([[0,[{x:0,z:0,w:8,d:8,h:.1}]]]);
+  ledger.accept(figure.key,accepted);
+  const body={radiusM:.4,heightM:1.7};marketTestBody.current=body;
+  const space=new Map([['resident:'+figure.key,{...accepted,...body}]]);
+  const log=vi.spyOn(routineDebugLog,'appendDebugLog').mockImplementation(()=>{});
+  // The proposed ordinary step is outside the real destination slab, so its
+  // existing guard refuses before any terrain query. Diagnostics must not
+  // turn that refusal into movement or flood the developer's bounded log.
+  const rendered=render(<ActorPersonalSpaceContext.Provider value={space}><ResidentPoseContext.Provider value={ledger}>
+    <GroundFurnishingContext.Provider value={{origin:{x:0,z:0}}}><InteriorOccupantActor figure={figure}
+      clockRef={{current:18.1}} ground={{rosters:[]} as never}/></GroundFurnishingContext.Provider>
+    </ResidentPoseContext.Provider></ActorPersonalSpaceContext.Provider>);
+  try{
+    const group=rendered.container.querySelector('group')!;
+    Object.assign(group,{visible:true,position:{x:2,y:0,z:2,set(x:number,y:number,z:number){this.x=x;this.y=y;this.z=z;}},rotation:{y:0,set(_x:number,y:number,_z:number){this.y=y;}}});
+    const frame=frameSubscriptions.filter(s=>s.callback.length===2).at(-1)!.callback as unknown as (frame:{clock:{elapsedTime:number}},delta:number)=>void;
+    for(let i=0;i<80;i++)act(()=>frame({clock:{elapsedTime:i*.1}},.1));
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith('resident-route',expect.any(String),expect.objectContaining({
+      residentKey:figure.key,controller:'ordinary',acceptedFeet:{xM:2,yM:0,zM:2},ordinarySlabRefused:true,destinationFloorCount:1,
+    }));
+    expect(ledger.read(figure.key)).toEqual(accepted);
+    expect(space.get('resident:'+figure.key)).toMatchObject({xM:2,yM:0,zM:2});
+  }finally{rendered.unmount();log.mockRestore();marketTestBody.current=null;}
+ });
+ it('holds both bodies while an occupied intermediate route is replanned and waits for acknowledgement',()=>{
+  const point=(xM:number)=>({xM,yM:0,zM:0});
+  const visit={id:'detour-trip',revision:0,routeIndex:1,phase:'outbound',position:point(0),shopPosition:point(0),stallPosition:point(3),
+    route:[point(0),point(1),point(3)],walkMetersPerSecond:1.2,body:{radiusM:.4,heightM:1.7},sourceSignature:'actual-source'} as import('../../../types/business').BusinessMarketVisit;
+  const replan=vi.fn((_visit:unknown,_proposal:unknown)=>true),publish=vi.fn(),marketLife={read:()=>visit,paused:()=>false,permitted:()=>true,prepare:vi.fn(),stepPreparation:vi.fn(),publish,replan};
+  const propose=vi.spyOn(marketDetours,'residentMarketDetourSteps').mockImplementation(function*(_ground,_visit,from,_key,_body,_bodies,_query,choice){
+    choice.rejoinIndex=2;yield;return {kind:'route',points:[from,{...point(.5),zM:.7},point(3)],distanceM:3.5,expanded:2};
+  });
+  const move=vi.spyOn(residentMotion,'advanceResidentInteriorRoute');marketTestBody.current={radiusM:.4,heightM:1.7};
+  const figure=source(),neighbor={...point(1),radiusM:.3,heightM:1.1},space=new Map([['actual-child',neighbor]]);
+  const rendered=render(<ActorPersonalSpaceContext.Provider value={space}><GroundFurnishingContext.Provider value={{origin:{x:0,z:0},marketLife}}>
+    <InteriorOccupantActor figure={figure} clockRef={{current:14}} ground={{rosters:[]} as never}/>
+  </GroundFurnishingContext.Provider></ActorPersonalSpaceContext.Provider>);
+  try{
+    const group=rendered.container.querySelector('group')!;
+    Object.assign(group,{visible:true,position:{x:0,y:0,z:0,set(x:number,y:number,z:number){this.x=x;this.y=y;this.z=z;}},rotation:{y:0,set(_x:number,y:number,_z:number){this.y=y;}}});
+    const frame=frameSubscriptions.filter(s=>s.callback.length===2).at(-1)!.callback as unknown as (frame:{clock:{elapsedTime:number}},delta:number)=>void;
+    for(let i=0;i<4;i++)act(()=>frame({clock:{elapsedTime:i*.1}},.1));
+    expect(replan).toHaveBeenCalledTimes(1);expect(replan.mock.calls[0][0]).toBe(visit);
+    expect(move).not.toHaveBeenCalled();expect(space.get('actual-child')).toBe(neighbor);
+    expect(space.get('resident:'+figure.key)).toMatchObject(point(0));expect(visit.routeIndex).toBe(1);
+  }finally{rendered.unmount();move.mockRestore();propose.mockRestore();marketTestBody.current=null;}
+ });
+ it.each([false,true])('holds accepted market feet until revision acknowledgement (dispatch accepted=%s)',dispatched=>{
+  const point=(xM:number)=>({xM,yM:0,zM:0});
+  const visit={id:'actual-trip',revision:0,routeIndex:1,phase:'outbound',position:point(0),shopPosition:point(0),stallPosition:point(5),
+    route:[point(0),point(5)],walkMetersPerSecond:1.2} as import('../../../types/business').BusinessMarketVisit;
+  const publish=vi.fn((_visit:unknown,_position:unknown,_index:number,_travel:number,_facing?:number)=>dispatched),marketLife={read:()=>visit,paused:()=>false,permitted:()=>true,prepare:vi.fn(),stepPreparation:vi.fn(),publish,replan:vi.fn()};
+  const move=vi.spyOn(residentMotion,'advanceResidentInteriorRoute').mockImplementation(from=>({position:point(from.xM+.1),moving:true,rotationY:0,status:'walking'}));
+  marketTestBody.current={radiusM:.4,heightM:1.7};
+  const figure=source(),space=new Map(),ledger=new ResidentPoseLedger();
+  ledger.accept(figure.key,{...point(99),yawRad:0},{streetRoute:{sourceKey:'previous-ordinary-duty',nextWaypointIndex:1}});
+  const rendered=render(<ActorPersonalSpaceContext.Provider value={space}><ResidentPoseContext.Provider value={ledger}><GroundFurnishingContext.Provider value={{origin:{x:0,z:0},marketLife}}>
+    <InteriorOccupantActor figure={figure} clockRef={{current:14}} ground={{rosters:[]} as never}/>
+  </GroundFurnishingContext.Provider></ResidentPoseContext.Provider></ActorPersonalSpaceContext.Provider>);
+  try{
+    const group=rendered.container.querySelector('group')!;
+    Object.assign(group,{visible:true,position:{x:0,y:0,z:0,set(x:number,y:number,z:number){this.x=x;this.y=y;this.z=z;}},rotation:{y:0,set(_x:number,y:number,_z:number){this.y=y;}}});
+    const frame=frameSubscriptions.filter(s=>s.callback.length===2).at(-1)!.callback as unknown as (frame:{clock:{elapsedTime:number}},delta:number)=>void;
+    for(let i=0;i<5;i++)act(()=>frame({clock:{elapsedTime:i*.1}},.1));
+    expect(publish).toHaveBeenCalled();expect(publish.mock.calls[0][4]).toBe(0);const held={...space.get('resident:'+figure.key)},calls=move.mock.calls.length;
+    for(let i=5;i<20;i++)act(()=>frame({clock:{elapsedTime:i*.1}},.1));
+    expect(space.get('resident:'+figure.key)?.xM).toBe(held.xM);
+    expect(ledger.read(figure.key)?.xM).toBe(visit.position.xM);
+    expect(ledger.readReceipt(figure.key)?.streetRoute).toBeUndefined();
+    expect(move.mock.calls.length).toBe(calls);
+    visit.revision++;visit.position=point(held.xM);
+    act(()=>frame({clock:{elapsedTime:2}},.1));
+    expect(move.mock.calls.length).toBe(calls+1);
+    expect(space.get('resident:'+figure.key)?.xM).toBeCloseTo(held.xM+.1);
+    expect(ledger.read(figure.key)?.xM).toBe(held.xM);
+  }finally{rendered.unmount();move.mockRestore();marketTestBody.current=null;}
+ });
+ it.each([undefined,1.2])('restores a recorded market facing and preserves an unknown legacy facing (%s)',facingY=>{
+  const point={xM:0,yM:0,zM:0},visit={id:'loaded-trip',revision:0,routeIndex:0,phase:'outbound',position:point,shopPosition:point,stallPosition:{...point,xM:5},route:[point,{...point,xM:5}],walkMetersPerSecond:1.2,...(facingY===undefined?{}:{facingY})} as import('../../../types/business').BusinessMarketVisit;
+  const publish=vi.fn(),marketLife={read:()=>visit,paused:()=>true,permitted:()=>true,prepare:vi.fn(),stepPreparation:vi.fn(),publish,replan:vi.fn()};
+  marketTestBody.current={radiusM:.4,heightM:1.7};
+  const figure=source(),space=new Map(),rendered=render(<ActorPersonalSpaceContext.Provider value={space}><GroundFurnishingContext.Provider value={{origin:{x:0,z:0},marketLife}}><InteriorOccupantActor figure={figure} clockRef={{current:14}} ground={{rosters:[]} as never}/></GroundFurnishingContext.Provider></ActorPersonalSpaceContext.Provider>);
+  try{
+   const group=rendered.container.querySelector('group')!;
+   Object.assign(group,{visible:true,position:{x:0,y:0,z:0,set(x:number,y:number,z:number){this.x=x;this.y=y;this.z=z;}},rotation:{y:.6,set(_x:number,y:number,_z:number){this.y=y;}}});
+   const frame=frameSubscriptions.filter(s=>s.callback.length===2).at(-1)!.callback as unknown as (frame:{clock:{elapsedTime:number}},delta:number)=>void;
+   act(()=>frame({clock:{elapsedTime:0}},.1));
+   expect((group as unknown as {rotation:{y:number}}).rotation.y).toBe(facingY??.6);
+   expect(publish).not.toHaveBeenCalled();expect(space.get('resident:'+figure.key)).toMatchObject(point);
+  }finally{rendered.unmount();marketTestBody.current=null;}
+ });
  const source=()=>({key:'675:b54:spouse',siteId:'wf-plot-675-54',occ:{id:141,name:'Faelan Ironsmith',householdMemberId:'b54:spouse',ageBand:'elder',body:{},stationsByHour:Array(24).fill(null)},frame:{widthFt:30,depthFt:20},placement:{gx:20,gz:30,rotationY:.2,doorZSign:-1},surfaceY:2,doorPosition:{x:21,y:2,z:29}} as React.ComponentProps<typeof InteriorOccupantActor>['figure']);
+ it.each([false,true])('resumes crowd feet above a river instead of the scheduled terrain height (measured body ready: %s)',ready=>{
+  const figure=source(),ledger=new ResidentPoseLedger(),accepted={xM:20,yM:3,zM:1,yawRad:1.2};
+  ledger.accept(figure.key,accepted);
+  const body={radiusM:.4,heightM:1.7,footprint:{minXM:-.2,maxXM:.2,minZM:-.2,maxZM:.2,yawRad:1.2}};
+  marketTestBody.current=ready?body:null;
+  const space=new Map([['resident:'+figure.key,{...accepted,...body}]]);
+  const ground={cols:32,rows:32,heights:Array(1024).fill(0),biomeIds:Array(1024).fill('plains'),extentMetersX:48,extentMetersZ:48,
+    features:[],props:[],hostiles:[],hiddenSites:[],dungeonEntrances:[],roads:[],walls:[],waterBodies:[],decks:[],gatehouses:[],towns:[],buildings:[],rosters:[],occupants:[],
+    rivers:[{sourceKind:'river',points:[{x:5,z:10},{x:40,z:10}],widthM:8,waterlineY:[2,2]}]} as never;
+  const rendered=render(<ActorPersonalSpaceContext.Provider value={space}><ResidentPoseContext.Provider value={ledger}>
+    <GroundFurnishingContext.Provider value={{origin:{x:0,z:0}}}><InteriorOccupantActor figure={figure} clockRef={{current:14}}
+      ground={ground} walkingSurfaces={{surfaceHeightsAt:()=>[3],intersectsBody:()=>false}}
+      streetMotion={()=>({position:{x:20,y:0,z:19},rotationY:0,moving:true})}/>
+    </GroundFurnishingContext.Provider></ResidentPoseContext.Provider></ActorPersonalSpaceContext.Provider>);
+  try{
+    const group=rendered.container.querySelector('group')!;
+    Object.assign(group,{visible:true,position:{x:99,y:-2,z:99,set(x:number,y:number,z:number){this.x=x;this.y=y;this.z=z;}},rotation:{y:0,set(_x:number,y:number,_z:number){this.y=y;}}});
+    const frame=frameSubscriptions.filter(s=>s.callback.length===2).at(-1)!.callback as unknown as (frame:{clock:{elapsedTime:number}},delta:number)=>void;
+    act(()=>frame({clock:{elapsedTime:0}},.1));
+    const retained=ledger.read(figure.key)!;expect(retained.yM).toBe(3);expect(retained.xM).toBeCloseTo(20);
+    expect((group as unknown as {position:{y:number;z:number}}).position.y).toBe(3);
+    expect((group as unknown as {position:{y:number;z:number}}).position.z).toBeCloseTo(retained.zM);
+    expect(retained.zM).toBeLessThan(1.2);expect(retained.zM).toBeGreaterThanOrEqual(1);
+    if(ready)expect(retained.zM).toBeGreaterThan(1);else expect(retained).toEqual(accepted);
+    rendered.unmount();expect(ledger.read(figure.key)).toEqual(retained);
+  }finally{rendered.unmount();marketTestBody.current=null;}
+ });
  it('enables the native name chip and reads the actual nearby body rather than a route destination',()=>{
   const figure=source(),select=vi.fn(),clock={current:13},street=vi.fn(()=>({position:{x:7,y:2,z:8},rotationY:0,moving:true}));
   const {container}=render(<GroundFurnishingContext.Provider value={{origin:{x:100,z:200},onResident:select}}><InteriorOccupantActor figure={figure} clockRef={clock} streetMotion={street}/></GroundFurnishingContext.Provider>);
@@ -866,7 +1141,32 @@ describe('contact with the current street-owned resident body',()=>{
   const {container}=render(<div onPointerDown={camera}><GroundFurnishingContext.Provider value={{origin:{x:0,z:0},onResident:select}}><InteriorOccupantActor figure={figure} clockRef={{current:13}} streetMotion={street}/></GroundFurnishingContext.Provider></div>);
   const group=container.querySelector('group')!;Object.assign(group,{visible:true,position:{x:7,y:2,z:8}});
   fireEvent(group,new MouseEvent('pointerdown',{bubbles:true,button:2}));expect(select).not.toHaveBeenCalled();
-  fireEvent(group,new MouseEvent('pointerdown',{bubbles:true,button:0}));expect(select).toHaveBeenCalledOnce();
-  street.mockReturnValue(null as never);fireEvent(group,new MouseEvent('pointerdown',{bubbles:true,button:0}));expect(select).toHaveBeenCalledOnce();expect(camera).toHaveBeenCalledTimes(2);
+  bodyPointer(group,'pointerdown');expect(select).not.toHaveBeenCalled();
+  bodyPointer(group,'pointerup');expect(select).toHaveBeenCalledOnce();
+  bodyPointer(group,'pointerdown');street.mockReturnValue(null as never);bodyPointer(group,'pointerup');expect(select).toHaveBeenCalledOnce();
+  bodyPointer(group,'pointerdown');expect(camera).toHaveBeenCalledTimes(2);
  });
+});
+
+// A label follows a real body, but distance and floor still matter. Merely
+// framing a neighbor from outside must not advertise an immediately usable Meet.
+it('keeps an out-of-reach resident named without offering Meet until actual player feet approach',()=>{
+ const select=vi.fn(),space=new Map<string,any>([['player',{xM:8,yM:0,zM:0,radiusM:.3,heightM:1.8}]]);
+ const figure={key:'675:b4:child:0',siteId:'wf-plot-675-4',occ:{id:17,burgId:675,name:'Dob Ironstead',householdMemberId:'b4:child:0',ageBand:'child',body:{},
+  stationsByHour:Array(24).fill({xFt:10,yFt:10,level:0,activity:'home'})},frame:{widthFt:20,depthFt:20},placement:{gx:0,gz:0,rotationY:0,doorZSign:-1},surfaceY:0,doorPosition:{x:0,y:0,z:0}} as React.ComponentProps<typeof InteriorOccupantActor>['figure'];
+ const ground={buildings:[],rosters:[]} as never;
+ const rendered=render(<ActorPersonalSpaceContext.Provider value={space}><GroundFurnishingContext.Provider value={{origin:{x:0,z:0},onResident:select}}>
+  <InteriorOccupantActor figure={figure} clockRef={{current:10}} ground={ground}/>
+ </GroundFurnishingContext.Provider></ActorPersonalSpaceContext.Provider>);
+ const group=rendered.container.querySelector('group')!;Object.assign(group,{visible:true,position:{x:0,y:0,z:0}});
+ const label=screen.getByTestId('interior-occupant-name-17'),sample=()=>act(()=>frameSubscriptions.at(-1)!.callback());
+ sample();expect(label).not.toHaveAttribute('hidden');expect(label).toBeDisabled();expect(label).toHaveAccessibleName('Dob Ironstead');
+ fireEvent.click(label);expect(select).not.toHaveBeenCalled();
+ space.set('player',{xM:2,yM:0,zM:0,radiusM:.3,heightM:1.8});sample();expect(label).toBeEnabled();expect(label).toHaveAccessibleName('Meet Dob Ironstead');
+ fireEvent.click(label);expect(select).toHaveBeenCalledOnce();
+ fireEvent.pointerOver(group);expect(document.body.style.cursor).toBe('pointer');
+ space.set('player',{xM:2,yM:3.048,zM:0,radiusM:.3,heightM:1.8});sample();expect(label).toBeDisabled();
+ expect(document.body.style.cursor).toBe('auto');
+ space.delete('player');sample();expect(label).toBeDisabled();
+ rendered.unmount();
 });

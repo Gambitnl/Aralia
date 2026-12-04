@@ -10,11 +10,11 @@
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 28/10/2026, 22:08:38
- * Dependents: components/World3D/groundBuildingMotion.ts, systems/world3d/chunkBundle.ts, systems/worldforge/bridge/groundWaterSurfaceQuery.ts
- * Imports: 3 files
+ * Last Sync: 07/11/2026, 09:22:24
+ * Dependents: systems/world3d/bridgePublicConnections.ts, systems/world3d/chunkBundle.ts, systems/world3d/groundBuildingMotion.ts, systems/world3d/roadStoneProposal.ts, systems/worldforge/bridge/groundWaterSurfaceQuery.ts
+ * Imports: 5 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -23,11 +23,13 @@
  */
 // @dependencies-end
 
+import type { ActorFootprint } from './actorPersonalSpace';
 import type { ChunkData, ChunkGeometryArrays } from './types';
 import { gridPointToLocal } from './coords';
 import { WORLD3D_CONFIG, heightToMeters } from './config';
+import { bridgeApproachProfileMatches, buildBridgeApproachGeometry } from './bridgeApproachProfile';
 
-const DECK_THICK_M = 0.45; // slab thickness — a plank deck standing just off the water
+export const DECK_THICK_M = 0.45; // slab thickness — a plank deck standing just off the water
 const PILING_SIDE_M = 0.25; // post cross-section
 const PILING_EMBED_M = 1.2; // post feet plant this deep under the sampled terrain
 const PILING_MIN_CLEAR_M = 0.3; // no post where the bank is within this of the soffit
@@ -167,6 +169,12 @@ function buildDeckGeometry(data: ChunkData, slabTops?: number[]): DeckMesh {
       appendClippedBridge(complete, positions, indices, normals, colors, slabTops);
       continue;
     }
+    const profile = deck.approachProfile;
+    if (profile && (deck.kind !== 'bridge' || !bridgeApproachProfileMatches(profile,
+      deck.points.map(p => { const local = gridPointToLocal(p.x, p.y, data.cx, data.cy);
+        return { x: local.x + data.cx * S, z: local.z + data.cy * S }; }), deck.topY))) {
+      throw Error('Bridge approach does not match its source span');
+    }
     const top = deck.topY;
     const bot = deck.topY - DECK_THICK_M;
     // Per-deck tint (ford wet/dry strips, stone jitter) wins over the kind color.
@@ -204,10 +212,11 @@ function buildDeckGeometry(data: ChunkData, slabTops?: number[]): DeckMesh {
       quad(base + 3, base + 2, base + 1, base + 0); // bottom (posts are seen from below the deck)
     };
 
-    const detail = deck.detail;
+    const detail = deck.detail ?? (profile ? { pilingSpacingM: 0, railing: false, archRiseM: 0 } : undefined);
     const arched = deck.kind === 'bridge' && !!detail && detail.archRiseM > 0 && n === 4;
+    const shapedSpan = arched || !!profile;
 
-    if (!arched) {
+    if (!shapedSpan) {
       // Top face — triangle fan wound so its geometric normal points up,
       // matching the authored (0,1,0). Corner order varies by producer, so the
       // polygon's signed area decides the fan direction; DoubleSide shows the
@@ -259,8 +268,9 @@ function buildDeckGeometry(data: ChunkData, slabTops?: number[]): DeckMesh {
         ({ x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t });
       const rise = arched ? detail.archRiseM : 0;
       const lift = (t: number) => rise * 4 * t * (1 - t);
+      const spanTop = (t: number) => (profile ? profile.endHeightsM[0] + (profile.endHeightsM[1] - profile.endHeightsM[0]) * t : top) + lift(t);
 
-      if (arched) {
+      if (shapedSpan) {
         // Arched bridge — replace the flat fan with strips along the long axis;
         // the top lifts by archRiseM·4t(1−t), peaking mid-span.
         const [edgeA, edgeB] = longEdges;
@@ -268,7 +278,7 @@ function buildDeckGeometry(data: ChunkData, slabTops?: number[]): DeckMesh {
           const t0 = i / ARCH_STRIPS, t1 = (i + 1) / ARCH_STRIPS;
           const a0 = lerp(edgeA[0], edgeA[1], t0), b0 = lerp(edgeB[0], edgeB[1], t0);
           const a1 = lerp(edgeA[0], edgeA[1], t1), b1 = lerp(edgeB[0], edgeB[1], t1);
-          const y0 = top + lift(t0), y1 = top + lift(t1);
+          const y0 = spanTop(t0), y1 = spanTop(t1);
           const base = positions.length / 3;
           positions.push(a0.x, y0, a0.z); normals.push(0, 1, 0); pushColor();
           positions.push(b0.x, y0, b0.z); normals.push(0, 1, 0); pushColor();
@@ -301,14 +311,16 @@ function buildDeckGeometry(data: ChunkData, slabTops?: number[]): DeckMesh {
         }
         // End skirts across the two short edges (lift is 0 at t=0 and t=1).
         for (const [a, b] of [[edgeA[0], edgeB[0]], [edgeA[1], edgeB[1]]] as const) {
+          const endTop = profile ? spanTop(a === edgeA[0] ? 0 : 1) : top;
+          const endBottom = profile ? endTop - DECK_THICK_M : bot;
           const sb = positions.length / 3;
           const dx = b.x - a.x, dz = b.z - a.z;
           const len = Math.hypot(dx, dz) || 1;
           const nx = -dz / len, nz = dx / len;
-          positions.push(a.x, top, a.z); normals.push(nx, 0, nz); pushColor();
-          positions.push(a.x, bot, a.z); normals.push(nx, 0, nz); pushColor();
-          positions.push(b.x, top, b.z); normals.push(nx, 0, nz); pushColor();
-          positions.push(b.x, bot, b.z); normals.push(nx, 0, nz); pushColor();
+          positions.push(a.x, endTop, a.z); normals.push(nx, 0, nz); pushColor();
+          positions.push(a.x, endBottom, a.z); normals.push(nx, 0, nz); pushColor();
+          positions.push(b.x, endTop, b.z); normals.push(nx, 0, nz); pushColor();
+          positions.push(b.x, endBottom, b.z); normals.push(nx, 0, nz); pushColor();
           indices.push(sb, sb + 1, sb + 2, sb + 2, sb + 1, sb + 3);
         }
       }
@@ -327,7 +339,7 @@ function buildDeckGeometry(data: ChunkData, slabTops?: number[]): DeckMesh {
           for (let k = 0; k <= posts; k++) {
             const t = k / posts;
             const p = lerp(a, b, t);
-            const soffitY = (arched ? top + lift(t) : top) - DECK_THICK_M;
+            const soffitY = (profile ? spanTop(t) : (arched ? top + lift(t) : top)) - DECK_THICK_M;
             const terrainY = terrainYAt(p.x, p.z);
             if (terrainY >= soffitY - PILING_MIN_CLEAR_M) continue;
             const baseY = terrainY - PILING_EMBED_M;
@@ -344,7 +356,7 @@ function buildDeckGeometry(data: ChunkData, slabTops?: number[]): DeckMesh {
         ];
         for (const [a, b] of longEdges) {
           const yaw = Math.atan2(b.z - a.z, b.x - a.x);
-          if (arched) {
+          if (shapedSpan) {
             // Arched bridge — the rail follows the deck: one segment per arch
             // strip, each based on that slice's lifted top (river/coastal styles
             // pair railing:true with archRiseM>0, so a single flat rail at topY
@@ -354,7 +366,7 @@ function buildDeckGeometry(data: ChunkData, slabTops?: number[]): DeckMesh {
             for (let i = 0; i < ARCH_STRIPS; i++) {
               const t0 = i / ARCH_STRIPS, t1 = (i + 1) / ARCH_STRIPS;
               const p0 = lerp(a, b, t0), p1 = lerp(a, b, t1);
-              const baseY = top + lift((t0 + t1) / 2);
+              const baseY = spanTop((t0 + t1) / 2);
               const bankY = Math.max(terrainYAt(p0.x, p0.z), terrainYAt(p1.x, p1.z));
               if (bankY > baseY + RAIL_BURY_CLIP_M) continue;
               const segLen = Math.hypot(p1.x - p0.x, p1.z - p0.z);
@@ -373,7 +385,7 @@ function buildDeckGeometry(data: ChunkData, slabTops?: number[]): DeckMesh {
       // terrain-to-deck masonry receiving the roadway into its bank. Ends
       // hanging over the channel (or a chunk-border clip seam over water)
       // stay on pilings — no floating masonry.
-      if (deck.kind === 'bridge') {
+      if (deck.kind === 'bridge' && !profile) {
         const [edgeA, edgeB] = longEdges;
         const widthM = Math.hypot(edgeB[0].x - edgeA[0].x, edgeB[0].z - edgeA[0].z) || 1;
         const halfW = widthM / 2 + ABUT_EXTRA_HALF_W_M;
@@ -409,6 +421,16 @@ function buildDeckGeometry(data: ChunkData, slabTops?: number[]): DeckMesh {
         }
       }
     }
+    if (profile) {
+      // Replace the disconnected flat abutments only for this explicit source.
+      // Render and body queries receive the same closed masonry wedges.
+      const approach = buildBridgeApproachGeometry(profile, { x: data.cx * S, z: data.cy * S }, [cr * .8, cg * .8, cb * .8]);
+      const offset = positions.length / 3;
+      for (const value of approach.positions) positions.push(value);
+      for (const value of approach.normals) normals.push(value);
+      for (const value of approach.colors ?? []) colors.push(value);
+      for (const value of approach.indices) indices.push(value + offset);
+    }
   }
 
   return {
@@ -434,9 +456,21 @@ export interface DeckSupportQuery {
    * Includes rail/abutment tops. The walker must select a reachable height;
    * taking the highest face would teleport somebody standing below a bridge. */
   surfaceHeightsAt(xM: number, zM: number): number[];
+  /** Highest upward source face overlapping any part of a horizontal measured
+   * footprint. Clips triangles to the body rectangle before reading height;
+   * vertices outside it cannot raise the answer. Invalid queries throw, so
+   * admission callers cannot confuse unavailable evidence with empty space. */
+  maxSurfaceHeightOverFootprint(point: {xM:number;zM:number}, footprint: ActorFootprint & {marginM?:number}): number | undefined;
+  /** Actual upward polygons within the existing nearby-foot height band.
+   * Their union can support a body across triangle seams without filling holes.
+   * Coordinates remain chunk-local; this never chooses another floor. */
+  supportPolygonsAt(point:{xM:number;zM:number;yM:number},footprint:ActorFootprint&{marginM?:number}):Array<Array<{x:number;z:number}>>;
   /** Standing-body box against slab, rails, posts and abutments. Exact face
    * contact is permitted; penetration blocks. Invalid poses fail closed. */
   intersectsBody(point: { xM: number; zM: number; yM: number }, halfWidth?: number, height?: number): boolean;
+  /** Actual asymmetric body axes against those same faces. Legacy callers
+   * retain the square above; this does not change support or draw geometry. */
+  intersectsOrientedBody(point: {xM:number;zM:number;yM:number}, footprint: ActorFootprint & {marginM?:number}, height:number):boolean;
 }
 
 /** Query the same clipped ChunkData that renders the deck, once per retained
@@ -502,8 +536,54 @@ export function createDeckSupportQueryFromMesh(mesh: Pick<ChunkGeometryArrays, '
     }
     return result;
   };
+  // Clip source triangles once using the body's actual axes. Keeping Y during
+  // clipping lets the water reader retain extrema and the support reader retain
+  // only the portion beside current feet; neither edits the rendered mesh.
+  const clippedSurfaceFaces=(point:{xM:number;zM:number},footprint:ActorFootprint&{marginM?:number},minY=-Infinity,maxY=Infinity):DeckVertex[][]=>{
+      const {xM,zM}=point,f=footprint,margin=f.marginM??0;
+      if(![xM,zM,f.minXM,f.maxXM,f.minZM,f.maxZM,f.yawRad,margin].every(Number.isFinite)
+        ||f.maxXM<=f.minXM||f.maxZM<=f.minZM||margin<0)throw new RangeError('Invalid surface footprint');
+      const c=Math.cos(f.yawRad),s=Math.sin(f.yawRad),ox=(f.minXM+f.maxXM)/2,oz=(f.minZM+f.maxZM)/2;
+      const cx=xM+ox*c+oz*s,cz=zM-ox*s+oz*c;
+      const hx=(f.maxXM-f.minXM)/2+margin,hz=(f.maxZM-f.minZM)/2+margin;
+      const bx=Math.abs(c)*hx+Math.abs(s)*hz,bz=Math.abs(s)*hx+Math.abs(c)*hz;
+      if(![cx,cz,hx,hz,bx,bz].every(Number.isFinite))throw new RangeError('Invalid surface footprint');
+      const result:DeckVertex[][]=[];
+      for(const t of candidates(cx-bx,cx+bx,cz-bz,cz+bz)){
+        if(t.up<=1e-10||t.maxX<cx-bx||t.minX>cx+bx||t.maxZ<cz-bz||t.minZ>cz+bz)continue;
+        let polygon=[t.a,t.b,t.c].map(p=>{const x=p[0]-cx,z=p[2]-cz;return [x*c-z*s,p[1],x*s+z*c] as DeckVertex;});
+        // The same convex half-plane clipping used by the mesh builders keeps
+        // the original triangle plane, including falling/sloped water faces.
+        for(const [axis,bound,sign]of [[0,-hx,1],[0,hx,-1],[2,-hz,1],[2,hz,-1],...(Number.isFinite(minY)?[[1,minY,1]]:[]),...(Number.isFinite(maxY)?[[1,maxY,-1]]:[])]){
+          const clipped:DeckVertex[]=[];
+          for(let i=0;i<polygon.length;i++){
+            const a=polygon[i],b=polygon[(i+1)%polygon.length];
+            const da=(a[axis]-bound)*sign,db=(b[axis]-bound)*sign;
+            if(da>=0)clipped.push(a);
+            if((da>=0)!==(db>=0)){
+              const share=da/(da-db),hit=a.map((v,j)=>v+(b[j]-v)*share) as DeckVertex;
+              hit[axis]=bound;clipped.push(hit);
+            }
+          }
+          polygon=clipped;if(!polygon.length)break;
+        }
+        if(polygon.length)result.push(polygon.map(p=>[cx+p[0]*c+p[2]*s,p[1],cz-p[0]*s+p[2]*c]));
+      }
+      return result;
+  };
   return {
     hasSlabUndersides: mesh.slabTopIndices != null,
+    maxSurfaceHeightOverFootprint(point,footprint){
+      let highest=-Infinity;
+      for(const polygon of clippedSurfaceFaces(point,footprint))for(const p of polygon)highest=Math.max(highest,p[1]);
+      return Number.isFinite(highest)?highest:undefined;
+    },
+    supportPolygonsAt(point,footprint){
+      if(!Number.isFinite(point.yM))throw new RangeError('Invalid support height');
+      return clippedSurfaceFaces(point,footprint,point.yM-.3-1e-7,point.yM+.22+1e-7)
+        .map(polygon=>polygon.map(p=>({x:p[0],z:p[2]})))
+        .filter(p=>p.length>=3&&Math.abs(p.reduce((sum,a,i)=>{const b=p[(i+1)%p.length];return sum+a.x*b.z-b.x*a.z;},0))>2e-8);
+    },
     surfaceHeightsAt(xM, zM) {
       if (!Number.isFinite(xM) || !Number.isFinite(zM)) return [];
       const hits: number[] = [];
@@ -516,6 +596,25 @@ export function createDeckSupportQueryFromMesh(mesh: Pick<ChunkGeometryArrays, '
         if (u >= -1e-7 && v >= -1e-7 && u + v <= 1 + 1e-7) hits.push(a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]));
       }
       return hits.sort((a, b) => a - b).filter((y, i, values) => i === 0 || y - values[i - 1] > 1e-5);
+    },
+    intersectsOrientedBody(point, footprint, height) {
+      const {xM,zM,yM}=point,f=footprint,margin=f.marginM??0;
+      if(![xM,zM,yM,height,f.minXM,f.maxXM,f.minZM,f.maxZM,f.yawRad,margin].every(Number.isFinite)
+        ||height<=.0002||f.maxXM<=f.minXM||f.maxZM<=f.minZM||margin<0)return true;
+      const c=Math.cos(f.yawRad),s=Math.sin(f.yawRad),ox=(f.minXM+f.maxXM)/2,oz=(f.minZM+f.maxZM)/2;
+      const cx=xM+ox*c+oz*s,cz=zM-ox*s+oz*c;
+      const hx=(f.maxXM-f.minXM)/2+margin,hz=(f.maxZM-f.minZM)/2+margin;
+      const bx=Math.abs(c)*hx+Math.abs(s)*hz,bz=Math.abs(s)*hx+Math.abs(c)*hz;
+      const center:DeckVertex=[0,yM+height/2,0],half:DeckVertex=[hx,height/2-.0001,hz];
+      const local=(p:DeckVertex):DeckVertex=>{const x=p[0]-cx,z=p[2]-cz;return [x*c-z*s,p[1],x*s+z*c];};
+      for(const t of candidates(cx-bx,cx+bx,cz-bz,cz+bz)){
+        if(t.maxX<=cx-bx||t.minX>=cx+bx||t.maxZ<=cz-bz||t.minZ>=cz+bz
+          ||t.maxY<=center[1]-half[1]||t.minY>=center[1]+half[1])continue;
+        // Broad bounds stay in chunk coordinates. Only the triangle vertices
+        // enter body axes for the existing triangle/box separating-axis test.
+        if(deckTriangleIntersectsBox({...t,a:local(t.a),b:local(t.b),c:local(t.c)},center,half))return true;
+      }
+      return false;
     },
     intersectsBody(point, halfWidth = 0.3, height = 1.9) {
       const { xM, zM, yM } = point;

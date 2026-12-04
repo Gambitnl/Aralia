@@ -23,11 +23,27 @@
  *   in the pure, synchronously-testable groundChunkWorkerCore.ts.
  */
 
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 08/11/2026, 14:18:51
+ * Dependents: components/World3D/createGroundWorkerChunkLoader.ts
+ * Imports: 2 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 /// <reference lib="webworker" />
 import { handleGroundChunkRequest } from '@/systems/worldforge/bridge/groundChunkWorkerCore';
 import type { GroundWorld } from '@/systems/worldforge/bridge/groundChunkLoader';
 
-interface LoadRequest { type: 'load'; id: number; cx: number; cy: number; resolution: number }
+interface LoadRequest { type: 'load'; id: number; cx: number; cy: number; resolution: number; treeSourceKey?: string }
 type MeshRequest = { type: 'init'; ground: GroundWorld } | LoadRequest;
 
 let ground: GroundWorld | null = null;
@@ -61,7 +77,8 @@ function handle(msg: MeshRequest): void {
 }
 
 function meshAndPost(world: GroundWorld, msg: LoadRequest): void {
-  const bundle = handleGroundChunkRequest(world, { cx: msg.cx, cy: msg.cy, resolution: msg.resolution });
+  const bundle = handleGroundChunkRequest(world, { cx: msg.cx, cy: msg.cy, resolution: msg.resolution,
+    ...(msg.treeSourceKey !== undefined ? { treeSourceKey: msg.treeSourceKey } : {}) });
 
   // Transfer all underlying array buffers so it's a zero-copy transfer to the main thread.
   const transfer: Transferable[] = [

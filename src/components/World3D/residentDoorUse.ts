@@ -8,9 +8,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 01/11/2026, 17:09:18
+ * Last Sync: 07/11/2026, 23:42:08
  * Dependents: components/World3D/World3DScene.tsx
- * Imports: 10 files
+ * Imports: 15 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -20,7 +20,10 @@
 // @dependencies-end
 
 import type {ActorBody} from './actorPersonalSpace';
-import {doorBodyClearance,DOOR_BODY_REACH_M,type DoorBodies} from './doorBodyClearance';
+import type {residentStreetTarget} from './residentStreetProgress';
+import type {ResidentMarketLife} from './useResidentMarketLife';
+import {marketRouteContains} from '@/systems/economy/businessMarketVisit';
+import {doorBodyClearance,DOOR_BODY_REACH_M,RESIDENT_ENTRY_REACH_M as ENTRY_REACH_M,type DoorBodies} from './doorBodyClearance';
 import {chunkOriginWorld} from '@/systems/world3d/coords';
 import type {SitePart} from '@/systems/worldforge/bridge/interiorParts';
 import type { GroundWorld } from '@/systems/worldforge/bridge/groundChunkLoader';
@@ -31,12 +34,19 @@ import { recentCommute } from '@/systems/worldforge/roster/townSnapshot';
 import { streetGraphForTown } from '@/systems/worldforge/bridge/groundAgentMotion';
 import type { StreetGraph } from '@/systems/worldforge/roster/agentPath';
 import { collectInteriorOccupants, createResidentStreetSampler, isInteriorEntryTraversalAtClock, occupantMotionAtClock,
-  residentLocationAtClock, residentRosterIndex } from './InteriorOccupants';
+  residentLocationAtClock, residentLocationContainsFoot, residentRosterIndex } from './InteriorOccupants';
 
 export type ResidentDoorUsers = ReadonlyMap<string, readonly string[]>;
-const ENTRY_REACH_M = 1.4;
 export type ResidentActualFootfall=ActorBody;
-export interface ResidentDoorClearanceContext {readBodies:()=>DoorBodies|null;readOpenDoors:()=>ReadonlySet<string>|undefined}
+export interface ResidentDoorClearanceContext {
+ readBodies:()=>DoorBodies|null;readOpenDoors:()=>ReadonlySet<string>|undefined;
+ /** The existing source/pose owner revalidates the original physical journey.
+  * Presence opts live exterior doors out of clock-predicted operation. */
+ readStreetRequest?:(residentKey:string,burgId:number,memberId:string)=>ReturnType<typeof residentStreetTarget>|null;
+ /** A goods trip owns this body instead of its ordinary commute. Only the
+  * existing market owner can admit its shop-entry request and corridor. */
+ marketLife?:Pick<ResidentMarketLife,'read'|'permitted'>;
+}
 
 export function mergeResidentDoorOpens(saved: ReadonlySet<string> | undefined, users: ResidentDoorUsers): ReadonlySet<string> | undefined {
   if (!users.size) return saved;
@@ -72,15 +82,24 @@ export function createResidentDoorSampler(ground: GroundWorld | null | undefined
   const { sources, graphs } = groundIndexFor(ground);
   const sites = new Map(loaded.flatMap(chunk => chunk.bundle.sites.map(site => [site.id, site] as const)));
   const privateLeaves=new Map<string,{part:SitePart;transform:SiteGroupTransform}>();
+  const exteriorLeaves=new Map<string,{part:SitePart;transform:SiteGroupTransform;siteId:string;endpoint?:{xM:number;zM:number}}>();
+  const liveExterior=typeof clearanceContext?.readStreetRequest==='function';
   for(const chunk of loaded){const offset=chunkOriginWorld(chunk.cx,chunk.cy);
-    for(const site of chunk.bundle.sites)for(const part of site.parts??[])if(part.door?.privateRoomId!==undefined)
-      privateLeaves.set(siteDoorKey(site.id,part),{part,transform:{groupX:offset.x+site.localX,groupZ:offset.y+site.localZ,
-        surfaceY:site.surfaceY,rotationY:site.rotationY??0,doorZSign:site.doorZSign??-1}});
+    for(const site of chunk.bundle.sites)for(const part of site.parts??[])if(part.door){
+      const leaf={part,transform:{groupX:offset.x+site.localX,groupZ:offset.y+site.localZ,
+        surfaceY:site.surfaceY,rotationY:site.rotationY??0,doorZSign:site.doorZSign??-1}};
+      if(part.door.privateRoomId!==undefined)privateLeaves.set(siteDoorKey(site.id,part),leaf);
+      else if(part.door.level===0)exteriorLeaves.set(siteDoorKey(site.id,part),{...leaf,siteId:site.id,
+        ...(Number.isFinite(site.frontDoorOffsetX)&&Number.isFinite(site.frontDoorOffsetZ)
+          ?{endpoint:{xM:leaf.transform.groupX+site.frontDoorOffsetX!,zM:leaf.transform.groupZ+site.frontDoorOffsetZ!}}:{})});
+    }
   }
+  const exteriorBySite=new Map<string,Array<readonly [string,NonNullable<ReturnType<typeof exteriorLeaves.get>>]>>();
+  for(const entry of exteriorLeaves){const list=exteriorBySite.get(entry[1].siteId)??[];list.push(entry);exteriorBySite.set(entry[1].siteId,list);}
   let previous: ResidentDoorUsers = new Map();
-  let privateUses=new Set<string>(),previousPrivateOpens=new Set<string>();
+  let privateUses=new Set<string>(),previousPrivateOpens=new Set<string>(),previousExteriorOpens=new Set<string>();
   return (clock: number): ResidentDoorUsers => {
-    const users = new Map<string, string[]>(),nextPrivateUses=new Set<string>(),requestedPrivateDoors=new Set<string>();
+    const users = new Map<string, string[]>(),nextPrivateUses=new Set<string>(),requestedPrivateDoors=new Set<string>(),requestedExteriorDoors=new Set<string>();
     const bodies=clearanceContext?.readBodies()??null,observedOpen=clearanceContext?.readOpenDoors();
     const bodyNames=new Map<string,string>();
     const hour = Math.floor(((clock % 24) + 24) % 24);
@@ -91,7 +110,29 @@ export function createResidentDoorSampler(ground: GroundWorld | null | undefined
       bodyNames.set('resident:'+figure.key,source.name);
       const location = residentLocationAtClock(figure, clock);
       const motion = location ? occupantMotionAtClock(location.occ, clock, location.frame, location.placement, location.surfaceY, location.doorPosition) : street(figure.key, clock);
-      if (!motion) continue;
+      const physical=source.householdMemberId&&figure.occ.burgId!==undefined
+        ?clearanceContext?.readStreetRequest?.(figure.key,figure.occ.burgId,source.householdMemberId):null;
+      const market=source.householdMemberId?clearanceContext?.marketLife?.read(figure.occ.burgId,source.householdMemberId):null;
+      // A saved market phase is not clearance. Its live contact/source owner
+      // must still permit this person's actual outbound or inbound trip.
+      const marketEntry=market&&(market.phase==='outbound'||market.phase==='inbound')
+        &&source.ageBand!=='child'&&!source.retired&&Number.isInteger(source.workPlotId)
+        &&market.holderMemberId===source.householdMemberId&&clearanceContext!.marketLife!.permitted(market)?market:null;
+      const physicalRoute=!market&&physical?.kind==='target'&&physical.departed
+        &&physical.leg.occupantId===source.id&&physical.leg.memberId===source.householdMemberId?physical:null;
+      const physicalLeg=physicalRoute&&!physicalRoute.arrived?physicalRoute.leg:null;
+      if (!motion&&!physicalLeg&&!marketEntry) continue;
+      const reported=readActualFeet?.(figure.key),measured=bodies?.get('resident:'+figure.key);
+      // Both readers must describe the same live body, independent of which
+      // building happened to contribute its visible occupant packet.
+      const actual=reported&&measured&&Math.hypot(reported.xM-measured.xM,reported.yM-measured.yM,reported.zM-measured.zM)<.001?measured:null;
+      // A street cursor ends at the doorstep, not the indoor station. An
+      // admitted current packet may still need its own entry from outside.
+      // Missing floor/source coverage is not proof that a body is outdoors;
+      // people already on this building's floor cannot reopen it for chores.
+      const arrivedEntry=physicalRoute?.arrived&&location&&actual&&location.frame.floorLevels?.has(0)
+        &&location.siteId==='wf-plot-'+figure.occ.burgId+'-'+physicalRoute.leg.toPlotId
+        &&!residentLocationContainsFoot(location,actual,origin)?physicalRoute.leg.toPlotId:null;
       const leg = recentCommute(source, hour, figure.occ.burgId === undefined ? undefined : graphs.get(figure.occ.burgId));
       for (const entry of figure.locations ?? [figure]) {
         const site = entry.siteId ? sites.get(entry.siteId) : undefined;
@@ -102,11 +143,7 @@ export function createResidentDoorSampler(ground: GroundWorld | null | undefined
           entry.occ, clock, entry.frame, entry.placement, entry.surfaceY, entry.doorPosition);
         const streetLeg = !location && leg && [leg.from, leg.to].some(plot => site.id === `wf-plot-${figure.occ.burgId}-${plot}`);
         const permission=entry.occ.privateDoorAccess;
-        const reported=location===entry?readActualFeet?.(figure.key):null,measured=bodies?.get('resident:'+figure.key);
-        // Both readers must describe the same live body; an old click/scene
-        // snapshot cannot supply clearance for a newly placed resident.
-        const actual=reported&&measured&&Math.hypot(reported.xM-measured.xM,reported.yM-measured.yM,reported.zM-measured.zM)<.001?measured:null;
-        if(permission?.profile==='private-room-leaves-v1'&&permission.memberId===source.householdMemberId
+        if(location===entry&&permission?.profile==='private-room-leaves-v1'&&permission.memberId===source.householdMemberId
           &&entry.occ.householdMemberId===source.householdMemberId&&entry.occ.name===source.name
           &&entry.occ.id===source.id&&entry.occ.burgId===figure.occ.burgId
           &&site.id==='wf-plot-'+figure.occ.burgId+'-'+source.homePlotId
@@ -142,30 +179,54 @@ export function createResidentDoorSampler(ground: GroundWorld | null | undefined
             const names=users.get(key)??[];if(!names.includes(source.name))names.push(source.name);users.set(key,names);
           }
         }
-        // Preserve the exterior commute policy. Private operation above is a
-        // body-backed request, not proof that the remaining indoor route works.
-        if (!motion.moving || !enteringOrLeaving && !streetLeg) continue;
-        for (const part of site.parts ?? []) {
-          if (!part.door || part.door.privateRoomId!==undefined || part.door.level !== 0) continue;
-          const door = sitePartScenePosition(part, {groupX: entry.placement.gx, groupZ: entry.placement.gz,
-            surfaceY: entry.surfaceY, rotationY: entry.placement.rotationY, doorZSign: entry.placement.doorZSign});
-          // Only the actual shared frontage endpoint, not another nearby room
-          // door, participates in the exterior handoff.
-          if (Math.hypot(door.x - entry.doorPosition.x, door.z - entry.doorPosition.z) > 0.05 ||
-            Math.abs(motion.position.y - entry.surfaceY) > 0.75 ||
-            Math.hypot(motion.position.x - door.x, motion.position.z - door.z) > ENTRY_REACH_M) continue;
-          const key = siteDoorKey(site.id, part), names = users.get(key) ?? [];
-          if (!names.includes(source.name)) names.push(source.name);
-          users.set(key, names);
+        // Explicit standalone schedule previews retain their old behaviour.
+        // Live requests below use source entry geometry without requiring a
+        // second rendering packet at the workplace.
+        if(liveExterior||!motion?.moving||!enteringOrLeaving&&!streetLeg)continue;
+        for(const part of site.parts??[]){
+          if(!part.door||part.door.privateRoomId!==undefined||part.door.level!==0)continue;
+          const door=sitePartScenePosition(part,{groupX:entry.placement.gx,groupZ:entry.placement.gz,
+            surfaceY:entry.surfaceY,rotationY:entry.placement.rotationY,doorZSign:entry.placement.doorZSign});
+          if(Math.hypot(door.x-entry.doorPosition.x,door.z-entry.doorPosition.z)>.05
+            ||Math.abs(motion.position.y-entry.surfaceY)>.75
+            ||Math.hypot(motion.position.x-door.x,motion.position.z-door.z)>ENTRY_REACH_M)continue;
+          const key=siteDoorKey(site.id,part),names=users.get(key)??[];
+          if(!names.includes(source.name))names.push(source.name);users.set(key,names);
+        }
+      }
+      if(liveExterior&&actual&&[actual.xM,actual.yM,actual.zM,actual.radiusM,actual.heightM].every(Number.isFinite)
+        &&actual.radiusM>0&&actual.heightM>0&&(physicalLeg||marketEntry||arrivedEntry!==null)
+        &&(!marketEntry||marketRouteContains(marketEntry,actual))){
+        // Hired staff may have only a home rendering packet. Their original
+        // source-bound journey still names a real workplace entry. Borrow that
+        // existing leaf and baked frontage, never a fabricated work station,
+        // duplicate NPC or another building's indoor/private permissions.
+        const allowedSites=new Set(physicalLeg?[physicalLeg.fromPlotId,physicalLeg.toPlotId].map(plot=>'wf-plot-'+figure.occ.burgId+'-'+plot)
+          :['wf-plot-'+figure.occ.burgId+'-'+(arrivedEntry??source.workPlotId)]);
+        for(const siteId of allowedSites)for(const [key,{part,transform,endpoint:bakedEndpoint}]of exteriorBySite.get(siteId)??[]){
+          const known=(figure.locations??[figure]).find(entry=>entry.siteId===siteId);
+          const endpoint=bakedEndpoint??(known?{xM:known.doorPosition.x+origin.x,zM:known.doorPosition.z+origin.z}:null);
+          if(!endpoint)continue;
+          const door=sitePartScenePosition(part,transform);
+          if(Math.hypot(door.x-endpoint.xM,door.z-endpoint.zM)>.05
+            ||Math.abs(actual.yM-transform.surfaceY)>.75||Math.hypot(actual.xM-door.x,actual.zM-door.z)>ENTRY_REACH_M)continue;
+          if(!observedOpen?.has(key)&&!previousExteriorOpens.has(key)){
+            const clearance=doorBodyClearance(part,transform,bodies);
+            if(!clearance.valid||clearance.blockers.length)continue;
+          }
+          requestedExteriorDoors.add(key);const names=users.get(key)??[];
+          if(!names.includes(source.name))names.push(source.name);users.set(key,names);
         }
       }
     }
-    // The requesting resident may have gone. An already-open private leaf must
-    // still wait for the player, companions or another resident to leave its
-    // full turning path. This hold needs observed/prior open evidence; bodies
-    // near a closed leaf never manufacture an opening or room permission.
-    for(const [key,{part,transform}]of privateLeaves){
-      if(!observedOpen?.has(key)&&!previousPrivateOpens.has(key)&&!requestedPrivateDoors.has(key))continue;
+    // Once passage starts, both private and live exterior leaves wait for
+    // everyone to clear the full swing before closing. An observed/prior open
+    // leaf is required; a body near a closed door cannot create an opening.
+    for(const [key,{part,transform}]of [...privateLeaves,...exteriorLeaves]){
+      const privateLeaf=privateLeaves.has(key);
+      if(!privateLeaf&&!liveExterior)continue;
+      if(!observedOpen?.has(key)&&!(privateLeaf?previousPrivateOpens:previousExteriorOpens).has(key)
+        &&!(privateLeaf?requestedPrivateDoors:requestedExteriorDoors).has(key))continue;
       const clearance=doorBodyClearance(part,transform,bodies);
       if(clearance.valid&&!clearance.blockers.length)continue;
       const names=users.get(key)??[];
@@ -177,6 +238,7 @@ export function createResidentDoorSampler(ground: GroundWorld | null | undefined
     }
     privateUses=nextPrivateUses;
     previousPrivateOpens=new Set([...users.keys()].filter(key=>privateLeaves.has(key)));
+    previousExteriorOpens=new Set([...users.keys()].filter(key=>exteriorLeaves.has(key)));
     for (const names of users.values()) names.sort();
     if (users.size === previous.size && [...users].every(([key, names]) => names.join('\0') === previous.get(key)?.join('\0'))) return previous;
     previous = users;

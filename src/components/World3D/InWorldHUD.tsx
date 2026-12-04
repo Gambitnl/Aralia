@@ -19,9 +19,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 29/10/2026, 21:41:50
+ * Last Sync: 08/11/2026, 21:37:21
  * Dependents: components/World3D/World3DWrapper.tsx
- * Imports: 10 files
+ * Imports: 13 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -34,6 +34,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import HUDControlPanel from './HUDControlPanel';
 import ViewModeToggle from './ViewModeToggle';
 import DebugHUD from './DebugHUD';
+import type {ReadResidentMovementEvidence} from './residentMovementEvidence';
 import World3DMinimap from './World3DMinimap';
 import {compassPointForBearing} from './cameraHeading';
 import { releaseCamera, useCameraHold } from './cameraHold';
@@ -46,6 +47,8 @@ import type { GroundFocus } from '../../systems/worldforge/leaf3d/atlasGroundDri
 import { BTN_FOCUS_VISIBLE } from '../../styles/buttonStyles';
 
 interface InWorldHUDProps {
+  /** Passed to the existing dev disclosure, never sampled by this container. */
+  readResidentMovementEvidence?: ReadResidentMovementEvidence;
   /** Whether dev mode is enabled (controls DebugHUD visibility). */
   isDevModeEnabled: boolean;
   /** World source for the in-3D minimap (null hides it). */
@@ -204,6 +207,7 @@ const WorldViewTitle: React.FC<{
 
 const InWorldHUD: React.FC<InWorldHUDProps> = ({
   isDevModeEnabled,
+  readResidentMovementEvidence,
   worldData,
   worldGen,
   chunkCount,
@@ -276,6 +280,7 @@ const InWorldHUD: React.FC<InWorldHUDProps> = ({
             subtitle={groundSubtitle}
           >
             <DebugHUD
+              readResidentMovementEvidence={readResidentMovementEvidence}
               chunkCount={chunkCount ?? 0}
               playerPos={playerPos ?? null}
               streamerStats={streamerStats}

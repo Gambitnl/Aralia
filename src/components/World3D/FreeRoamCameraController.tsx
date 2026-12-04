@@ -48,6 +48,8 @@ export interface CameraFrameRequest {
   /** Optional scene-local camera position for a source-checked street view. */
   position?: readonly [number, number, number];
   target: readonly [number, number, number];
+  /** Accepted lead feet, so later body-height evidence is not mistaken for walking. */
+  footing?: readonly [number, number, number];
   height: number;
   /** Town inspection shows facades; callers omitting this retain overhead views. */
   oblique?: boolean;
@@ -156,8 +158,17 @@ const FreeRoamCameraController: React.FC<FreeRoamCameraControllerProps> = ({
     const frameKey = frameRequest ? `${frameRequest.kind ?? 'frame'}:${frameRequest.nonce}` : null;
     const previousRequest = appliedFrameRequest.current;
     const bodyAtRequest = getPlayerTarget?.();
+    // A newly measured short body changes torso focus without moving its feet.
+    // Permit that refinement only when both requests bind the same accepted
+    // footing and the live body still matches the new focus. Actual movement
+    // and the player's keyboard/orbit input keep their existing priority.
+    const sameAcceptedFooting = frameRequest?.kind === 'player' && previousRequest?.kind === 'player'
+      && frameKey === appliedFrameNonce.current && frameRequest.footing && previousRequest.footing
+      && frameRequest.footing.every((value,i) => Number.isFinite(value) && Number.isFinite(previousRequest.footing![i])
+        && Math.abs(value - previousRequest.footing![i]) <= .001);
+    const comparisonFocus = sameAcceptedFooting ? frameRequest!.target : previousRequest?.target;
     if (mayRefinePlayerFrame.current && previousRequest && bodyAtRequest
-      && Math.hypot(...bodyAtRequest.map((value, i) => value - previousRequest.target[i])) > .01) {
+      && comparisonFocus && Math.hypot(...bodyAtRequest.map((value, i) => value - comparisonFocus[i])) > .01) {
       mayRefinePlayerFrame.current = false;
     }
     // The first request can precede the inn meshes. Once they arrive, accept
@@ -167,8 +178,9 @@ const FreeRoamCameraController: React.FC<FreeRoamCameraControllerProps> = ({
     const refinedPlayerFrame = frameRequest?.kind === 'player' && frameKey === appliedFrameNonce.current
       && mayRefinePlayerFrame.current && heldViewKeys.current.size === 0 && previousRequest && bodyAtRequest
       && frameRequest.position && previousRequest.position
-      && frameRequest.target.every((value, i) => Math.abs(value - previousRequest.target[i]) <= .01)
-      && frameRequest.position.some((value, i) => Math.abs(value - previousRequest.position![i]) > 1e-6)
+      && (sameAcceptedFooting || frameRequest.target.every((value, i) => Math.abs(value - previousRequest.target[i]) <= .01))
+      && (frameRequest.position.some((value, i) => Math.abs(value - previousRequest.position![i]) > 1e-6)
+        || sameAcceptedFooting && frameRequest.target.some((value,i) => Math.abs(value - previousRequest.target[i]) > 1e-6))
       && (!playerSightline || playerSightline(frameRequest.target, frameRequest.position) === null);
     let partyFrameApplied = false;
     if (frameRequest && (frameKey !== appliedFrameNonce.current || refinedPlayerFrame)) {

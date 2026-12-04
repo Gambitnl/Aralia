@@ -8,6 +8,22 @@
  * id), ?wfseed, ?hour, ?seam=1, ?agentclock (a live townsfolk clock).
  */
 
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 07/11/2026, 08:07:07
+ * Dependents: components/screens/AppPhaseContent.tsx
+ * Imports: 29 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import React, { useEffect, useMemo, useState } from 'react';
 import World3DScene from './World3DScene';
 import SubmapSvgView from '../Worldforge/SubmapSvgView';
@@ -76,6 +92,14 @@ import { getBridgeAtlas, resolveWorldforgeLocationEntry } from '@/systems/worldf
 import type { WorldforgeLocationEntry } from '@/systems/worldforge/bridge/legacySubmapBridge';
 import { createGroundChunkLoader } from '@/systems/worldforge/bridge/groundChunkLoader';
 import type { GroundWorld } from '@/systems/worldforge/bridge/groundChunkLoader';
+import { bridgeApproachConstructionFootprints, bridgeApproachFootprint, proposeBridgeApproachProfile } from '@/systems/world3d/bridgeApproachProfile';
+import { retractBridgeConstructionCorners } from '@/systems/world3d/bridgeConstructionFit';
+import { proposeRoadStone } from '@/systems/world3d/roadStoneProposal';
+import { inspectBridgePublicConnections } from '@/systems/world3d/bridgePublicConnections';
+import { footprintDistance } from '@/systems/worldforge/props/propFootprint';
+import { groundSurfaceYM } from '@/systems/world3d/groundSurfaceYM';
+import { groundArtifactSeedPath, groundShapesCutInto } from '@/systems/worldforge/bridge/groundRecord';
+import { CURRENT_TERRAIN_REVISION } from '@/systems/worldforge/region/terrainSource';
 // GG-558: the game's staged off-thread entry (world-gen worker + mesh worker).
 import { createWorldGenClient } from './createWorldGenClient';
 import { createGroundWorkerChunkLoader } from './createGroundWorkerChunkLoader';
@@ -89,6 +113,69 @@ import { BTN_FOCUS_VISIBLE } from '../../styles/buttonStyles';
 const DEMO_WF_SEED = 42;
 
 const World3DDemo: React.FC = () => {
+  // Explicit save-free construction review; this flag never reaches the game
+  // wrapper or migrates an established deck/accepted body. Failed proposals
+  // remain visible as legacy spans and are listed rather than silently hidden.
+  const bridgeReview = urlParams.get('bridgeApproaches') === 'review';
+  const [bridgeReviewStatus, setBridgeReviewStatus] = useState<{proposed:number;refused:string[];publicCheck?:string;roadStone?:string}>({proposed:0,refused:[]});
+  const reviewGround = (source: GroundWorld): GroundWorld => {
+    if (!bridgeReview) return source;
+    const key = groundArtifactSeedPath(source);
+    if (!key) { setBridgeReviewStatus({proposed:0,refused:['Unknown source identity']}); return source; }
+    const revision = JSON.stringify({recipe:'bridge-approach-review-v1',terrainRevision:CURRENT_TERRAIN_REVISION,shapes:groundShapesCutInto(source)});
+    const refused: string[] = []; let proposed = 0;
+    const decks = source.decks.map((deck,index) => {
+      if (deck.kind !== 'bridge') return deck;
+      const result = proposeBridgeApproachProfile({cornersM:deck.cornersM,topY:deck.topY,sourceKey:key,sourceRevision:revision,
+        heightAt:(x,z)=>groundSurfaceYM(source,x,z)});
+      if (!result.ok) { refused.push(`Bridge ${index}: ${result.reason}`); return deck; }
+      proposed++; return {...deck,approachProfile:result.profile};
+    });
+    // Explicit unadmitted design: index, near retreat, far retreat, street side.
+    // This is for inspecting failed proposals as well as successful geometry;
+    // the independent full public-street result stays visible and never grants
+    // campaign adoption. Ordinary review and gameplay keep their existing path.
+    let publicCheck:string|undefined,roadStone:string|undefined;
+    // Review-only civic repair. The source proposal checks actual public land,
+    // occupied footprints, water and slab foundation; it grants no route/save
+    // admission. The original fixed-centerline failure remains independently visible.
+    const stoneRequest=urlParams.get('bridgeRoadStone');
+    if(stoneRequest){
+      const tokens=stoneRequest.split(','),v=tokens.map(Number);
+      const stone=tokens.length===6&&tokens.every(t=>t.trim().length>0)?proposeRoadStone({...source,decks},{
+        sourceKey:key,sourceRevision:revision,xM:v[0],zM:v[1],lengthM:v[2],widthM:v[3],yawRad:v[4]*Math.PI/180,topY:v[5],
+      }):{ok:false as const,reason:'invalid-review-request'};
+      if(stone.ok){decks.push(stone.deck);roadStone='UNADMITTED road stone; terrain unchanged. Complete real-body routes and source/save admission remain open.';}
+      else{refused.push('Road stone: '+stone.reason);roadStone='Road stone refused; no replacement construction added.';}
+    }
+    const landingRequest=urlParams.get('bridgeLanding');
+    if(landingRequest){
+      const values=landingRequest.split(','),index=Number(values[0]),near=Number(values[1]),far=Number(values[2]),side=values[3];
+      const original=source.decks[index];
+      const valid=values.length===4&&values.slice(0,3).every(v=>v.trim().length>0)&&Number.isSafeInteger(index)&&index>=0
+        &&[near,far].every(v=>Number.isFinite(v)&&v>=0&&v<=4)&&['left','right','both'].includes(side)&&original?.kind==='bridge';
+      const corners=valid?retractBridgeConstructionCorners(original.cornersM,[near,far]):undefined;
+      const proposal=corners?proposeBridgeApproachProfile({cornersM:corners,topY:original.topY,sourceKey:key,sourceRevision:revision,
+        heightAt:(x,z)=>groundSurfaceYM(source,x,z),sideLandings:[{left:side!=='right',right:side!=='left'},{left:side!=='right',right:side!=='left'}]}):undefined;
+      const occupied=proposal?.ok&&bridgeApproachConstructionFootprints(proposal.profile)
+        .some(part=>source.buildings.some(b=>footprintDistance(part,b.cornersM)<.6));
+      if(!proposal?.ok||occupied){
+        refused.push('Side landing: '+(occupied?'occupied footprint':proposal&&!proposal.ok?proposal.reason:'invalid review request'));
+        if(original?.kind==='bridge'){if(decks[index].approachProfile)proposed--;decks[index]=original;}
+        publicCheck='Side landing refused; original source span retained.';
+      }else{
+        if(!decks[index].approachProfile)proposed++;
+        decks[index]={...original,cornersM:corners!,approachProfile:proposal.profile};
+        const candidate={cornersM:corners!,profile:proposal.profile,retreatM:[near,far] as [number,number],footprint:bridgeApproachFootprint(proposal.profile)};
+        const queryWorld={...source,decks:decks.map((d,i)=>i===index?original:d)};
+        const check=inspectBridgePublicConnections(queryWorld,original,candidate,{standingHeightM:1.9,radiusM:.3});
+        publicCheck='UNADMITTED side-landing proposal. Diagnostic body only. Public street: '+(check.ok?'virtual dry round trip passes.':'refused ('+check.reason+').');
+      }
+    }
+    setBridgeReviewStatus({proposed,refused,publicCheck,roadStone});
+    return {...source,decks};
+  };
+
   // One-worldmap cleanup: the demo is ground-mode only. `?ground=1` is accepted
   // for old bookmarks but no longer selects between pipelines.
   const groundMode = true;
@@ -205,9 +292,10 @@ const World3DDemo: React.FC = () => {
         onProgress: (step) => { if (!cancelled && step === 'town') setStagedStep('town'); },
         onError: (message) => { if (!cancelled) setStagedError(message); },
         // GG-573: the world-gen worker also sends the ground to the mesh worker.
-        handOffGround: true,
-        onStageA: ({ ground, meshGroundPort }) => {
+        handOffGround: !bridgeReview,
+        onStageA: ({ ground: sourceGround, meshGroundPort }) => {
           if (cancelled) { meshGroundPort?.close(); return; }
+          const ground = reviewGround(sourceGround);
           // Spawn at the artifact center, on the ground surface.
           const cgx = Math.round(ground.cols / 2);
           const cgy = Math.round(ground.rows / 2);
@@ -227,9 +315,15 @@ const World3DDemo: React.FC = () => {
           if (cancelled) return;
           // Props are patched into the Stage A ground. A new object identity
           // makes World3DScene draw the prop layer, as World3DWrapper does.
-          const dressed = { ...ground };
+          const dressed = reviewGround({ ...ground });
+          if (bridgeReview) {
+            // The reviewed construction is a distinct mesh source. A port
+            // carrying the worker's original ground must not draw old spans.
+            meshLoader?.dispose();
+            meshLoader = createGroundWorkerChunkLoader(dressed);
+          }
           (window as unknown as { __wfGroundWorld?: unknown }).__wfGroundWorld = dressed;
-          setStaged((s) => (s && s.key === entryKey ? { ...s, ground: dressed } : s));
+          setStaged((s) => (s && s.key === entryKey ? { ...s, ground: dressed, ...(bridgeReview && meshLoader ? {loader:meshLoader} : {}) } : s));
         },
       },
     );
@@ -334,6 +428,12 @@ const World3DDemo: React.FC = () => {
           </button>
         )}
       </p>
+      {bridgeReview && <p role="status" style={{margin:0,color:'#b6c9e8'}}>
+        Bridge construction review: {bridgeReviewStatus.proposed} proposals; {bridgeReviewStatus.refused.length} refused.
+        {' '}No campaign adoption or saved-position migration. {bridgeReviewStatus.refused.join('; ')}
+        {bridgeReviewStatus.publicCheck && <><br />{bridgeReviewStatus.publicCheck}</>}
+        {bridgeReviewStatus.roadStone && <><br />{bridgeReviewStatus.roadStone}</>}
+      </p>}
       {/* Absolute-inset slot: gives World3DScene's height:100% root a DEFINITE
           height regardless of how the flex column resolves percentages. */}
       <div style={{ flex: '1 1 auto', minHeight: '520px', position: 'relative' }}>

@@ -27,9 +27,10 @@
  *     workbench; the nearest ≤4 within 30 m are real point lights. The lamp
  *     itself is a mesh that SiteBuilding draws (tableLamp.ts, GG-594 part 3).
  *
- *  5. SUN BOUNCE (GG-594 part 2) — the sunlit floor patch under each window
- *     near the camera is an upward area light; see SUN BOUNCE below. It uses
- *     the window-light slots that no lit window holds.
+ *  5. SUN BOUNCE (GG-594 part 2) — the sunlit floor patch through a window or
+ *     actual open exterior door is an upward area light. It uses window-light
+ *     slots that no lit window holds; opening a door never adds a light slot
+ *     or turns the doorway into a glowing pane. Internal doors add no sky.
  *
  * The hearth, window and lamp lights keep a fixed count and go dark by
  * intensity, so a camera move never changes the light count (which recompiles
@@ -46,9 +47,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 05/11/2026, 11:29:02
+ * Last Sync: 08/11/2026, 06:57:05
  * Dependents: components/World3D/World3DScene.tsx
- * Imports: 11 files
+ * Imports: 14 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -79,6 +80,9 @@ import { WINDOW_GLOW_HEX } from '@/systems/worldforge/bridge/interiorParts';
 import { DEFAULT_TIME_OF_DAY_H, sunFromTime } from './World3DLighting';
 import { LAMP_FLAME_ABOVE_M, LAMP_FURNITURE } from './tableLamp';
 import { isInteriorLive } from './liveInteriors';
+import { GroundFurnishingContext } from './GroundFurnishingContext';
+import { useDoorOpenSignature } from './groundDoorStore';
+import { siteDoorKey } from '@/systems/worldforge/bridge/sitePartTransform';
 
 /**
  * NIGHT LIGHT OUT (2026-11-02, Remy: "lighting in the houses"). A lit window
@@ -272,7 +276,7 @@ export interface ShellBounds {
 /**
  * Flatten the loaded chunks into (a) every lit-hearth world position and (b)
  * every interior-bearing shell's bounds, in scene space. Recomputed only when
- * the loaded-chunk set changes (keyed by chunk coords) — never per frame.
+ * the source bundle, origin or its own open leaves change, never per frame.
  */
 export const INTERIOR_LIGHT_TUNING = {
   MAX_HEARTH_LIGHTS,
@@ -293,8 +297,8 @@ export interface InteriorLighting {
 }
 
 /** The lists of every loaded chunk, in `loaded` order (one pass, no cache). */
-export function collectInteriorLighting(loaded: LoadedChunk[], origin: SceneOrigin): InteriorLighting {
-  return mergeInteriorLighting(loaded.map((chunk) => collectChunkInteriorLighting(chunk, origin)));
+export function collectInteriorLighting(loaded: LoadedChunk[], origin: SceneOrigin, openDoors?: ReadonlySet<string>): InteriorLighting {
+  return mergeInteriorLighting(loaded.map((chunk) => collectChunkInteriorLighting(chunk, origin, openDoors)));
 }
 
 /** Join per-chunk lists in order. The items themselves are shared, not copied. */
@@ -315,23 +319,27 @@ function mergeInteriorLighting(parts: readonly InteriorLighting[]): InteriorLigh
  * arrival used to run `collectInteriorLighting` (and `buildInteriorDaylight`
  * for every site) over the whole loaded set: 50 to 205 ms on the main thread
  * per arrival, often twice. Now only a chunk that is new, or whose bundle or
- * scene origin changed, is collected; the others reuse their lists, and the
- * merge is a few thousand pushes. A chunk that leaves the set leaves the cache.
+ * scene origin or its own open leaves changed, is collected; other chunks reuse
+ * their lists. A chunk that leaves the loaded set leaves the cache.
  */
 export class InteriorLightingCache {
-  private byChunk = new Map<string, { bundle: object; originX: number; originZ: number; lists: InteriorLighting }>();
+  private byChunk = new Map<string, { bundle: object; originX: number; originZ: number; doorSignature: string; lists: InteriorLighting }>();
   /** The `cx|cy` keys the last `collect` call built (not reused), for tests and probes. */
   lastBuilt: string[] = [];
 
-  collect(loaded: LoadedChunk[], origin: SceneOrigin): InteriorLighting {
-    const next = new Map<string, { bundle: object; originX: number; originZ: number; lists: InteriorLighting }>();
+  collect(loaded: LoadedChunk[], origin: SceneOrigin, openDoors?: ReadonlySet<string>): InteriorLighting {
+    const next = new Map<string, { bundle: object; originX: number; originZ: number; doorSignature: string; lists: InteriorLighting }>();
     const parts: InteriorLighting[] = [];
     this.lastBuilt = [];
     for (const chunk of loaded) {
       const key = `${chunk.cx}|${chunk.cy}`;
+      // Only leaves in this chunk can change its daylight. New Set identities,
+      // distant doors and changes in door users must not rebuild every house.
+      const doorSignature = chunk.bundle.sites.flatMap(s => (s.parts ?? []).filter(p => p.door)
+        .map(p => openDoors?.has(siteDoorKey(s.id, p)) ? '1' : '0')).join('');
       let entry = this.byChunk.get(key);
-      if (!entry || entry.bundle !== chunk.bundle || entry.originX !== origin.x || entry.originZ !== origin.z) {
-        entry = { bundle: chunk.bundle, originX: origin.x, originZ: origin.z, lists: collectChunkInteriorLighting(chunk, origin) };
+      if (!entry || entry.bundle !== chunk.bundle || entry.originX !== origin.x || entry.originZ !== origin.z || entry.doorSignature !== doorSignature) {
+        entry = { bundle: chunk.bundle, originX: origin.x, originZ: origin.z, doorSignature, lists: collectChunkInteriorLighting(chunk, origin, openDoors) };
         this.lastBuilt.push(key);
       }
       next.set(key, entry);
@@ -343,7 +351,7 @@ export class InteriorLightingCache {
 }
 
 /** One chunk's light sources, in scene space (pure; allocates its lists). */
-export function collectChunkInteriorLighting(chunk: LoadedChunk, origin: SceneOrigin): InteriorLighting {
+export function collectChunkInteriorLighting(chunk: LoadedChunk, origin: SceneOrigin, openDoors?: ReadonlySet<string>): InteriorLighting {
   const hearths: HearthLight[] = [];
   const shells: ShellBounds[] = [];
   const windows: WindowEmitter[] = [];
@@ -387,10 +395,14 @@ export function collectChunkInteriorLighting(chunk: LoadedChunk, origin: SceneOr
         const y = s.surfaceY + (p.baseY ?? 0) + p.h * 0.5;
         hearths.push({ x, y, z, hearthHours: s.hearthHours });
       }
-      // Window openings in the render frame (z already flipped by doorZSign),
+      // Windows and actual open exterior doors in the render frame (z already flipped by doorZSign),
       // then the group's yaw and origin, as three applies them. Every pane of
       // every building can let the sun onto a floor (the sun bounce).
-      const day = buildInteriorDaylight(s.parts, doorSign);
+      const openIds = new Set(s.parts.filter(p => p.door && openDoors?.has(siteDoorKey(s.id, p))).map(p => p.door!.id));
+      const day = buildInteriorDaylight(s.parts, doorSign, openIds);
+      // An open door transmits sunlight; it is not a glowing pane at night.
+      // Keep the original window-only emitters separate from daylight apertures.
+      const windowDay = openIds.size ? buildInteriorDaylight(s.parts, doorSign) : day;
       const cos = Math.cos(rot), sin = Math.sin(rot);
       if (day) {
         const house: DaylitHouse = { site: s, gx, gz, surfaceY: s.surfaceY, cos, sin, day };
@@ -413,8 +425,8 @@ export function collectChunkInteriorLighting(chunk: LoadedChunk, origin: SceneOr
         const { x, z } = siteLocalToScene(p.x, p.z, placement);
         lamps.push({ x, y: s.surfaceY + (p.baseY ?? 0) + p.h + LAMP_FLAME_ABOVE_M, z, litHours: s.litHours, site: s });
       }
-      if (!day) continue;
-      for (const o of day.openings) {
+      if (!windowDay) continue;
+      for (const o of windowDay.openings) {
         const [a, b, , d] = o.corners;
         windows.push({
           x: gx + o.center.x * cos + o.center.z * sin,
@@ -517,17 +529,20 @@ const InteriorLights: React.FC<{
   // the window.__wfAgentClock scrub override like GroundAgents). Hearths dark at
   // this hour are skipped in the selector below.
   const hour = useInteriorHour();
-  // Static-per-chunk-set lighting data (no per-frame rebuild). The key changes
-  // only when chunks stream in/out, and then only the new chunks are
-  // collected (GG-606, InteriorLightingCache).
+  // The same door store already drives visible leaves and interior sky bakes.
+  // Subscribe only to loaded leaves' open flags, never to their changing users.
+  const doors = React.useContext(GroundFurnishingContext)?.doors;
+  const doorKeys = useMemo(() => loaded.flatMap(chunk => chunk.bundle.sites.flatMap(s =>
+    (s.parts ?? []).filter(p => p.door).map(p => siteDoorKey(s.id, p)))), [loaded]);
+  const doorSignature = useDoorOpenSignature(doors, doorKeys);
+  // Stream snapshots are referentially stable. Include the snapshot itself so
+  // a new bundle at old coordinates does not keep the previous source's light.
+  // The cache still rebuilds only changed chunks, never on each render frame.
   const lightingCache = useRef<InteriorLightingCache | null>(null);
   lightingCache.current ??= new InteriorLightingCache();
-  const loadedKey = loaded.map((c) => `${c.cx}|${c.cy}`).join(',');
   const { hearths, shells, windows, lamps, apertures } = useMemo(
-    () => lightingCache.current!.collect(loaded, origin),
-    // loadedKey captures set membership; origin is frozen for the session.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [loadedKey, origin],
+    () => lightingCache.current!.collect(loaded, origin, doors?.read().openDoors),
+    [loaded, origin, doors, doorSignature],
   );
   // The same sun as World3DLighting (same hour, same default).
   const sun = useMemo(() => sunFromTime(sunHours ?? DEFAULT_TIME_OF_DAY_H), [sunHours]);

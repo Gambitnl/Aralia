@@ -96,7 +96,7 @@ const DungeonExpeditionOverlay: React.FC<DungeonExpeditionOverlayProps> = ({
   const { state, dispatch } = useGameState();
   const [isMapOpen, setIsMapOpen] = React.useState(false);
   const levels = React.useMemo(
-    () => buildDungeonLevelStack(entry.identity, entry.plan, entry.returnContext.worldSeed),
+    () => buildDungeonLevelStack(entry.identity, entry.plan, entry.returnContext.worldSeed,entry.source),
     [entry],
   );
   const resume = state.dungeonCombatReturn?.rootIdentity.dungeonId === entry.identity.dungeonId ? state.dungeonCombatReturn : null;

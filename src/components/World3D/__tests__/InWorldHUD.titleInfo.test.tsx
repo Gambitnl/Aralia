@@ -22,6 +22,20 @@ const baseProps = {
 };
 
 describe('InWorldHUD title info disclosure', () => {
+  it('reads bodies only on an explicit developer request and keeps the captured result on rerender',()=>{
+    const read=vi.fn(()=>({kind:'unavailable' as const,reason:'No mounted source'}));
+    const {rerender}=render(<InWorldHUD {...baseProps} isDevModeEnabled readResidentMovementEvidence={read}/>);
+    fireEvent.click(screen.getByTestId('hud-world-view-info'));
+    expect(read).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'Record resident bodies'}));
+    expect(read).toHaveBeenCalledOnce();
+    expect(screen.getByTestId('resident-body-snapshot')).toHaveTextContent('No mounted source');
+    rerender(<InWorldHUD {...baseProps} chunkCount={82} isDevModeEnabled readResidentMovementEvidence={read}/>);
+    expect(read).toHaveBeenCalledOnce();
+    rerender(<InWorldHUD {...baseProps} isDevModeEnabled={false} readResidentMovementEvidence={read}/>);
+    expect(screen.queryByRole('button',{name:'Record resident bodies'})).toBeNull();
+    expect(read).toHaveBeenCalledOnce();
+  });
   it('shows a read-only camera compass in ground mode and hides unavailable bearings', () => {
     const {rerender} = render(<InWorldHUD {...baseProps} isDevModeEnabled={false} isGroundMode cameraBearingDegrees={90} />);
     const compass = screen.getByTestId('hud-compass');

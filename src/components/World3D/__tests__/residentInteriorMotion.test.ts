@@ -3,7 +3,7 @@
 import {describe,it,expect,vi} from 'vitest';
 import * as groundMotion from '../groundBuildingMotion';
 import * as THREE from 'three';
-import {advanceResidentInteriorRoute,heldResidentFoot,findResidentDoorApproach,residentRouteRegion,residentRouteRadius,type ResidentInteriorRouteContext,type ResidentInteriorRouteState} from '../residentInteriorMotion';
+import {cancelResidentInteriorPlanning,advanceResidentInteriorRoute,heldResidentFoot,findResidentDoorApproach,residentRouteRegion,residentRouteRadius,createResidentPlanningFrameBudget,type ResidentInteriorRouteContext,type ResidentInteriorRouteState} from '../residentInteriorMotion';
 import {createResidentDoorSampler} from '../residentDoorUse';
 import type {BuildingOccupantRender,LoadedChunk} from '@/systems/world3d/types';
 import {actorSpaceOverlaps,canActorTurn} from '../actorPersonalSpace';
@@ -20,6 +20,142 @@ import type {ObservedBuildingSource} from '@/systems/worldforge/interior/buildin
 import {canonicalTownSeedPath} from '@/systems/worldforge/town/canonicalTown';
 import {siteDoorKey} from '@/systems/worldforge/bridge/sitePartTransform';
 const key='resident:test';
+
+function narrowGoal(){
+ const from={xM:100,yM:.12,zM:98.5},goal={xM:100,yM:.12,zM:102};
+ const footprint={minXM:-.4,maxXM:.4,minZM:-.18,maxZM:.18,yawRad:0};
+ const body={...from,radiusM:.44,heightM:1.8,footprint};
+ const ground={cols:1,rows:1,heights:[0],buildings:[{id:'narrow-workplace',xM:100,zM:100,
+  cornersM:[{x:96,z:96},{x:104,z:96},{x:104,z:104},{x:96,z:104}],parts:[
+   {x:0,z:0,w:8,d:8,h:.12,baseY:0,colorHex:'#aaa',walkSurface:'floor'},
+   ...[-.35,.35].map(x=>({x,z:1.6,w:.1,d:2.5,h:2,baseY:.12,colorHex:'#bbb'}))]}]} as unknown as GroundWorld;
+ const context:ResidentInteriorRouteContext={ground,key,body,bodies:new Map([[key,body]]),doors:[],policyToken:{},
+  query:{bodyRadiusM:.44,standingHeightM:1.8,doors:new Set(),grid:{originXM:100,originZM:100,yawRad:0,stepM:.1},maxNodes:1200,
+   acceptsFoot:p=>Math.abs(p.xM-100)<3&&p.zM>97&&p.zM<103&&Math.abs(p.yM-.12)<.02}};
+ return {from,goal,context};
+}
+
+describe('a real turn before a narrow route proposal',()=>{
+ it('makes turning room while the destination is occupied, then waits for that resident to leave',()=>{
+  const fixture=narrowGoal(),from={...fixture.from,zM:100.1},goal=fixture.goal,context=fixture.context,state:ResidentInteriorRouteState={};
+  context.query.acceptsBody=()=>true;
+  context.body={...context.body,...from};context.bodies.set(key,context.body);
+  const neighbor={...goal,radiusM:.15,heightM:1.8,footprint:{minXM:-.1,maxXM:.1,minZM:-.1,maxZM:.1,yawRad:0}};
+  context.bodies.set('waiting-resident',neighbor);
+  let point=from,retreated=false,turned=false,reached=false,waitingFrames=0;
+  let waitingPose:typeof from|undefined;
+  const walk=()=>{
+   const before=context.body,step=advanceResidentInteriorRoute(point,goal,.1,context,state);
+   expect(canActorTurn(point,key,before,step.rotationY,context.bodies)).toBe(true);
+   expect(groundMotion.canGroundBodyTurn(context.ground,point,1.8,{...before.footprint!,marginM:0},step.rotationY,new Set())).toBe(true);
+   const next={...before,...step.position,footprint:{...before.footprint!,yawRad:step.rotationY}};
+   expect(actorSpaceOverlaps(step.position,key,next,context.bodies)).toBe(false);
+   expect(groundMotion.isGroundBodyClear(context.ground,step.position,1.8,{...next.footprint,marginM:0},new Set())).toBe(true);
+   expect(Math.hypot(step.position.xM-point.xM,step.position.zM-point.zM)).toBeLessThanOrEqual(.120001);
+   retreated||=step.position.zM<100;turned||=Math.abs(step.rotationY)>1;
+   const bay=state.turnApproach;
+   if(bay?.waitFor?.includes('waiting-resident')&&Math.hypot(step.position.xM-bay.position.xM,step.position.zM-bay.position.zM)<.025
+     &&Math.abs(step.rotationY-bay.facing)<1e-6){
+    if(waitingPose)expect(step.position).toEqual(waitingPose);
+    else waitingPose={...step.position};
+    waitingFrames++;
+   }
+   point=step.position;context.body=next;context.bodies.set(key,next);
+   reached=step.status==='at-station';
+  };
+  // A frozen destination is omitted only from the proposal beyond the turn.
+  // The resident must actually back out, and may never walk through its owner.
+  for(let frame=0;frame<1200;frame++)walk();
+  expect(retreated).toBe(true);expect(turned).toBe(true);expect(reached).toBe(false);
+  expect(waitingFrames).toBeGreaterThan(20);
+  expect(context.bodies.get('waiting-resident')).toEqual(neighbor);
+  context.bodies.delete('waiting-resident');
+  for(let frame=0;frame<1200&&!reached;frame++)walk();
+  expect(reached).toBe(true);expect(Math.hypot(point.xM-goal.xM,point.yM-goal.yM,point.zM-goal.zM)).toBeLessThan(.025);
+ });
+ it('backs into a supported clear turning stance instead of rotating through the doorway',()=>{
+  const fixture=narrowGoal(),from={...fixture.from,zM:100.1},goal=fixture.goal,context=fixture.context,state:ResidentInteriorRouteState={};
+  context.body={...context.body,...from};context.bodies.set(key,context.body);
+  const footprint={...context.body.footprint!,marginM:0};
+  expect(groundMotion.isGroundBodyClear(context.ground,from,1.8,footprint,new Set())).toBe(true);
+  expect(groundMotion.canGroundBodyTurn(context.ground,from,1.8,footprint,Math.PI/2,new Set())).toBe(false);
+  let point=from,retreated=false,turned=false,reached=false;
+  for(let frame=0;frame<30000;frame++){
+   const before=context.body,step=advanceResidentInteriorRoute(point,goal,.1,context,state);
+   expect(groundMotion.canGroundBodyTurn(context.ground,point,1.8,{...before.footprint!,marginM:0},step.rotationY,new Set())).toBe(true);
+   expect(groundMotion.isGroundBodyClear(context.ground,step.position,1.8,{...before.footprint!,yawRad:step.rotationY,marginM:0},new Set())).toBe(true);
+   expect(Math.hypot(step.position.xM-point.xM,step.position.zM-point.zM)).toBeLessThanOrEqual(.120001);
+   retreated||=step.position.zM<100;turned||=Math.abs(step.rotationY)>.1;
+   point=step.position;context.body={...before,...point,footprint:{...before.footprint!,yawRad:step.rotationY}};context.bodies.set(key,context.body);
+   if(step.status==='at-station'){reached=true;break;}
+  }
+  expect(retreated).toBe(true);expect(turned).toBe(true);expect(reached).toBe(true);
+  expect(Math.hypot(point.xM-goal.xM,point.yM-goal.yM,point.zM-goal.zM)).toBeLessThan(.025);
+ });
+ it('turns in clear standing space before planning the sideways passage',()=>{
+  const {from,goal,context}=narrowGoal(),state:ResidentInteriorRouteState={};
+  expect(groundMotion.isGroundBodyClear(context.ground,goal,1.8,{...context.body.footprint!,marginM:0},new Set())).toBe(false);
+  expect(groundMotion.isGroundBodyClear(context.ground,goal,1.8,{...context.body.footprint!,yawRad:Math.PI/2,marginM:0},new Set())).toBe(true);
+  expect(groundMotion.canGroundBodyTurn(context.ground,from,1.8,{...context.body.footprint!,marginM:0},Math.PI/2,new Set())).toBe(true);
+  expect(canActorTurn(from,key,context.body,Math.PI/2,context.bodies)).toBe(true);
+  let first=advanceResidentInteriorRoute(from,goal,.1,context,state);
+  for(let frame=0;frame<1000&&first.rotationY===0;frame++)first=advanceResidentInteriorRoute(from,goal,.1,context,state);
+  expect(first.position).toEqual(from);expect(first.moving).toBe(false);
+  expect(first.rotationY).toBeCloseTo(Math.PI/2);
+  context.body={...context.body,footprint:{...context.body.footprint!,yawRad:first.rotationY}};
+  context.bodies.set(key,context.body);
+  let point=from,reached=false;
+  for(let frame=0;frame<3000;frame++){
+   const before=context.body,step=advanceResidentInteriorRoute(point,goal,.1,context,state);
+   expect(groundMotion.canGroundBodyTurn(context.ground,point,1.8,{...before.footprint!,marginM:0},step.rotationY,new Set())).toBe(true);
+   expect(canActorTurn(point,key,before,step.rotationY,context.bodies)).toBe(true);
+   expect(groundMotion.isGroundBodyClear(context.ground,step.position,1.8,{...before.footprint!,yawRad:step.rotationY,marginM:0},new Set())).toBe(true);
+   expect(Math.hypot(step.position.xM-point.xM,step.position.zM-point.zM)).toBeLessThanOrEqual(.120001);
+   point=step.position;context.body={...before,...point,footprint:{...before.footprint!,yawRad:step.rotationY}};context.bodies.set(key,context.body);
+   if(step.status==='at-station'){reached=true;break;}
+  }
+  expect(reached).toBe(true);expect(Math.hypot(point.xM-goal.xM,point.yM-goal.yM,point.zM-goal.zM)).toBeLessThan(.025);
+ });
+ it('does not turn through a neighbor or consume a zero-time step',()=>{
+  const {from,goal,context}=narrowGoal(),state:ResidentInteriorRouteState={};
+  expect(advanceResidentInteriorRoute(from,goal,0,context,state).rotationY).toBe(0);
+  context.bodies.set('neighbor',{xM:100,yM:.12,zM:98.96,radiusM:.12,heightM:1.8,footprint:{minXM:-.1,maxXM:.1,minZM:-.1,maxZM:.1,yawRad:0}});
+  const neighbor={...context.bodies.get('neighbor')!};
+  let point=from;
+  for(let frame=0;frame<100;frame++){
+   const before=context.body,step=advanceResidentInteriorRoute(point,goal,.1,context,state);
+   expect(canActorTurn(point,key,before,step.rotationY,context.bodies)).toBe(true);
+   expect(actorSpaceOverlaps(step.position,key,{...before,...step.position,footprint:{...before.footprint!,yawRad:step.rotationY}},context.bodies)).toBe(false);
+   expect(Math.hypot(step.position.xM-point.xM,step.position.zM-point.zM)).toBeLessThanOrEqual(.120001);
+   point=step.position;context.body={...before,...point,footprint:{...before.footprint!,yawRad:step.rotationY}};context.bodies.set(key,context.body);
+  }
+  expect(context.bodies.get('neighbor')).toEqual(neighbor);
+ });
+ it('retains facing until the complete turn clears canonical solids',()=>{
+  const {from,goal,context}=narrowGoal(),state:ResidentInteriorRouteState={};
+  context.ground.buildings[0].parts.push(...[-.28,.28].flatMap(x=>[-.28,.28].map(z=>({x,z:z-1.5,w:.08,d:.08,h:2,baseY:.12,colorHex:'#bbb'}))));
+  const foot={...context.body.footprint!,marginM:0};
+  expect(groundMotion.isGroundBodyClear(context.ground,from,1.8,foot,new Set())).toBe(true);
+  expect(groundMotion.canGroundBodyTurn(context.ground,from,1.8,foot,Math.PI/2,new Set())).toBe(false);
+  expect(groundMotion.canGroundBodyTurn(context.ground,from,1.8,foot,-Math.PI/2,new Set())).toBe(false);
+  let point=from;
+  for(let frame=0;frame<100;frame++){
+   const before=context.body,step=advanceResidentInteriorRoute(point,goal,.1,context,state);
+   expect(groundMotion.canGroundBodyTurn(context.ground,point,1.8,{...before.footprint!,marginM:0},step.rotationY,new Set())).toBe(true);
+   expect(groundMotion.isGroundBodyClear(context.ground,step.position,1.8,{...before.footprint!,yawRad:step.rotationY,marginM:0},new Set())).toBe(true);
+   expect(Math.hypot(step.position.xM-point.xM,step.position.zM-point.zM)).toBeLessThanOrEqual(.120001);
+   point=step.position;context.body={...before,...point,footprint:{...before.footprint!,yawRad:step.rotationY}};context.bodies.set(key,context.body);
+  }
+ });
+ it('does not seek a turning stance for a destination outside its source permission',()=>{
+  const {from,goal,context}=narrowGoal(),state:ResidentInteriorRouteState={};
+  context.query.acceptsFoot=p=>p.zM<100;
+  for(let frame=0;frame<100;frame++){
+   const step=advanceResidentInteriorRoute(from,goal,.1,context,state);
+   expect(step.position).toEqual(from);expect(step.rotationY).toBe(0);
+  }
+ });
+});
 const floor:SitePart={x:0,z:0,w:8,d:8,h:.12,baseY:0,colorHex:'#aaa',walkSurface:'floor'};
 function room(){
  const wall:SitePart={x:0,z:0,w:.1,d:3,h:3,baseY:0,colorHex:'#bbb'};
@@ -31,6 +167,86 @@ function room(){
    acceptsFoot:p=>Math.abs(p.xM-100)<=3&&Math.abs(p.zM-100)<=3&&Math.abs(p.yM-.12)<.02}};
  return {from,goal,context};
 }
+// Door changes elsewhere must not starve a multi-frame proposal. These tests
+// retain real floor/wall/door checks and walk accepted feet, rather than only
+// checking whether a cached search object survives.
+describe('cooperative resident proposals across live door changes',()=>{
+ it('finishes the furniture detour while a distant door repeatedly changes',()=>{
+  const {from,goal,context}=room(),state:ResidentInteriorRouteState={};
+  const distant:SitePart={x:0,z:0,w:1.4,d:.12,h:2.3,colorHex:'#aaa',door:{id:'remote',level:0,index:0,axis:'x',swingX:0,swingZ:1}};
+  context.ground.buildings.push({id:'remote',xM:150,zM:150,cornersM:[{x:148,z:148},{x:152,z:148},{x:152,z:152},{x:148,z:152}],parts:[distant]} as never);
+  const door=siteDoorKey('remote',distant),budget=createResidentPlanningFrameBudget(100,8,()=>0);
+  context.planningFrame={id:0,budget};
+  const first=advanceResidentInteriorRoute(from,goal,.1,context,state),pending=state.pending?.search;
+  expect(first.position).toEqual(from);expect(pending).toBeDefined();
+  context.query.doors=new Set([door]);context.planningFrame.id=1;
+  const second=advanceResidentInteriorRoute(from,goal,.1,context,state);
+  expect(second.position).toEqual(from);expect(state.pending?.search).toBe(pending);
+  let point=second.position,side=0;
+  for(let frame=2;frame<3000;frame++){
+   context.query.doors=new Set(Math.floor(frame/7)%2?[door]:[]);context.planningFrame.id=frame;
+   const step=advanceResidentInteriorRoute(point,goal,.1,context,state);
+   expect(Math.hypot(step.position.xM-point.xM,step.position.zM-point.zM)).toBeLessThanOrEqual(.120001);
+   expect(resolveGroundWalk(context.ground,point,step.position,context.query.doors,undefined,1.9,.3).blocked).toBe(false);
+   point=step.position;side=Math.max(side,Math.abs(point.zM-100));
+   context.body={...context.body,...point};context.bodies.set(key,context.body);
+   if(step.status==='at-station'){expect(point).toEqual(goal);expect(side).toBeGreaterThan(1.8);return;}
+  }
+  throw Error('Unrelated door changes prevented a real furniture detour');
+ });
+
+ function corridor(){
+  const f=room(),part={...f.context.ground.buildings[0].parts[1],door:{id:'gate',level:0,index:0,axis:'y' as const,swingX:1,swingZ:0}};
+  f.context.ground.buildings[0].parts[1]=part;
+  f.context.query.acceptsFoot=p=>p.xM>=97&&p.xM<=103&&Math.abs(p.zM-100)<.3&&Math.abs(p.yM-.12)<.02;
+  const door=siteDoorKey('home',part),budget=createResidentPlanningFrameBudget(100,8,()=>0);
+  f.context.planningFrame={id:0,budget};return {...f,door};
+ }
+ it('rechecks a newly closed real door before following an older open-door proposal',()=>{
+  const {from,goal,context,door}=corridor(),state:ResidentInteriorRouteState={};
+  context.query.doors=new Set([door]);
+  expect(resolveGroundWalk(context.ground,from,goal,context.query.doors,undefined,1.9,.3).blocked).toBe(false);
+  advanceResidentInteriorRoute(from,goal,.1,context,state);expect(state.pending).toBeDefined();
+  context.query.doors=new Set();let point=from;
+  for(let frame=1;frame<600;frame++){
+   context.planningFrame!.id=frame;const step=advanceResidentInteriorRoute(point,goal,.1,context,state);
+   expect(step.position.xM).toBeLessThan(99.7);
+   expect(Math.hypot(step.position.xM-point.xM,step.position.zM-point.zM)).toBeLessThanOrEqual(.120001);
+   point=step.position;context.body={...context.body,...point};context.bodies.set(key,context.body);
+  }
+  context.query.doors=new Set([door]);
+  for(let frame=600;frame<1600;frame++){
+   context.planningFrame!.id=frame;const step=advanceResidentInteriorRoute(point,goal,.1,context,state);
+   expect(resolveGroundWalk(context.ground,point,step.position,context.query.doors,undefined,1.9,.3).blocked).toBe(false);
+   point=step.position;context.body={...context.body,...point};context.bodies.set(key,context.body);
+   if(step.status==='at-station'){expect(point).toEqual(goal);return;}
+  }
+  throw Error('The resident did not resume after the real door reopened');
+ });
+ it.each(['replace','mutate'] as const)('does not cache an old closed-door refusal after opening a door by %s',style=>{
+  const {from,goal,context,door}=corridor(),state:ResidentInteriorRouteState={};
+  advanceResidentInteriorRoute(from,goal,.1,context,state);expect(state.pending).toBeDefined();
+  if(style==='replace')context.query.doors=new Set([door]);else (context.query.doors as Set<string>).add(door);
+  let point=from;
+  for(let frame=1;frame<2000;frame++){
+   context.planningFrame!.id=frame;const step=advanceResidentInteriorRoute(point,goal,.1,context,state);
+   expect(Math.hypot(step.position.xM-point.xM,step.position.zM-point.zM)).toBeLessThanOrEqual(.120001);
+   expect(resolveGroundWalk(context.ground,point,step.position,context.query.doors,undefined,1.9,.3).blocked).toBe(false);
+   point=step.position;context.body={...context.body,...point};context.bodies.set(key,context.body);
+   if(step.status==='at-station'){expect(point).toEqual(goal);return;}
+  }
+  throw Error('A completed old refusal prevented walking through the now-open door');
+ });
+ it('still cancels a pending proposal when its source policy changes',()=>{
+  const {from,goal,context}=room(),state:ResidentInteriorRouteState={};
+  context.planningFrame={id:0,budget:createResidentPlanningFrameBudget(100,8,()=>0)};
+  advanceResidentInteriorRoute(from,goal,.1,context,state);const pending=state.pending!.search,cancel=vi.spyOn(pending,'cancel');
+  context.policyToken={};context.planningFrame.id=1;
+  expect(advanceResidentInteriorRoute(from,goal,.1,context,state).position).toEqual(from);
+  expect(cancel).toHaveBeenCalledOnce();expect(state.pending?.search).not.toBe(pending);
+ });
+});
+
 function walk(from:{xM:number;yM:number;zM:number},goal:typeof from,context:ResidentInteriorRouteContext,frames=30000){
  const state:ResidentInteriorRouteState={},points=[{...from}];let step;
  for(let i=0;i<frames;i++){const start=points.at(-1)!;step=advanceResidentInteriorRoute(start,goal,.1,context,state);points.push(step.position);
@@ -294,4 +510,114 @@ describe('approaching an occupied household station',()=>{
   expect(state.points?.some(p=>Math.abs(p.xM-from.xM)>.5)).toBe(true);
   expect(context.bodies.get('resident:in-aisle')?.zM).toBe(101);
  });
+});
+
+
+describe('transient resident search evidence',()=>{
+ it.each(['new-owner','same-owner'] as const)('does not strand an existing search behind recurring short jobs from %s',arrival=>{
+  const budget=createResidentPlanningFrameBudget(1,1,()=>0);
+  const makeJob=(required:number)=>{
+   let work=0;
+   return {readWork:()=>work,cancel:()=>{},advance:()=>{
+    work++;
+    return work===required
+     ?{kind:'done' as const,work:1,elapsedMs:0,result:{kind:'refused' as const,reason:'no-grid-route' as const,expanded:0}}
+     :{kind:'pending' as const,work:1,elapsedMs:0};
+   }};
+  };
+  const existing=makeJob(66);
+  // This resident has already spent work on a difficult doorway. New small
+  // searches must share the remaining allowance, not erase that person's turn.
+  for(let frame=0;frame<64;frame++)budget.advance('resident:z:existing',frame,existing);
+  const incoming=new Map<string,ReturnType<typeof makeJob>>();let completed=false;
+  for(let frame=64;frame<80;frame++){
+   const id=arrival==='same-owner'?'resident:a:incoming':`resident:a:incoming:${frame}`;
+   if(!incoming.has(id))incoming.set(id,makeJob(1));
+   let work=0;
+   for(const [key,job]of incoming){const update=budget.advance(key,frame,job);work+=update.work;if(update.kind==='done')incoming.delete(key);}
+   const update=budget.advance('resident:z:existing',frame,existing);work+=update.work;
+   expect(work).toBeLessThanOrEqual(1);
+   if(update.kind==='done'){completed=true;break;}
+  }
+  expect(completed).toBe(true);expect(existing.readWork()).toBe(66);
+ });
+ it('attributes shared-budget work to the search serviced rather than the calling actor',()=>{
+  const a=room(),sa:ResidentInteriorRouteState={};
+  const budget=createResidentPlanningFrameBudget(100,8,()=>0);
+  let total=0,peerWork=0,peerServicedA=false;
+  // A one-unit peer completion leaves room for the already validated search.
+  // It tests real shared-budget attribution, independently of peer navigation.
+  const peer={advance:()=>{peerWork++;return {kind:'done' as const,work:1,elapsedMs:0,result:{kind:'route' as const,points:[a.from],distanceM:0,expanded:0}};},cancel:()=>{}};
+  const advance=budget.advance;
+  budget.advance=(...args)=>{const result=advance(...args);total+=result.work;return result;};
+  a.context.planningFrame={id:0,budget};
+  // The newcomer joins the current cohort instead of jumping ahead of A.
+  // Observe its bounded service turn; exact two-frame ordering is not the
+  // attribution contract. All work must still belong to the job that ran.
+  for(let frame=0;frame<4&&!peerServicedA;frame++){
+   a.context.planningFrame.id=frame;
+   advanceResidentInteriorRoute(a.from,a.goal,.1,a.context,sa);
+   const before=sa.diagnostics?.work??0;
+   budget.advance('resident:peer',frame,peer);
+   peerServicedA||=(sa.diagnostics?.work??0)>before;
+   expect((sa.diagnostics?.work??0)+peerWork).toBe(total);
+  }
+  expect(peerServicedA).toBe(true);expect(sa.diagnostics?.requests).toBe(1);
+  expect(peerWork).toBe(1);expect(sa.diagnostics?.cancelled).toBe(0);
+ });
+ it('retains cancelled-job work and distinguishes policy invalidation without moving feet',()=>{
+  const {from,goal,context}=room(),state:ResidentInteriorRouteState={};
+  const budget=createResidentPlanningFrameBudget(100,1,()=>0);context.planningFrame={id:0,budget};
+  expect(advanceResidentInteriorRoute(from,goal,.1,context,state).position).toEqual(from);
+  const old=structuredClone(state.diagnostics);expect(old?.lastJob?.outcome).toBe('pending');
+  context.policyToken={};context.planningFrame.id=1;
+  expect(advanceResidentInteriorRoute(from,goal,.1,context,state).position).toEqual(from);
+  expect(state.diagnostics?.lastCancellation).toBe('policy');expect(state.diagnostics?.cancelled).toBe(1);
+  expect(state.diagnostics?.requests).toBe(2);expect(state.diagnostics?.work).toBeGreaterThan(old!.work);
+  context.body={...context.body,heightM:1.899};context.planningFrame.id=2;
+  expect(advanceResidentInteriorRoute(from,goal,.1,context,state).position).toEqual(from);
+  expect(state.diagnostics?.lastCancellation).toBe('proposal-input');
+  expect(state.diagnostics?.lastCancellationFields).toEqual(['body-height']);
+  cancelResidentInteriorPlanning(key,state,budget);cancelResidentInteriorPlanning(key,state,budget);
+  expect(state.diagnostics?.cancelled).toBe(3);expect(state.diagnostics?.lastJob?.outcome).toBe('cancelled');
+ });
+ it('records one completed physical proposal and never counts cached result reads twice',()=>{
+  const {from,goal,context}=room(),state:ResidentInteriorRouteState={};
+  context.planningFrame={id:0,budget:createResidentPlanningFrameBudget(100,8,()=>0)};
+  let point=from,step;
+  for(let frame=0;frame<4000;frame++){
+   context.planningFrame.id=frame;step=advanceResidentInteriorRoute(point,goal,.1,context,state);
+   point=step.position;context.body={...context.body,...point};context.bodies.set(key,context.body);
+   if(step.status==='at-station')break;
+  }
+  expect(step?.status).toBe('at-station');expect(point).toEqual(goal);
+  expect(state.diagnostics?.completed).toBe(1);expect(state.diagnostics?.lastJob?.outcome).toBe('route');
+  expect(state.diagnostics?.work).toBeGreaterThan(0);expect(state.diagnostics?.cancelled).toBe(0);
+  const evidence=structuredClone(state.diagnostics);
+  advanceResidentInteriorRoute(point,goal,.1,context,state);
+  expect(state.diagnostics).toEqual(evidence);
+ });
+});
+
+
+it('uses the measured gait speed while making room at an already occupied station',()=>{
+ const {from,context}=room();context.speedMps=.05;
+ const player={xM:from.xM+.4,yM:from.yM,zM:from.zM,radiusM:.3,heightM:1.9};context.bodies.set('player',player);
+ const step=advanceResidentInteriorRoute(from,from,.1,context,{});
+ expect(step.moving).toBe(true);expect(step.position.xM).toBeLessThan(from.xM);
+ expect(Math.hypot(step.position.xM-from.xM,step.position.zM-from.zM)).toBeLessThanOrEqual(.0050001);
+ expect(context.bodies.get('player')).toBe(player);expect(context.query.doors.size).toBe(0);
+});
+
+it('rechecks a blocked contact escape when its actual gait allowance changes',()=>{
+ const {from,goal,context}=room(),state:ResidentInteriorRouteState={};context.speedMps=.05;
+ context.bodies.set('player',{xM:from.xM+.4,yM:from.yM,zM:from.zM,radiusM:.3,heightM:1.9});
+ context.query.acceptsFoot=p=>p.xM>=from.xM&&Math.abs(p.zM-from.zM)<1e-8;
+ const probe=vi.spyOn(groundMotion,'resolveGroundWalk');
+ try{
+  expect(advanceResidentInteriorRoute(from,goal,.1,context,state).position).toEqual(from);const count=probe.mock.calls.length;
+  expect(count).toBeGreaterThan(0);expect(advanceResidentInteriorRoute(from,goal,.1,context,state).position).toEqual(from);
+  expect(probe.mock.calls.length).toBe(count);context.speedMps=.25;
+  expect(advanceResidentInteriorRoute(from,goal,.1,context,state).position).toEqual(from);expect(probe.mock.calls.length).toBeGreaterThan(count);
+ }finally{probe.mockRestore();}
 });

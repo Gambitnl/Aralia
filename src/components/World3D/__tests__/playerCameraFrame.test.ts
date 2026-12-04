@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import type {GroundWorld} from '@/systems/worldforge/bridge/groundChunkLoader';
-import {playerCameraFrame, sameRoomCameraCompanions, type PlayerCameraRoom} from '../playerCameraFrame';
+import {playerCameraFrame, cameraBodyHeightAt, cameraBodyFocusHeight, sameRoomCameraCompanions, type PlayerCameraRoom} from '../playerCameraFrame';
 import * as THREE from 'three';
 import {createPlayerCameraSightline} from '../playerCameraVisibility';
 
@@ -12,6 +12,65 @@ const origin = {x: 80, z: 90};
 const foot = Object.freeze({xM: 100, zM: 100, yM: 0});
 
 describe('camera return to accepted footing', () => {
+  it('does not accept a nonfinite raised eye when valid low eyes are blocked', () => {
+    const ground = fixture(); ground.heights = [NaN];
+    expect(playerCameraFrame(ground, foot, origin, 20, (_target, eye) =>
+      eye.every(Number.isFinite) ? .1 : null)).toBeNull();
+  });
+
+  it('frames a real excavated room below the old surface without raising the eye through its ceiling', () => {
+    const scene = new THREE.Scene(), terrain = new THREE.Group();
+    terrain.name = 'world3d:volumeBubble';
+    // The voxel room removed the old terrain sheet. Its drawn ceiling still
+    // blocks an outdoor-height eye, while the lower indoor eye is legal.
+    const ceiling = new THREE.Mesh(new THREE.BoxGeometry(30, .2, 30),
+      new THREE.MeshBasicMaterial({side: THREE.DoubleSide}));
+    ceiling.position.set(20, 2.4, 10); terrain.add(ceiling); scene.add(terrain);
+    const ground = fixture(); ground.heights = [1];
+    const before = JSON.stringify(ground), query = createPlayerCameraSightline(() => scene);
+    const frame = playerCameraFrame(ground, foot, origin, 21, query);
+    expect(frame).not.toBeNull();
+    expect(frame!.position![1]).toBe(1.85);
+    expect(query(frame!.target, frame!.position!)).toBeNull();
+    expect(JSON.stringify(ground)).toBe(before);
+    expect(foot.yM).toBe(0);
+    // Without mounted geometry evidence, the conservative legacy query still
+    // cannot certify a view through the unreplaced terrain surface.
+    expect(playerCameraFrame(ground, foot, origin, 22)).toBeNull();
+  });
+
+  it('keeps an actual enclosing terrain wall opaque when the old heightfield is bypassed', () => {
+    const scene = new THREE.Scene(), terrain = new THREE.Group();
+    terrain.name = 'world3d:volumeBubble';
+    const material = new THREE.MeshBasicMaterial({side: THREE.DoubleSide});
+    for (const [x, z, width, depth] of [[19.8, 10, .1, 4], [20.2, 10, .1, 4],
+      [20, 9.8, 4, .1], [20, 10.2, 4, .1]]) {
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(width, 30, depth), material);
+      wall.position.set(x, 10, z); terrain.add(wall);
+    }
+    scene.add(terrain);
+    const ground = fixture(); ground.heights = [1];
+    expect(playerCameraFrame(ground, foot, origin, 23, createPlayerCameraSightline(() => scene))).toBeNull();
+  });
+
+  it('retains a high outdoor arm when the drawn open courtyard walls block lower wide eyes', () => {
+    const scene = new THREE.Scene(), terrain = new THREE.Group();
+    terrain.name = 'world3d:terrain';
+    const material = new THREE.MeshBasicMaterial({side: THREE.DoubleSide});
+    for (const [x, z, width, depth] of [[18, 10, .1, 8], [22, 10, .1, 8],
+      [20, 8, 8, .1], [20, 12, 8, .1]]) {
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(width, 3, depth), material);
+      wall.position.set(x, 1.5, z); terrain.add(wall);
+    }
+    scene.add(terrain);
+    const ground = fixture(); ground.heights = [1];
+    const query = createPlayerCameraSightline(() => scene);
+    const frame = playerCameraFrame(ground, foot, origin, 24, query)!;
+    expect(frame.position![1]).toBeGreaterThan(2.6);
+    expect(Math.hypot(frame.position![0] - 20, frame.position![2] - 10)).toBeCloseTo(6);
+    expect(query(frame.target, frame.position!)).toBeNull();
+  });
+
   it('uses a clear three-meter inn passage before collapsing the view to two meters', () => {
     // The played inn admits a three-meter arm while its walls reject four.
     // Model the same narrow, off-center passage with actual opaque geometry.
@@ -131,5 +190,69 @@ describe('camera return to accepted footing', () => {
     expect(playerCameraFrame(ground, foot, origin, 1)).toBeNull();
     expect(playerCameraFrame(ground, null, origin, 1)).toBeNull();
     expect(playerCameraFrame(null, foot, origin, 1)).toBeNull();
+  });
+});
+
+describe('measured body framing', () => {
+  it('keeps the existing default frame exact for a nominal measured human', () => {
+    expect(playerCameraFrame(fixture(),foot,origin,30,undefined,undefined,1.8))
+      .toEqual(playerCameraFrame(fixture(),foot,origin,30));
+  });
+  it('refuses explicitly malformed measured heights', () => {
+    for(const h of [0,-1,NaN,Infinity]) expect(playerCameraFrame(fixture(),foot,origin,31,undefined,undefined,h)).toBeNull();
+  });
+  it('keeps measured short and tall bodies below their real voxel ceilings', () => {
+    for(const [height,ceilingBottom] of [[.95,1.15],[3,3.55]]) {
+      const scene=new THREE.Scene();
+      const roof=new THREE.Mesh(new THREE.BoxGeometry(30,.1,30),new THREE.MeshBasicMaterial({side:THREE.DoubleSide}));
+      roof.name='world3d:volumeBubble';roof.position.set(20,ceilingBottom+.05,10);scene.add(roof);
+      const body=new THREE.Mesh(new THREE.BoxGeometry(.35,height,.3),new THREE.MeshBasicMaterial());
+      body.name='world3d:player';body.position.set(20,height/2,10);scene.add(body);
+      const g=fixture();g.heights=[1];const before=JSON.stringify(g);
+      const query=createPlayerCameraSightline(()=>scene,()=>0);
+      const frame=playerCameraFrame(g,foot,origin,32,query,undefined,height)!;
+      expect(frame).not.toBeNull();
+      expect(frame.target[1]).toBeCloseTo(height*1.15/1.8);
+      expect(frame.position![1]).toBeLessThan(ceilingBottom);
+      expect(query(frame.target,frame.position!)).toBeNull();
+      expect(JSON.stringify(g)).toBe(before);
+    }
+  });
+});
+
+it('keeps two measured short companions in one low-ceiling party view',()=>{
+ const scene=new THREE.Scene();
+ const roof=new THREE.Mesh(new THREE.BoxGeometry(30,.1,30),new THREE.MeshBasicMaterial({side:THREE.DoubleSide}));
+ roof.name='world3d:volumeBubble';roof.position.set(20,1.12,10);scene.add(roof);
+ for(const [name,x] of [['world3d:player',20],['world3d:companion:short',21]] as const){
+  const body=new THREE.Mesh(new THREE.BoxGeometry(.35,.95,.3),new THREE.MeshBasicMaterial());
+  body.name=name;body.position.set(x,.475,10);scene.add(body);
+ }
+ const g=fixture();g.heights=[1];
+ const room={siteId:'home',level:0,roomId:1},query=createPlayerCameraSightline(()=>scene,()=>0);
+ const frame=playerCameraFrame(g,foot,origin,33,query,{player:room,
+  companions:[{id:'short',position:{xM:101,zM:100,yM:0},heightM:.95,room}]},.95)!;
+ expect(frame).not.toBeNull();expect(frame.kind).toBe('party');
+ expect(frame.target[1]).toBeCloseTo(.95*1.15/1.8);
+ expect(frame.position![1]).toBeLessThan(1.07);
+ expect(query([21,.95*1.15/1.8,10],frame.position!,'short')).toBeNull();
+});
+
+describe('current measured camera body binding', () => {
+  it('uses only a measured height at matching accepted feet', () => {
+    const body={...foot,heightM:.95,radiusM:.3};
+    expect(cameraBodyHeightAt(foot,body)).toBe(.95);
+    expect(cameraBodyHeightAt(foot,{...body,xM:body.xM+.002})).toBeUndefined();
+    expect(cameraBodyHeightAt(foot,{...body,yM:3})).toBeUndefined();
+    expect(cameraBodyHeightAt(foot,null)).toBeUndefined();
+    expect(cameraBodyFocusHeight()).toBe(1.15);
+    expect(cameraBodyFocusHeight(.95)).toBeCloseTo(.95*1.15/1.8);
+  });
+  it('does not turn malformed feet or body heights into a measurement', () => {
+    for(const heightM of [0,-1,NaN,Infinity]) {
+      expect(cameraBodyHeightAt(foot,{...foot,heightM,radiusM:.3})).toBeUndefined();
+      expect(cameraBodyFocusHeight(heightM)).toBeNull();
+    }
+    expect(cameraBodyHeightAt({...foot,yM:NaN},{...foot,heightM:1,radiusM:.3})).toBeUndefined();
   });
 });

@@ -98,6 +98,7 @@ export function buildSiteMeshes(data: ChunkData): ChunkSite[] {
       wallWidthM: s.wallWidthM,
       wallDepthM: s.wallDepthM,
       solvedRoof: s.solvedRoof,
+      ...(s.roofPolicy ? { roofPolicy: s.roofPolicy } : {}),
       // Living-interiors schedule (2026-07-08): the baked 24-hour lighting +
       // occupant data passes through untouched so the render layer can resolve
       // it against the live clock. Populated plots only; undefined otherwise.

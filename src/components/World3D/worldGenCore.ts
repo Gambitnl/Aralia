@@ -21,11 +21,11 @@
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 02/11/2026, 18:02:39
- * Dependents: components/World3D/createWorldGenClient.ts, components/World3D/worldGenWorker.ts
- * Imports: 9 files
+ * Last Sync: 08/11/2026, 23:45:12
+ * Dependents: components/World3D/World3DWrapper.tsx, components/World3D/buildingEntranceAdmission.ts, components/World3D/createWorldGenClient.ts, components/World3D/retainedRoofSource.ts, components/World3D/roofHistoryAdmission.ts, components/World3D/staffWorkplaceAdmission.ts, components/World3D/useBuildingEntranceReview.ts, components/World3D/worldGenWorker.ts
+ * Imports: 11 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -34,6 +34,7 @@
  */
 // @dependencies-end
 
+import type {TownSourceContent} from '../../systems/worldforge/town/observedTownSource';
 import type {TerrainSourceRevision} from '../../systems/worldforge/region/terrainSource';
 
 import { getWorldforgeLocalForCell } from '@/systems/worldforge/bridge/legacySubmapBridge';
@@ -45,6 +46,7 @@ import type { PropInstance } from '@/systems/worldforge/props/propSchema';
 import type { BuildingEventLogsByBurg } from '@/systems/worldforge/interior/blueprintTypes';
 import type { BuildingSourcesByBurg } from '@/systems/worldforge/interior/buildingSource';
 import type { TownLifeRegistry } from '@/systems/worldforge/roster/agentLife';
+import type {RetainedResidentSources} from './retainedRoofSource';
 
 /** Everything the worker needs to build a world — all structured-clone-safe. */
 export interface WorldGenRequest {
@@ -67,12 +69,28 @@ export interface WorldGenRequest {
   propSources?: MakeGroundWorldOptions['propSources'];
   /** Read-only genealogy; a deceased keeper cannot be baked alive. */
   townLife?: TownLifeRegistry;
+  /** Explicit workplace source candidate; ordinary legacy requests omit it.
+   * Admission must preserve current physical receipts before live adoption. */
+  staffOccupancyRevision?: MakeGroundWorldOptions['staffOccupancyRevision'];
+  /** Explicit candidate only; a retained campaign needs its source and route
+   * continuity qualified before this corrected age policy can be adopted. */
+  residentAgePolicyRevision?: MakeGroundWorldOptions['residentAgePolicyRevision'];
+  /** Explicit compatibility input, not a saved-source override. A legacy
+   * replay still needs its exact fingerprint and a separate repair admission. */
+  roofHistoryRevision?: MakeGroundWorldOptions['roofHistoryRevision'];
+  /** Entry-only restoration proof. Never forward this into a proposed source
+   * admission: a candidate must be free to differ from its original source. */
+  retainedResidentSources?: RetainedResidentSources;
   day?: number;
 }
 
 /** Stage A payload: the fast terrain + town world plus the artifacts the main
  * thread needs for tile identity and NPC/shop registration. */
 export interface WorldGenStageA {
+  /** Selected by exact complete-source restoration, outside physical hash data. */
+  roofHistoryRevision?: 1|2;
+  /** Producer observations remain a detached sidecar, never physical hash input. */
+  townSources?: TownSourceContent[];
   /** Assembled world with `props: []` — dressing arrives in Stage B. */
   ground: GroundWorld;
   local: LocalArtifact;
@@ -97,7 +115,7 @@ export interface WorldGenEmit {
  * — the point is that it runs OFF the main thread, not that it yields.
  */
 export async function runWorldGen(req: WorldGenRequest, emit: WorldGenEmit): Promise<void> {
-  const { wfSeed, terrainRevision, entryCellId, centerPx, hour, deltas, worldBusinesses, buildingEventLogs, buildingSources, propGenerationRevision, propSources, townLife, day } = req;
+  const { wfSeed, terrainRevision, entryCellId, centerPx, hour, deltas, worldBusinesses, buildingEventLogs, buildingSources, propGenerationRevision, propSources, townLife, staffOccupancyRevision, residentAgePolicyRevision, roofHistoryRevision, day } = req;
 
   const { local, region } = getWorldforgeLocalForCell(wfSeed, entryCellId, {
     centerPx,
@@ -112,7 +130,9 @@ export async function runWorldGen(req: WorldGenRequest, emit: WorldGenEmit): Pro
   // Stage A: terrain + town, no props. This is the "you can look around" world.
   // The entry cell doubles as the canopy anchor (forests Task 11): the window's
   // atlas cell decides whether the woods close overhead in the 3D scene.
-  const ground = makeGroundWorld(local, wfSeed, region, {
+  const townSources:TownSourceContent[]=[];
+  let ground = makeGroundWorld(local, wfSeed, region, {
+    onTownSource: source => townSources.push(source),
     hour,
     deltas,
     worldBusinesses,
@@ -121,17 +141,38 @@ export async function runWorldGen(req: WorldGenRequest, emit: WorldGenEmit): Pro
     propGenerationRevision,
     propSources,
     townLife,
+    staffOccupancyRevision,
+    residentAgePolicyRevision,
+    roofHistoryRevision,
     day,
     skipProps: true,
     anchorCellId: entryCellId,
   });
-  emit.emitStageA({ ground, local, region });
+  // Ordinary new entry retains the fast Stage A paint. A retained physical
+  // source must be reproduced completely before any scene or mesh handoff.
+  if(!req.retainedResidentSources)
+    emit.emitStageA({ ground, local, region, ...(townSources.length ? {townSources} : {}) });
 
   // Both stages read the same saved sources. Otherwise a retained correction
   // can admit successfully while the worker silently redraws its old prop.
   // Neither pass registers a shop or replaces the saved stock or property.
-  const props = computeGroundProps(ground, wfSeed, region, {
+  let props = computeGroundProps(ground, wfSeed, region, {
     hour, deltas, worldBusinesses, buildingSources, propGenerationRevision, propSources, anchorCellId: entryCellId,
   });
+  if(req.retainedResidentSources){
+    const {restoreRetainedRoofSource}=await import('./retainedRoofSource');
+    const result=await restoreRetainedRoofSource({ground:{...ground,props},request:req,
+      retained:req.retainedResidentSources,generateLegacy:async()=>{
+        const legacy=makeGroundWorld(local,wfSeed,region,{hour,deltas,worldBusinesses,buildingEventLogs,buildingSources,
+          propGenerationRevision,propSources,townLife,staffOccupancyRevision,residentAgePolicyRevision,roofHistoryRevision:1,day,skipProps:true,anchorCellId:entryCellId});
+        legacy.props=computeGroundProps(legacy,wfSeed,region,{hour,deltas,worldBusinesses,buildingSources,
+          propGenerationRevision,propSources,anchorCellId:entryCellId});
+        return legacy;
+      }});
+    props=result.ground.props;
+    ground={...result.ground,props:[]};
+    emit.emitStageA({ground,local,region,roofHistoryRevision:result.revision,
+      ...(townSources.length?{townSources}:{})});
+  }
   emit.emitStageB(props, ground.propSource);
 }

@@ -21,9 +21,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 29/10/2026, 17:34:25
+ * Last Sync: 08/11/2026, 09:03:31
  * Dependents: components/World3D/PartyGroundActors.tsx, components/World3D/World3DScene.tsx
- * Imports: 22 files
+ * Imports: 25 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -45,7 +45,7 @@ import { registerAllParts } from '@/systems/entities3d/parts';
 import { generateEntityBlueprint } from '@/systems/entities3d/generateEntityBlueprint';
 import { recipeFromCharacter } from '@/systems/entities3d/recipeFromCharacter';
 import { heightM } from '@/systems/entities3d/types';
-import { assembleEntity, gameBodyOptions } from '@/systems/entities3d/three/assembleEntity';
+import { assembleEntity, gameGarmentOptions } from '@/systems/entities3d/three/assembleEntity';
 import { isWebGpuWorldEnabled } from './webgpuWorldFlag';
 import { adaptWorldEntityForWebGpu } from './worldEntityGpu';
 import type { LocomotionState } from '@/systems/entities3d/three/gaits';
@@ -60,10 +60,11 @@ registerAllParts();
  * body. The avatar itself no longer uses this — race frames come from the
  * entity generator's species profiles.
  */
+import type {AvatarFootfall} from './groundFurnishingInteraction';
 import { standingBodyHeight, standingBodyFootprint } from './standingBodyHeight';
 import { ActorPersonalSpaceContext } from './ActorPersonalSpaceContext';
 import { clipActorStep, canActorTurn } from './actorPersonalSpace';
-import { groundWalkHeight, isGroundFootingSupported, type GroundWalkSurfaces } from './groundBuildingMotion';
+import { groundWalkHeight, isGroundFootingSupported, canGroundBodyTurn, type GroundWalkSurfaces } from './groundBuildingMotion';
 import { measurePlacementBody } from './groundPlacementInspection';
 import { findSeatForUnsupportedFeet, footingSeatNotice } from './groundFootingRecovery';
 import { resolveGroundWaterWalk, type GroundWaterProfile } from './groundWaterMovement';
@@ -86,7 +87,7 @@ interface PlayerAvatarProps {
   onTalk?: () => void;
   actorNotice?: string | null;
   /** Requested horizontal route plus actual saved spawn height. Null = spawn. */
-  groundPos: { xM: number; zM: number; yM?: number } | null;
+  groundPos: { xM: number; zM: number; yM?: number; yawRad?:number } | null;
   /** Ground world (heights for terrain planting). Renders nothing without it. */
   ground: GroundWorld | null;
   sceneOrigin: SceneOrigin;
@@ -96,9 +97,9 @@ interface PlayerAvatarProps {
    * Null (pre-party states) renders no figure: there is no character yet. */
   character?: PlayerCharacter | null;
   /** Actual rendered footfall, for physical reach checks rather than destinations. */
-  onPositionChange?: (position: { xM: number; zM: number; yM: number }) => void;
+  onPositionChange?: (position: AvatarFootfall) => void;
   /** Stop a blocked destination at the body's real arrival point. */
-  onMovementBlocked?: (position: { xM: number; zM: number; yM: number }) => void;
+  onMovementBlocked?: (position: AvatarFootfall) => void;
   openDoors?: ReadonlySet<string>;
   /** Exact mounted deck surfaces; optional on older preview callers. */
   walkingSurfaces?: GroundWalkSurfaces;
@@ -133,9 +134,14 @@ const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
   const handle = useMemo(
     () => {
       if (!blueprint) return null;
-      const assembled = assembleEntity(blueprint, { resolutionScale: 0.7, fieldUpdateHz: 10, ...gameBodyOptions(blueprint) });
+      const webGpu = isWebGpuWorldEnabled();
+      const assembled = assembleEntity(blueprint, {
+        resolutionScale: 0.7,
+        fieldUpdateHz: 10,
+        ...gameGarmentOptions(blueprint, { nearLod: true, webGpu }),
+      });
       // ADR 0009 step 2: the WebGPU world rebuilds the GLSL toon materials.
-      if (isWebGpuWorldEnabled()) adaptWorldEntityForWebGpu(assembled.group);
+      if (webGpu) adaptWorldEntityForWebGpu(assembled.group);
       return assembled;
     },
     [blueprint],
@@ -176,7 +182,9 @@ const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
     heading: new THREE.Vector3(0, 0, 1),
     speed: 0,
   });
-  const yawRef = useRef(0);
+  // Restore only an explicitly recorded finite heading on mount. Subsequent
+  // destination props cannot rewind the moving body; old saves keep yaw0.
+  const yawRef = useRef(groundPos?.yawRad!==undefined&&Number.isFinite(groundPos.yawRad)?groundPos.yawRad:0);
   const keyboardForward = useRef(new THREE.Vector3());
   const [footingUnavailable, setFootingUnavailable] = useState(false);
   const lastFootingIssue = useRef(false);
@@ -222,7 +230,7 @@ const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
     // Assembly may still carry a narrower bind pose. Prime horizontal space
     // from the actual idle pose before admitting movement; existing vertical
     // and water anatomy keep their established measurement contract.
-    if(personalSpace&&personalBody&&personalBodyPrimed.current!==handle){
+    if(personalBody&&personalBodyPrimed.current!==handle){
       handle.update(state.clock.elapsedTime,0,loco.current);
       const footprint=standingBodyFootprint(handle.group,true);
       if(footprint){personalBody.radiusM=Math.max(personalBody.radiusM,footprint.radiusM);personalBody.footprint=footprint;}
@@ -251,7 +259,7 @@ const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
           // Hold the seat as the target until the parent stores it, so the body
           // does not walk back toward the unsupported point it came from.
           footingSeatHold.current = { xM: seat.xM, zM: seat.zM, fromXM: xM, fromZM: zM };
-          onMovementBlocked?.({ xM: seat.xM, zM: seat.zM, yM: seat.yM });
+          onMovementBlocked?.({xM:seat.xM,zM:seat.zM,yM:seat.yM,yawRad:yawRef.current});
           setFootingSeatNoticeText(footingSeatNotice(seat, actorId ? character?.name ?? null : null));
         }
       }
@@ -288,12 +296,16 @@ const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
       lastFootingIssue.current = unavailable;
       setFootingUnavailable(unavailable);
     }
-    let motion = resolveGroundWaterWalk(ground, from, { xM: from.xM + remainingX * fraction, zM: from.zM + remainingZ * fraction }, speed * stepSeconds, waterProfile, openDoors, walkingSurfaces);
+    // Structures and people must see the same measured figure, even when no
+    // nearby-person ledger is mounted. Facing stays fixed during this stride;
+    // the complete turn is admitted separately at its reached feet below.
+    const walkingBody=personalBody?{radiusM:personalBody.radiusM,footprint:{...personalBody.footprint,yawRad:yawRef.current}}:undefined;
+    let motion = resolveGroundWaterWalk(ground, from, { xM: from.xM + remainingX * fraction, zM: from.zM + remainingZ * fraction }, speed * stepSeconds, waterProfile, openDoors, walkingSurfaces, walkingBody);
     // Walking a tread takes time even for a distant click. Height comes only
     // from the reached support, never from the target or a floor-number jump.
     if (motion.onStairs && distance * fraction > 1.6 * stepSeconds) {
       const stairFraction = Math.min(fraction, 1.6 * stepSeconds / Math.max(distance, 1e-9));
-      motion = resolveGroundWaterWalk(ground, from, { xM: from.xM + remainingX * stairFraction, zM: from.zM + remainingZ * stairFraction }, Math.min(speed, 1.6) * stepSeconds, waterProfile, openDoors, walkingSurfaces);
+      motion = resolveGroundWaterWalk(ground, from, { xM: from.xM + remainingX * stairFraction, zM: from.zM + remainingZ * stairFraction }, Math.min(speed, 1.6) * stepSeconds, waterProfile, openDoors, walkingSurfaces, walkingBody);
     }
     // Geometry/water admits the step first. Then sweep visible people along
     // that same segment; stopping early must resolve footing again.
@@ -301,7 +313,7 @@ const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
       const body={...from,...personalBody};
       personalSpace.set(bodyKey,body);
       const admitted=clipActorStep(from,motion,bodyKey,body,personalSpace);
-      if(admitted.blocked)motion={...resolveGroundWaterWalk(ground,from,admitted,speed*stepSeconds,waterProfile,openDoors,walkingSurfaces),blocked:true};
+      if(admitted.blocked)motion={...resolveGroundWaterWalk(ground,from,admitted,speed*stepSeconds,waterProfile,openDoors,walkingSurfaces,walkingBody),blocked:true};
     }
     const dx = motion.xM - from.xM;
     const dz = motion.zM - from.zM;
@@ -318,7 +330,11 @@ const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
             ? 'Not enough clearance for your height and carried gear. Stow tall gear or find a higher opening.'
           : 'That direction was blocked. Try another approach.'
         : null;
-      if (blocked !== lastMovementBlockedNotice.current) {
+      // Body-owned save reports can leave a microscopic easing residue after
+      // a refused click. Keep the explanation through that idle settlement;
+      // an admitted stride or a more specific footing/water issue replaces it.
+      const meaningfulMotion = Math.hypot(dx, dz) > 0.0001;
+      if (blocked !== lastMovementBlockedNotice.current && (blocked !== null || meaningfulMotion || unavailable || motion.water.mode === 'blocked')) {
         lastMovementBlockedNotice.current = blocked;
         setMovementBlockedNotice(blocked);
       }
@@ -344,10 +360,6 @@ const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
     const controls = state.controls as unknown as { target?: { y: number }; update?: () => void } | null;
     if (trackCamera && controls?.target && Math.abs(dy) > 1e-8) { controls.target.y += dy; controls.update?.(); }
     if(personalSpace&&personalBody)personalSpace.set(bodyKey,{xM:curXM,zM:curZM,yM:g.position.y,...personalBody});
-    onPositionChange?.({ xM: curXM, zM: curZM, yM: g.position.y });
-    // A wall cannot leave the saved position on its far side. Report the
-    // stopped body, so the parent cancels this blocked movement request.
-    if (motion.blocked && distance > 1e-7) onMovementBlocked?.({ xM: curXM, zM: curZM, yM: g.position.y });
 
     // locomotion from the actual glide (smoothed so strides don't stutter)
     const rawSpeed = delta > 0 ? Math.hypot(dx, dz) / delta : 0;
@@ -361,16 +373,18 @@ const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
       while (dYaw > Math.PI) dYaw -= Math.PI * 2;
       while (dYaw < -Math.PI) dYaw += Math.PI * 2;
       const nextYaw=yawRef.current+dYaw*Math.min(1,delta*8);
-      // A close body may sidestep with its current facing. Turning cannot
-      // swing a tail, shield or shoulder through an otherwise clear neighbor.
+      // Sidestepping can remain possible when turning is not. A tail, shield
+      // or shoulder must clear people, walls and mounted deck rails through
+      // the complete turn, rather than only fitting the final orientation.
       const feet={xM:curXM,zM:curZM,yM:g.position.y};
-      if(!personalSpace||!personalBody||canActorTurn(feet,bodyKey,{...feet,...personalBody},nextYaw,personalSpace))yawRef.current=nextYaw;
+      if(!personalBody||((!personalSpace||canActorTurn(feet,bodyKey,{...feet,...personalBody},nextYaw,personalSpace))
+        &&canGroundBodyTurn(ground,feet,personalBody.heightM,{...personalBody.footprint,yawRad:yawRef.current},nextYaw,openDoors,walkingSurfaces)))yawRef.current=nextYaw;
     }
     handle.group.rotation.y = yawRef.current;
     if(personalBody)personalBody.footprint={...personalBody.footprint,yawRad:yawRef.current};
     handle.update(state.clock.elapsedTime, delta, l);
     personalRadiusSample.current+=Number.isFinite(delta)?Math.max(0,delta):0;
-    if(personalSpace&&personalBody&&personalRadiusSample.current>=.5){
+    if(personalBody&&personalRadiusSample.current>=.5){
       const measured=standingBodyFootprint(handle.group);
       if(measured){
         const old=personalBody.footprint;
@@ -383,11 +397,18 @@ const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
         personalBody.radiusM=settled?measured.radiusM:Math.max(personalBody.radiusM,measured.radiusM);
         personalBody.footprint=settled?measured:{...measured,minXM:Math.min(old.minXM,measured.minXM),maxXM:Math.max(old.maxXM,measured.maxXM),minZM:Math.min(old.minZM,measured.minZM),maxZM:Math.max(old.maxZM,measured.maxZM)};
       }
-      personalSpace.set(bodyKey,{xM:curXM,zM:curZM,yM:g.position.y,...personalBody});
+      personalSpace?.set(bodyKey,{xM:curXM,zM:curZM,yM:g.position.y,...personalBody});
       personalRadiusSample.current=0;
     }
     // Residents run later in the frame and must see the accepted facing too.
     if(personalSpace&&personalBody)personalSpace.set(bodyKey,{xM:curXM,zM:curZM,yM:g.position.y,...personalBody});
+    // Publish after the admitted turn, so a save cannot pair this frame's feet
+    // with the preceding facing. The same collision and turn queries still own
+    // all movement; restoring a known heading never chooses one for an old save.
+    onPositionChange?.({xM:curXM,zM:curZM,yM:g.position.y,yawRad:yawRef.current});
+    // A wall cannot leave the saved position on its far side. Report the
+    // stopped body, so the parent cancels this blocked movement request.
+    if(motion.blocked&&distance>1e-7)onMovementBlocked?.({xM:curXM,zM:curZM,yM:g.position.y,yawRad:yawRef.current});
   // Report real feet before keyboard camera follow (-0.5) and visibility (0).
   }, -0.75);
 

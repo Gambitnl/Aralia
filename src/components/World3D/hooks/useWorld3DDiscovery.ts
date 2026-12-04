@@ -22,7 +22,7 @@ import {
   atlasGroundAddressFromDrilldown,
   type AtlasGroundDrilldown,
 } from '../../../systems/worldforge/leaf3d/atlasGroundDrilldown';
-import { atlasHiddenSiteForAddress } from '../../../systems/worldforge/leaf3d/atlasGroundContinuity';
+import { atlasHiddenSiteForAddress, discoveredSiteIdentity } from '../../../systems/worldforge/leaf3d/atlasGroundContinuity';
 import { dungeonNameForEntrance } from '../../../systems/worldforge/bridge/dungeonEntrances';
 import { publicBuildingDiscovery } from '../publicBuildingDiscovery';
 import { townBuildingVisit, type TownBuildingVisit } from '../../Worldforge/townBuildingVisit';
@@ -97,7 +97,8 @@ export function useWorld3DDiscovery({
       if (Number.isFinite(playerY)) {
         const account = publicBuildingDiscovery(ground, {xM: playerX, zM: playerZ, yM: playerY!}, state, (burgId, plotId) => {
           const retained = state.townSim?.[burgId]?.buildingSources?.[plotId];
-          const key = `${state.worldSeed}:${burgId}:${plotId}:${state.townSim?.[burgId]?.layoutRevision ?? ''}:${retained?.planSignature ?? ''}:${retained?.furnishingRepair?.recipe ?? ''}:${retained?.circulationRepair?.planSignature ?? ''}:${retained?.householdRevision?.planSignature ?? ''}`;
+          // Keep legacy keys exact; a later admitted opening needs a fresh visit.
+          const key = `${state.worldSeed}:${burgId}:${plotId}:${state.townSim?.[burgId]?.layoutRevision ?? ''}:${retained?.planSignature ?? ''}:${retained?.furnishingRepair?.recipe ?? ''}:${retained?.circulationRepair?.planSignature ?? ''}:${retained?.householdRevision?.planSignature ?? ''}${retained?.entranceRevision ? ':entrance:' + retained.entranceRevision.planSignature : ''}`;
           const history = state.townSim?.[burgId]?.buildingEvents?.[plotId];
           const cached = visitsRef.current.get(key);
           if (cached?.ground === ground && cached.history === history) return cached.visit;
@@ -180,15 +181,17 @@ export function useWorld3DDiscovery({
             if (!discovery) continue;
             recordAccount(discovery.id, siteCellId, hs.name, hs.kind);
 
-            // Skip if already discovered in this session or stored in persistent game state
+            // A local hp ID can name a different place after travel. Keep its cell
+            // in both live and saved checks; existing source records stay unchanged.
+            const discoveryKey = discoveredSiteIdentity(discovery);
             if (
-              discoveredHiddenRef.current.has(discovery.id) ||
-              state.discoveredHiddenSites.some((known) => known.id === discovery.id)
+              discoveredHiddenRef.current.has(discoveryKey) ||
+              state.discoveredHiddenSites.some((known) => discoveredSiteIdentity(known) === discoveryKey)
             ) {
               continue;
             }
 
-            discoveredHiddenRef.current.add(discovery.id);
+            discoveredHiddenRef.current.add(discoveryKey);
             dispatch({ type: 'REVEAL_HIDDEN_SITE', payload: discovery });
 
             // Send notification message to the player's event log
@@ -221,9 +224,10 @@ export function useWorld3DDiscovery({
             const seed = state.worldSeed ?? 42;
             const name = dungeonNameForEntrance(seed, de.sitePath) ?? 'an unknown dungeon';
             recordAccount(de.id, de.cellId, name, de.entranceKind);
-            if (discoveredDungeonRef.current.has(de.id) ||
-              state.discoveredHiddenSites.some(known => known.id === de.id)) continue;
-            discoveredDungeonRef.current.add(de.id);
+            const discoveryKey = discoveredSiteIdentity({ id: de.id, cellId: de.cellId });
+            if (discoveredDungeonRef.current.has(discoveryKey) ||
+              state.discoveredHiddenSites.some(known => discoveredSiteIdentity(known) === discoveryKey)) continue;
+            discoveredDungeonRef.current.add(discoveryKey);
 
             const exX = ground.extentMetersX || 1;
             const exZ = ground.extentMetersZ || 1;

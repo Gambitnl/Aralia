@@ -54,10 +54,11 @@ export interface GroundKeyboardControlsProps {
 const DISPATCH_THROTTLE_MS = 40;
 
 // ============================================================================
-// Helper: Text Input Focus Guard
+// Helper: UI Input Focus Guard
 // ============================================================================
-/** Checks whether the user is currently typing in an input or text field. */
-function isTextInputFocused(): boolean {
+/** Menus, dialogs and text controls own their keys. Navigating Save Game must
+ * not also walk the body or move its accepted save position behind the menu. */
+function isUiInputFocused(): boolean {
   if (typeof document === 'undefined') return false;
   const active = document.activeElement;
   if (!active) return false;
@@ -66,7 +67,8 @@ function isTextInputFocused(): boolean {
     tag === 'input' ||
     tag === 'textarea' ||
     tag === 'select' ||
-    (active as HTMLElement).isContentEditable
+    (active as HTMLElement).isContentEditable ||
+    Boolean(active.closest('[role="menu"], [role="menuitem"], [role="listbox"], [role="dialog"], [aria-modal="true"]'))
   );
 }
 
@@ -148,7 +150,8 @@ export const GroundKeyboardDriver: React.FC<GroundKeyboardControlsProps> = ({
     if (nativeKeyboard && movementIntent) movementIntent.keyboard = keysRef.current;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (isTextInputFocused() || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.defaultPrevented || isUiInputFocused()) { handleBlur(); return; }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       let matched = false;
       const k = keysRef.current;
@@ -260,16 +263,21 @@ export const GroundKeyboardDriver: React.FC<GroundKeyboardControlsProps> = ({
     // A pointer gesture hands the camera back to orbit/pan or stationary click
     // walking. Key release alone still lets the view follow the body's last step.
     const handlePointerDown = () => { followKeyboardRef.current = false; };
+    // Focus can change while W is still held. Release the old mutable key
+    // object immediately; the next gameplay key reconnects it normally.
+    const handleUiFocus = () => { if (isUiInputFocused()) handleBlur(); };
     window.addEventListener('pointerdown', handlePointerDown, true);
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
     window.addEventListener('blur', handleBlur);
+    window.addEventListener('focusin', handleUiFocus);
 
     return () => {
       handleBlur();
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
       window.removeEventListener('blur', handleBlur);
+      window.removeEventListener('focusin', handleUiFocus);
       window.removeEventListener('pointerdown', handlePointerDown, true);
     };
   }, [enabled, onGroundPick, movementIntent, nativeKeyboard]);

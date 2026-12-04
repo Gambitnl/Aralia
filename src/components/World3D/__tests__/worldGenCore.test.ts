@@ -39,6 +39,61 @@ function portRequest(seed: number): { wfSeed: number; entryCellId: number; cente
 }
 
 describe('runWorldGen (worker core)', () => {
+  it('publishes neither stage when a retained resident source cannot be reproduced', async () => {
+    const request=portRequest(42),emitStageA=vi.fn(),emitStageB=vi.fn();
+    const source={version:1 as const,worldSeed:42,burgId:1,cellId:request.entryCellId,
+      tileX:request.entryCellId,tileY:0,terrainRevision:2 as const,layoutRevision:4 as const,
+      artifactSeedPath:'unreproduced-saved-world',originFeet:{x:0,y:0},extentMetersX:100,extentMetersZ:100,
+      signature:'0'.repeat(64)};
+    await expect(runWorldGen({...request,terrainRevision:2,retainedResidentSources:{tileX:request.entryCellId,tileY:0,sources:[source]}},
+      {emitStageA,emitStageB})).rejects.toThrow(/retained|saved|source/i);
+    expect(emitStageA).not.toHaveBeenCalled();expect(emitStageB).not.toHaveBeenCalled();
+  });
+  it('captures the actual town producer pair without changing its physical payload or cached source', async () => {
+    const {residentSourceDigest}=await import('../residentSourceDigest');
+    const {getCanonicalTownPlan}=await import('@/systems/worldforge/town/canonicalTown');
+    const request=portRequest(42);
+    let result:Parameters<Parameters<typeof runWorldGen>[1]['emitStageA']>[0]|undefined;
+    await runWorldGen(request,{emitStageA:a=>{result=a;},emitStageB:props=>{result!.ground.props=props;}});
+    expect(result!.townSources?.length).toBeGreaterThan(0);
+    const plain=makeGroundWorld(result!.local,42,result!.region,{hour:request.hour,anchorCellId:request.entryCellId});
+    const physical=residentSourceDigest(result!.ground);
+    expect(residentSourceDigest(plain)).toBe(physical);
+    expect(result!.ground).not.toHaveProperty('townSources');
+    const atlas=getBridgeAtlas(42);
+    const {residentGroundSignature}=await import('../residentWorldOwner');
+    const {captureObservedTownSource,readObservedTownSourceSync,townSourceSignature}=await import('@/systems/worldforge/town/observedTownSource');
+    const frame={version:1 as const,worldSeed:42,cellId:request.entryCellId,tileX:request.entryCellId,tileY:0,
+      terrainRevision:result!.region?.terrainSourceRevision??2 as const,artifactSeedPath:result!.ground.artifactSeedPath!,
+      originFeet:{...result!.ground.boundsFeet!},extentMetersX:result!.ground.extentMetersX,extentMetersZ:result!.ground.extentMetersZ,
+      layouts:Object.fromEntries(result!.townSources!.map(source=>[source.burgId,source.layoutRevision]))};
+    const signature=await residentGroundSignature(result!.ground,frame);
+    for(const source of result!.townSources!){
+      const {layouts:_layouts,...base}=frame;
+      const observed=await captureObservedTownSource(source,'0351-01-01T08:00:00Z',{
+        physicalSource:{...base,burgId:source.burgId,layoutRevision:source.layoutRevision,signature},
+        normalizedSignature:await townSourceSignature(source.normalized),adaptedSignature:await townSourceSignature(source.adapted)});
+      expect(observed.physicalSource.signature).toBe(signature);
+      const retainedGround=makeGroundWorld(result!.local,42,result!.region,{hour:request.hour,anchorCellId:request.entryCellId,
+        townLife:{[source.burgId]:{layoutRevision:source.layoutRevision,observedTownSource:observed,villagers:{}}}});
+      expect(await residentGroundSignature(retainedGround,frame)).toBe(signature);
+      expect(readObservedTownSourceSync(JSON.parse(JSON.stringify(observed)),source).status).toBe('ready');
+      const engine=getCanonicalTownPlan(atlas,42,source.burgId,source.layoutRevision);
+      const engineBefore=residentSourceDigest(engine);
+      expect(source.normalized).toEqual(engine);
+      expect(source.adapted).toEqual(canonicalArtifactTownForSite(42,source.site,source.layoutRevision));
+      expect(source.site).toEqual(result!.region!.townSites.find(t=>t.burgId===source.burgId));
+      // A consumer receives independent facts: its accidental edits cannot
+      // alter loaded ground, the shared generator cache or the Region site.
+      source.normalized.footprint[0][0]+=1;
+      source.adapted.plan.plots[0].id+=100000;
+      source.site.envelope.x+=1;
+      expect(residentSourceDigest(engine)).toBe(engineBefore);
+      expect(residentSourceDigest(result!.ground)).toBe(physical);
+      expect(source.site).not.toEqual(result!.region!.townSites.find(t=>t.burgId===source.burgId));
+    }
+  },60000);
+
   it('passes the same retained building sources to the prop stage without mutating them', async () => {
     const req = portRequest(42);
     // The reader's receipt validation has its own real-geometry tests. This

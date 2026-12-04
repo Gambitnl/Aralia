@@ -395,8 +395,8 @@ const FLOOR_LEVEL_TOLERANCE_M = 0.05;
 const BEAM_WALL_MIN_RISE_M = 0.1;
 
 /**
- * The sun patch of one window on the floor of its storey, or null when the
- * sun is below the horizon, behind the window, or lands on no floor.
+ * The sun patch of a window or open exterior door on its storey's floor, or
+ * null when the sun is down, behind the opening, or lands on no real floor.
  * `sun` points from the scene toward the sun, in the render frame.
  */
 export function sunFloorPatch(day: InteriorDaylight, opening: DaylightOpening, sun: V3): SunFloorPatch | null {
@@ -437,7 +437,7 @@ export function sunFloorPatch(day: InteriorDaylight, opening: DaylightOpening, s
   if (qIn1 <= qIn0) return null;
   // From the inner face (T / 2 in from the pane plane) down to the floor:
   // inward range [near, far] from the pane plane, tangent range around c.
-  const near = T / 2 + ((y0 - floorY) * sn) / sun.y;
+  let near = T / 2 + ((y0 - floorY) * sn) / sun.y;
   let far = T / 2 + ((yTop - floorY) * sn) / sun.y;
   const shift = (qIn0 + qIn1) / 2 - (((y0 + yTop) / 2 - floorY) * st) / sun.y;
   let q0 = shift - (qIn1 - qIn0) / 2, q1 = shift + (qIn1 - qIn0) / 2;
@@ -467,8 +467,27 @@ export function sunFloorPatch(day: InteriorDaylight, opening: DaylightOpening, s
   };
   // The floor's reach along the beam, from the near edge of the patch.
   const mid = shift;
-  const nx0 = c.x + u.x * (near + 0.01) + t.x * mid, nz0 = c.z + u.z * (near + 0.01) + t.z * mid;
-  const k0 = floorAt(nx0, nz0);
+  let nx0 = c.x + u.x * (near + 0.01) + t.x * mid, nz0 = c.z + u.z * (near + 0.01) + t.z * mid;
+  let k0 = floorAt(nx0, nz0);
+  if (k0 < 0) {
+    // A floor-height door projects its lowest ray onto the outside threshold.
+    // Clip that empty beginning to the first actual slab under the beam rather
+    // than discard the sunlight that reaches the room. A high sun that ends
+    // before the floor, another storey, or a wall still cannot supply a patch.
+    let entry = Infinity;
+    for (const floor of day.floors) {
+      if (Math.abs(floor.y1 - floorY) >= FLOOR_LEVEL_TOLERANCE_M) continue;
+      const [t0, t1] = span(floor, t, ct);
+      if (mid < t0 || mid > t1) continue;
+      const [u0, u1] = span(floor, u, cu), start = Math.max(near, u0);
+      if (Math.min(far, u1) - start >= 0.01) entry = Math.min(entry, start);
+    }
+    if (!Number.isFinite(entry)) return null;
+    near = entry;
+    nx0 = c.x + u.x * (near + 0.01) + t.x * mid;
+    nz0 = c.z + u.z * (near + 0.01) + t.z * mid;
+    k0 = floorAt(nx0, nz0);
+  }
   if (k0 < 0) return null;
   far = Math.min(far, runAlong(k0, nx0, nz0, u, cu));
   // The first wall across the beam. A box that straddles the window plane is

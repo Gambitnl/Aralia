@@ -65,6 +65,14 @@ describe('playable dungeon entry runtime', () => {
     expect(entry.plan.name.length).toBeGreaterThan(0);
     expect(entry.returnContext).toEqual(returnContext);
     expect(entry.returnContext).not.toBe(returnContext);
+    expect(entry.source?.provenance).toBe('entered');
+    expect(entry.source?.plans).toHaveLength(3);
+    // Revisit reads the retained source instead of capturing the current generator again.
+    const revisited=createDungeonEntry(entrance,returnContext,JSON.parse(JSON.stringify(entry.source)),false);
+    expect(revisited.source).toEqual(entry.source);
+    expect(revisited.plan).toEqual(entry.plan);
+    const legacy=createDungeonEntry(entrance,returnContext,undefined,false);
+    expect(legacy).not.toHaveProperty('source');
   });
 
   it('offers entry only when the player is close to the nearest world entrance', () => {

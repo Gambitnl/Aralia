@@ -27,7 +27,24 @@
  * delivers a few hundred slabs, and a re-render each would cost more than the
  * meshing did.
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 07/11/2026, 01:52:39
+ * Dependents: components/World3D/World3DScene.tsx, devtools/excavatedHome/ExcavatedVolumeReview.tsx
+ * Imports: 12 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { GroundWorld } from '@/systems/worldforge/bridge/groundChunkLoader';
@@ -144,6 +161,8 @@ const SLUMP_FRAME_BUDGET_MS = 8;
  */
 const SLUMP_FLOOR_MARGIN_CELLS = 1;
 
+import type { PreparedExcavatedBubbleSource } from './preparedExcavatedBubble';
+
 export interface VolumeGroundBubbleProps {
   ground: GroundWorld | null;
   sceneOrigin: SceneOrigin;
@@ -172,6 +191,11 @@ export interface VolumeGroundBubbleProps {
    * this object on the main thread; nothing else may own a second copy.
    */
   onVolume?: (v: BubbleVolume) => void;
+  /** Explicit fresh source. Does not authorize replacement of accepted terrain. */
+  preparedSource?: PreparedExcavatedBubbleSource;
+  /** Stable callback, after the complete prepared geometry commits to React. */
+  onMountedSource?: (candidateKey: string | undefined) => void;
+  onSourceError?: (reason: string) => void;
   /** Called when a build finishes, with what it cost. For the perf report. */
   onStats?: (s: BubbleBuildStats) => void;
   /**
@@ -212,6 +236,7 @@ interface DrawnSlab extends SlabCoord {
 }
 
 interface LiveBubble {
+  preparedKey?: string;
   /** Bubble center in world meters — the geometry is stored relative to it. */
   shiftM: [number, number, number];
   slabs: DrawnSlab[];
@@ -289,6 +314,9 @@ const VolumeGroundBubble: React.FC<VolumeGroundBubbleProps> = ({
   cellM = BUBBLE_CELL_M,
   heightM,
   onVolume,
+  preparedSource,
+  onMountedSource,
+  onSourceError,
   onStats,
   hideUntilCarved = false,
 }) => {
@@ -414,6 +442,7 @@ const VolumeGroundBubble: React.FC<VolumeGroundBubbleProps> = ({
             /* The worker's own table. A slump re-meshes far more slabs than a
              * carve, which is why this seam was invisible until it was not. */
             tintOf(v),
+            v.meshRecipe,
           ),
         });
       }
@@ -486,14 +515,14 @@ const VolumeGroundBubble: React.FC<VolumeGroundBubbleProps> = ({
   } | null>(null);
 
   // Build, and rebuild when the player has walked far enough.
-  const px = rigCenter?.x ?? playerGroundPos?.xM ?? sceneOrigin.x;
-  const pz = rigCenter?.z ?? playerGroundPos?.zM ?? sceneOrigin.z;
+  const px = preparedSource ? preparedSource.originM[0] + preparedSource.cellsPerEdge * preparedSource.cellM / 2 : rigCenter?.x ?? playerGroundPos?.xM ?? sceneOrigin.x;
+  const pz = preparedSource ? preparedSource.originM[2] + preparedSource.cellsPerEdge * preparedSource.cellM / 2 : rigCenter?.z ?? playerGroundPos?.zM ?? sceneOrigin.z;
   const rigCut = rigCenter?.cut;
   useEffect(() => {
     const client = clientRef.current;
     if (!ground || !client) return undefined;
     const at = centerRef.current;
-    if (at && !rigCut && Math.hypot(px - at.x, pz - at.z) < extentM / 4) return undefined;
+    if (at && !preparedSource && !rigCut && Math.hypot(px - at.x, pz - at.z) < extentM / 4) return undefined;
     centerRef.current = { x: px, z: pz };
 
     const t0 = performance.now();
@@ -512,7 +541,7 @@ const VolumeGroundBubble: React.FC<VolumeGroundBubbleProps> = ({
     const show = (): void => {
       timer = null;
       if (!live) return;
-      setBubble({ shiftM: live.shiftM, slabs: live.slabs.slice(), material: live.material });
+      setBubble({ shiftM: live.shiftM, slabs: live.slabs.slice(), material: live.material, ...(live.preparedKey ? { preparedKey: live.preparedKey } : {}) });
     };
 
     client.build({
@@ -521,7 +550,8 @@ const VolumeGroundBubble: React.FC<VolumeGroundBubbleProps> = ({
       extentM,
       cellM,
       heightM,
-      preCut: rigCut,
+      preCut: preparedSource ? undefined : rigCut,
+      ...(preparedSource ? { preparedSource } : {}),
       onFill: (v) => {
         fillMs = v.fillMs;
         solidCells = v.solidCells;
@@ -538,14 +568,15 @@ const VolumeGroundBubble: React.FC<VolumeGroundBubbleProps> = ({
          * most of these columns stand on, and the strata a cut face shows are
          * that stack's — which is why a mountain bubble now bores into rock
          * rather than into forest subsoil. */
-        let mat = materialsRef.current.get(v.stackKey);
+        const materialKey = v.meshRecipe ? `${v.meshRecipe}:${v.stackKey}` : v.stackKey;
+        let mat = materialsRef.current.get(materialKey);
         if (!mat) {
-          mat = WEBGPU_WORLD
-            ? makeSubstanceGroundNodeMaterial(v.stack)
-            : makeSubstanceGroundMaterial(v.stack);
-          materialsRef.current.set(v.stackKey, mat);
+          mat = v.meshRecipe === 'excavated-worked-v1'
+            ? new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 })
+            : WEBGPU_WORLD ? makeSubstanceGroundNodeMaterial(v.stack) : makeSubstanceGroundMaterial(v.stack);
+          materialsRef.current.set(materialKey, mat);
         }
-        aimMaterial(mat, shiftM, v.cellM, v.originM);
+        if (!v.meshRecipe) aimMaterial(mat, shiftM, v.cellM, v.originM);
         live = { shiftM, slabs: [], material: mat };
         volumeRef.current = v;
         onVolume?.(v);
@@ -565,7 +596,14 @@ const VolumeGroundBubble: React.FC<VolumeGroundBubbleProps> = ({
         triangles += slab.triangles;
         if (timer === null) timer = window.setTimeout(show, COMMIT_INTERVAL_MS);
       },
+      onError: (reason) => {
+        if (timer !== null) window.clearTimeout(timer);
+        for (const slab of live?.slabs ?? []) if (!shownRef.current.includes(slab.geom)) slab.geom.dispose();
+        live = null; volumeRef.current = null; setBubble(null);
+        onSourceError?.(reason);
+      },
       onDone: (s) => {
+        if (live && preparedSource) live.preparedKey = preparedSource.candidateKey;
         if (timer !== null) window.clearTimeout(timer);
         show();
         const stats: BubbleBuildStats = {
@@ -595,7 +633,12 @@ const VolumeGroundBubble: React.FC<VolumeGroundBubbleProps> = ({
     };
     // `onVolume` and `onStats` are stable for the component's life.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ground, px, pz, rigCut, extentM, cellM, heightM]);
+  }, [ground, px, pz, rigCut, extentM, cellM, heightM, preparedSource]);
+
+  useLayoutEffect(() => {
+    onMountedSource?.(bubble?.preparedKey === preparedSource?.candidateKey ? bubble?.preparedKey : undefined);
+    return () => onMountedSource?.(undefined);
+  }, [bubble?.preparedKey, preparedSource, onMountedSource]);
 
   // Retire the geometries of a superseded build. Held until React has stopped
   // rendering them — disposing a geometry that then draws again re-uploads it.
@@ -673,6 +716,7 @@ const VolumeGroundBubble: React.FC<VolumeGroundBubbleProps> = ({
             datum,
             { cx: s.cx, cy: s.cy, cz: s.cz },
             tinted ? tintOf(v) : undefined,
+            v.meshRecipe,
           );
           if (!fresh) continue;
           drawn++;
@@ -804,6 +848,7 @@ const VolumeGroundBubble: React.FC<VolumeGroundBubbleProps> = ({
              * it is sixteen metres of other columns that were tinted and are
              * now being redrawn. See `tintOf`. */
             tintOf(v),
+            v.meshRecipe,
           );
           perSlab[slabKey(s)] = fresh?.triangles ?? 0;
           if (!fresh) continue;
@@ -992,7 +1037,7 @@ const VolumeGroundBubble: React.FC<VolumeGroundBubbleProps> = ({
   }, [bubble, camera, gl, scene, sceneOrigin, slumpTick]);
 
   if (!bubble || bubble.slabs.length === 0) return null;
-  if (hideUntilCarved && !carved) return null;
+  if (hideUntilCarved && !carved && !preparedSource) return null;
 
   return (
     <group

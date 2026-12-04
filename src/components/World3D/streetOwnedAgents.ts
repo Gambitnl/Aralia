@@ -43,6 +43,7 @@ export function streetOwnedAgentNodes(
   handoffs: ReadonlyMap<string, ResidentHandoffRecord>,
   clock: number,
   personalBodyKeys: ReadonlySet<string> = new Set(),
+  physicallyStreetOwned: (stableKey:string)=>boolean = ()=>false,
 ): GroundAgentSceneNode[] {
   const rosterIdentityByRenderKey = residentRosterIndex(rosters);
 
@@ -56,6 +57,9 @@ export function streetOwnedAgentNodes(
     // The selected personal model also owns its street leg. Keep the generic
     // crowd as a fallback for people outside that bounded detail allocation.
     if (personalBodyKeys.has(handoff.stableKey)) return false;
+    // Clock-estimated home arrival cannot hide an accepted body that still
+    // has an unvisited street corner. The one detailed owner still wins above.
+    if(physicallyStreetOwned(handoff.stableKey))return true;
     return !(handoff.locations ?? [handoff.occupant]).some(occupant =>
       residentRenderOwnerAtClock(occupant, clock) === 'interior');
   });

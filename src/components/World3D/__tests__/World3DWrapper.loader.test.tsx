@@ -50,12 +50,21 @@ vi.mock('../../../hooks/useWorldViewMode', () => ({
   }),
 }));
 
-vi.mock('../../../state/GameContext', () => ({
-  useGameState: () => ({
-    dispatch: vi.fn(),
-    state: { isDevModeEnabled: false, gameTime: new Date('0351-01-05T12:00:00Z') },
-  }),
-}));
+// Keep the real committed-store context available even though this deliberately
+// empty-world fixture replaces the public state reader. Mounted save owners
+// must be able to distinguish an absent provider from a missing mock export.
+vi.mock('../../../state/GameContext', async (importOriginal) => {
+  const {initialGameState} = await import('../../../state/initialState');
+  return {
+    ...await importOriginal<typeof import('../../../state/GameContext')>(),
+    useGameState: () => ({
+      dispatch: vi.fn(),
+      // Keep the normal empty-game contracts as the Wrapper gains readers;
+      // this test changes only the absence of a resolvable ground destination.
+      state: {...initialGameState, isDevModeEnabled: false, gameTime: new Date('0351-01-05T12:00:00Z'), party: []},
+    }),
+  };
+});
 
 describe('World3DWrapper chunk loader (W3DUI-1)', () => {
   beforeEach(() => {
@@ -144,4 +153,32 @@ describe('World3DWrapper chunk loader (W3DUI-1)', () => {
     expect(copied.snapshot).not.toBe(journal.snapshot);
     expect(copied.snapshot.history.features).not.toBe(journal.snapshot.history.features);
   });
+});
+
+
+describe('worker life/source serialization',()=>{
+  it('keeps an admitted age policy through ordinary JSON input while old saves omit it',async()=>{
+    const {compactTownLifeJson}=await import('../World3DWrapper');
+    const town={layoutRevision:2,staffOccupancyRevision:1,residentAgePolicyRevision:1,villagers:{1:{occupantId:31,householdMemberId:'b7:head',name:'Ned',race:'Dwarf',bornDay:-10585,homePlotId:7}}};
+    const projected=JSON.parse(compactTownLifeJson({379:town} as never));
+    expect(projected[379].residentAgePolicyRevision).toBe(1);expect(projected[379].villagers[1]).toMatchObject(town.villagers[1]);
+    expect(JSON.parse(compactTownLifeJson({379:{...town,residentAgePolicyRevision:undefined}} as never))[379]).not.toHaveProperty('residentAgePolicyRevision');
+  });
+  it('does not rebuild life recipes for changed feet, capture revisions or wealth',async()=>{
+    const {compactTownLifeJson}=await import('../World3DWrapper');
+    const town={layoutRevision:2,villagers:{1:{occupantId:31,householdMemberId:'b7:head',name:'Ned',race:'Dwarf',bornDay:-10585,homePlotId:7,wealth:1}},residentPhysicalState:{revision:1,positions:{}}};
+    const before=compactTownLifeJson({379:town} as never);
+    const later={...town,villagers:{1:{...town.villagers[1],wealth:99}},residentPhysicalState:{revision:22,positions:{'b7:head':{xM:42}}}};
+    expect(compactTownLifeJson({379:later} as never)).toBe(before);
+    expect(compactTownLifeJson({379:{...later,residentAgePolicyRevision:1}} as never)).not.toBe(before);
+  });
+});
+
+it('carries the person founding age policy through the ordinary worker snapshot',async()=>{
+ const {compactTownLifeJson}=await import('../World3DWrapper');
+ const town={layoutRevision:2,villagers:{1:{occupantId:1,householdMemberId:'b7:head',name:'A',race:'Elf',bornDay:-36500,homePlotId:7,agePolicy:'ancestry-lifespan-v1'}}};
+ const current=JSON.parse(compactTownLifeJson({379:town} as never));
+ expect(current[379].villagers[1].agePolicy).toBe('ancestry-lifespan-v1');
+ const legacy=structuredClone(town);delete (legacy.villagers[1] as {agePolicy?:string}).agePolicy;
+ expect(JSON.parse(compactTownLifeJson({379:legacy} as never))[379].villagers[1]).not.toHaveProperty('agePolicy');
 });

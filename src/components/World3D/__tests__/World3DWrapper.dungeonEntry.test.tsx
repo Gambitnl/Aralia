@@ -11,8 +11,13 @@
  */
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GroundWorld } from '../../../systems/worldforge/bridge/groundChunkLoader';
+import type {LocaleMapSource} from '../../../systems/world3d/localeMapSource';
+import {consumeMapDrillToGroundLocale,subscribeGroundLocaleMap,requestMapDrillToPlayerTown,consumeMapDrillToPlayerTown} from '../../Worldforge/mapFocusSignal';
+import {groundReaderFrameKey,writeGroundReaderBrowsing} from '../../Worldforge/surveyBrowsingState';
+import {createMockPlayerCharacter} from '../../../utils/core/factories';
+import {GamePhase} from '../../../types';
 
 // ============================================================================
 // Mounted Ground Session Fixture
@@ -26,13 +31,22 @@ const fixture = vi.hoisted(() => ({
   groundFactory: vi.fn(),
   worldBusinesses: {} as Record<string, { id: string; name: string; stock: Array<{ itemId: string; quantity: number }> }>,
   setPosition: vi.fn(),
+  meshDispose: vi.fn(),
+  savedGroundPos: null as {tileX:number;tileY:number;xM:number;zM:number;yM:number;yawRad?:number}|null,
+  facingPose:{xM:30,zM:40,yM:0,yawRad:.7},
+  localeSource:null as LocaleMapSource|null,
+  party:[] as ReturnType<typeof createMockPlayerCharacter>[],
   generate: vi.fn(),
   dispose: vi.fn(),
   discoveries: vi.fn(),
   combat: vi.fn(),
   gameTime: new Date('2026-07-19T12:00:00.000Z'),
   isBroadsheetVisible: false,
+  isMapVisible: false,
+  isDevMenuVisible: false,
   conversationOpen: false,
+  merchantOpen: false,
+  isLoading: false,
   isDialogueInterfaceOpen: false,
   conversation: {id:'talk',participants:['elara_vance'],messages:[],isPlayerTurn:true,pendingResponse:false},
   cellId: 751,
@@ -69,6 +83,7 @@ const fixture = vi.hoisted(() => ({
 }));
 
 fixture.ground.dungeonEntrances.push(fixture.entrance);
+vi.mock('../../../systems/world3d/localeMapSource',()=>({localeMapSourceFromGround:()=>fixture.localeSource}));
 
 // Canonical identity generation is proven by dungeonEntryRuntime.test.ts. This mounted component
 // test keeps that boundary deterministic so it can inspect the GameState actions emitted after a
@@ -101,18 +116,20 @@ vi.mock('../dungeonEntryRuntime', () => ({
 // It does not calculate proximity or render a prompt itself, so a passing assertion must come from
 // World3DWrapper's real click-move handler and state.
 vi.mock('../World3DScene', () => ({
-  default: ({ onGroundPick, onAvatarMovementBlocked, onAvatarPositionChange, onPositionChange, framePlayerNonce, suspended }: {
+  default: ({ onGroundPick, onAvatarMovementBlocked, onAvatarPositionChange, onPositionChange, framePlayerNonce, suspended, playerGroundPos, partyPaused }: {
+    playerGroundPos?: {xM:number;zM:number;yawRad?:number}|null;
+    partyPaused?: boolean;
     suspended?: boolean;
     framePlayerNonce?: number;
     onGroundPick?: (xM: number, zM: number) => void;
     onAvatarMovementBlocked?: (position: { xM: number; zM: number }) => void;
-    onAvatarPositionChange?: (position: { xM: number; zM: number; yM: number }) => void;
+    onAvatarPositionChange?: (position: { xM: number; zM: number; yM: number; yawRad?:number }) => void;
     onPositionChange?: (xM: number, zM: number) => void;
   }) => (
     // This is a test-only stand-in for the R3F ground plane, not player-facing application chrome;
     // a native control keeps the simulated scene boundary independent from the shared UI layer.
     // eslint-disable-next-line no-restricted-syntax
-    <><div data-testid="scene-suspension" data-suspended={Boolean(suspended)} /><div data-testid="camera-player-request" data-nonce={framePlayerNonce ?? 0} /><button
+    <><div data-testid="walking-target" data-x={playerGroundPos?.xM} data-z={playerGroundPos?.zM} data-yaw={playerGroundPos?.yawRad} data-held={Boolean(partyPaused)} /><div data-testid="scene-suspension" data-suspended={Boolean(suspended)} /><div data-testid="camera-player-request" data-nonce={framePlayerNonce ?? 0} /><button
       type="button"
       data-testid="move-player-to-dungeon"
       disabled={!onGroundPick}
@@ -120,6 +137,7 @@ vi.mock('../World3DScene', () => ({
     >
       Move player to dungeon
     </button>
+    <button type="button" data-testid="report-facing" onClick={()=>onAvatarPositionChange?.(fixture.facingPose)}>Observed facing</button>
     <button type="button" data-testid="arrive-at-dungeon" onClick={() => onAvatarPositionChange?.({ xM: fixture.entrance.xM - 0.25, zM: fixture.entrance.zM, yM: 0 })}>Actual arrival</button>
     <button type="button" data-testid="pan-to-dungeon" onClick={() => onPositionChange?.(fixture.entrance.xM, fixture.entrance.zM)}>Pan camera</button>
     <button type="button" data-testid="stop-at-wall" onClick={() => { onAvatarPositionChange?.({ xM: 30, zM: 40, yM: 0 }); onAvatarMovementBlocked?.({ xM: 30, zM: 40 }); }}>Blocked arrival</button></>
@@ -146,7 +164,8 @@ vi.mock('../DungeonExpeditionOverlay', () => ({
 // These established chrome surfaces do not participate in doorway proximity and would otherwise
 // add unrelated timers and layout behavior to this focused component contract.
 vi.mock('../InWorldHUD', () => ({
-  default: ({onFramePlayer}: {onFramePlayer?: () => void}) => <div data-testid="in-world-hud">
+  default: ({onFramePlayer,onToggleLocaleMap}: {onFramePlayer?: () => void;onToggleLocaleMap?:()=>void}) => <div data-testid="in-world-hud">
+    <button type="button" data-testid="toggle-locale-map" onClick={onToggleLocaleMap}>Locale map</button>
     <button type="button" data-testid="frame-player" disabled={!onFramePlayer} onClick={onFramePlayer}>To Player</button>
   </div>,
 }));
@@ -172,7 +191,7 @@ vi.mock('../createGroundWorkerChunkLoader', () => ({
       },
       sites: [],
     }));
-    return Object.assign(loader, { dispose: vi.fn() });
+    return Object.assign(loader, { dispose: fixture.meshDispose });
   },
 }));
 
@@ -226,17 +245,27 @@ vi.mock('../../../systems/combat/fightInPlace/activeGroundCombatSession', () => 
 
 // The component still owns normal game-state dispatch. A static saved destination
 // deliberately differs from the live footfall reported by the scene stand-in.
-vi.mock('../../../state/GameContext', () => ({
+vi.mock('../../../state/GameContext', async (importOriginal) => ({
+  // Preserve the current committed-store context while replacing the public
+  // reader for this mounted fixture; no live provider or save is installed.
+  ...await importOriginal<typeof import('../../../state/GameContext')>(),
   useGameState: () => ({
     dispatch: fixture.dispatch,
     state: {
+      phase:GamePhase.PLAYING,
+      worldViewMode:'3d',
       isDevModeEnabled: false,
       isBroadsheetVisible: fixture.isBroadsheetVisible,
+      isMapVisible: fixture.isMapVisible,
+      isDevMenuVisible: fixture.isDevMenuVisible,
       activeConversation: fixture.conversationOpen ? fixture.conversation : null,
       isDialogueInterfaceOpen: fixture.isDialogueInterfaceOpen,
+      merchantModal: {isOpen: fixture.merchantOpen},
+      characterSheetModal: {isOpen:false},
+      isLoading: fixture.isLoading,
       worldSeed: 42,
       playerCell: { cellId: fixture.cellId },
-      playerGroundPos: null,
+      playerGroundPos: fixture.savedGroundPos,
       discoveredHiddenSites: [],
       discoveryLog: fixture.discoveryLog,
       worldforgeEncounterReceipts: [],
@@ -244,7 +273,7 @@ vi.mock('../../../state/GameContext', () => ({
       generatedNpcs: {},
       companions: {},
       worldBusinesses: fixture.worldBusinesses,
-      party: [],
+      party: fixture.party,
     },
   }),
 }));
@@ -264,6 +293,107 @@ vi.mock('../../../hooks/useWorldViewMode', () => ({
 // ============================================================================
 
 describe('World3DWrapper dungeon entry prompt', () => {
+  // Cold module transformation is setup, separate from bounded UI behavior.
+  beforeAll(async()=>{await import('../World3DWrapper');},30000);
+
+  it.each([undefined,1.1])('passes the saved facing %s through the normal Scene projection',async(yawRad)=>{
+    fixture.savedGroundPos={tileX:751,tileY:0,xM:30,zM:40,yM:0,yawRad};
+    const World3DWrapper=(await import('../World3DWrapper')).default;
+    render(<World3DWrapper entryPosition={{x:0,y:0,z:0}}/>);
+    const target=await screen.findByTestId('walking-target');
+    if(yawRad===undefined)expect(target).not.toHaveAttribute('data-yaw');
+    else expect(Number(target.getAttribute('data-yaw'))).toBe(yawRad);
+  });
+  it('saves a changed admitted facing at identical feet and restores it through the Scene boundary',async()=>{
+    fixture.savedGroundPos={tileX:751,tileY:0,xM:30,zM:40,yM:0,yawRad:.7};
+    const World3DWrapper=(await import('../World3DWrapper')).default;
+    const view=render(<World3DWrapper entryPosition={{x:0,y:0,z:0}}/>);
+    await screen.findByTestId('walking-target');
+    const clock=vi.spyOn(performance,'now').mockReturnValue(1000);
+    try{
+      fireEvent.click(screen.getByTestId('report-facing'));
+      fixture.dispatch.mockClear();clock.mockReturnValue(1150);
+      fixture.facingPose={...fixture.facingPose,yawRad:1.1};
+      fireEvent.click(screen.getByTestId('report-facing'));
+      const writes=fixture.dispatch.mock.calls.map(([action])=>action).filter(action=>action.type==='SET_PLAYER_GROUND_POS');
+      expect(writes).toHaveLength(1);
+      const saved=writes[0].payload.position;
+      expect(saved).toEqual({tileX:751,tileY:0,xM:30,zM:40,yM:0,yawRad:1.1});
+      fixture.dispatch.mockClear();clock.mockReturnValue(1300);
+      fixture.facingPose={...fixture.facingPose,yawRad:1.1+Math.PI*2};
+      fireEvent.click(screen.getByTestId('report-facing'));
+      expect(fixture.dispatch.mock.calls.some(([a])=>a.type==='SET_PLAYER_GROUND_POS')).toBe(false);
+      clock.mockReturnValue(1450);fixture.facingPose={...fixture.facingPose,yawRad:NaN};
+      fireEvent.click(screen.getByTestId('report-facing'));
+      expect(fixture.dispatch.mock.calls.some(([a])=>a.type==='SET_PLAYER_GROUND_POS')).toBe(false);
+      fixture.savedGroundPos=JSON.parse(JSON.stringify(saved));view.unmount();
+      render(<World3DWrapper entryPosition={{x:0,y:0,z:0}}/>);
+      expect(Number((await screen.findByTestId('walking-target')).getAttribute('data-yaw'))).toBe(1.1);
+    }finally{clock.mockRestore();}
+  });
+
+  it('restores UI from fresh ground without toggling the map or reusing an old walking capability',async()=>{
+    fixture.party=[createMockPlayerCharacter({id:'reader-owner'})];fixture.isMapVisible=true;
+    fixture.savedGroundPos={tileX:751,tileY:0,xM:30,zM:40,yM:0};
+    const source:LocaleMapSource={local:{seedPath:'wf:42/cell:751/local:0-0',bounds:{x:0,y:0,width:240/.3048,height:240/.3048},
+      terrain:{widthCells:2,heightCells:2}} as never};fixture.localeSource=source;
+    const scope={worldSeed:42,leaderId:'reader-owner',terrainRevision:2 as const,acceptedAddress:'null'},frameKey=groundReaderFrameKey(751,source)!;
+    writeGroundReaderBrowsing(sessionStorage,{version:1,scope,frameKey,showReader:true,camera:{view:{scale:.7,offsetX:17,offsetY:23},width:800,height:500}});
+    const seen:{request:ReturnType<typeof consumeMapDrillToGroundLocale>}={request:null};
+    const stop=subscribeGroundLocaleMap(()=>{seen.request=consumeMapDrillToGroundLocale();});
+    const World3DWrapper=(await import('../World3DWrapper')).default;
+    let view:ReturnType<typeof render>|undefined;
+    try{
+      view=render(<World3DWrapper entryPosition={{x:0,y:0,z:0}}/>);
+      await waitFor(()=>expect(seen.request?.source).toBe(source));
+      const first=seen.request!;expect(first.restoration).toEqual({frameKey});
+      expect(fixture.dispatch.mock.calls.some(([a])=>a.type==='TOGGLE_MAP_VISIBILITY')).toBe(false);
+      expect(screen.getByTestId('walking-target')).toHaveAttribute('data-held','true');
+      expect(screen.getByTestId('walking-target')).toHaveAttribute('data-x','30');
+      view.unmount();seen.request=null;const fresh={...source,local:{...source.local}};fixture.localeSource=fresh;
+      view=render(<World3DWrapper entryPosition={{x:0,y:0,z:0}}/>);
+      await waitFor(()=>expect(seen.request?.source).toBe(fresh));
+      const reloaded=seen.request as ReturnType<typeof consumeMapDrillToGroundLocale>;
+      expect(reloaded?.requestWalk).not.toBe(first.requestWalk);
+      expect(first.requestWalk(10,10)).toMatch(/no longer available/);
+      expect(fixture.savedGroundPos).toEqual({tileX:751,tileY:0,xM:30,zM:40,yM:0});
+      expect(fixture.discoveries).not.toHaveBeenCalled();expect(fixture.combat).not.toHaveBeenCalled();
+    }finally{view?.unmount();stop();consumeMapDrillToGroundLocale();}
+  },60000);
+
+  it('keeps a fresh explicit town opening ahead of saved reader restoration',async()=>{
+    fixture.party=[createMockPlayerCharacter({id:'reader-owner'})];fixture.isMapVisible=true;
+    fixture.localeSource={local:{seedPath:'wf:42/cell:751/local:0-0',bounds:{x:0,y:0,width:240/.3048,height:240/.3048},terrain:{widthCells:2,heightCells:2}} as never};
+    const scope={worldSeed:42,leaderId:'reader-owner',terrainRevision:2 as const,acceptedAddress:'null'};
+    writeGroundReaderBrowsing(sessionStorage,{version:1,scope,frameKey:groundReaderFrameKey(751,fixture.localeSource)!,showReader:true});
+    requestMapDrillToPlayerTown(7);
+    const World3DWrapper=(await import('../World3DWrapper')).default;
+    const view=render(<World3DWrapper entryPosition={{x:0,y:0,z:0}}/>);
+    try{
+      await screen.findByTestId('walking-target');expect(consumeMapDrillToGroundLocale()).toBeNull();
+      expect(consumeMapDrillToPlayerTown()).toEqual({wanted:true,burgId:7});
+      expect(fixture.dispatch.mock.calls.some(([a])=>a.type==='TOGGLE_MAP_VISIBILITY')).toBe(false);
+    }finally{view.unmount();consumeMapDrillToPlayerTown();}
+  },60000);
+  it.each(['classic','atlas'])('preserves accepted position on %s ground disposal instead of synthesizing grid coordinates',async route=>{
+    fixture.savedGroundPos={tileX:751,tileY:0,xM:30,zM:40,yM:0};
+    const saved=JSON.stringify(fixture.savedGroundPos);
+    const {buildAtlasGroundDrilldown}=await import('../../../systems/worldforge/leaf3d/atlasGroundDrilldown');
+    const receipt=route==='atlas'?buildAtlasGroundDrilldown({worldSeed:42,atlasCellId:751,
+      region:{seedPath:'42/region:751'} as never,
+      local:{seedPath:'42/region:751/local:100,200',bounds:{x:100,y:200,width:3000,height:3000},features:[{id:8,kind:'poi',x:201,y:300,data:{name:'Putivl — Gate 1'}}]} as never,
+      focus:{kind:'site',id:8,label:'Putivl — Gate 1',xFt:201,yFt:300},
+    }):undefined;
+    const World3DWrapper=(await import('../World3DWrapper')).default;
+    const view=render(<World3DWrapper entryPosition={{x:0,y:0,z:0}} atlasGroundDrilldown={receipt}/>);
+    await screen.findByTestId('move-player-to-dungeon');
+    fixture.setPosition.mockClear();fixture.dispatch.mockClear();fixture.meshDispose.mockClear();
+    view.unmount();
+    expect(fixture.meshDispose).toHaveBeenCalledOnce();
+    expect(fixture.setPosition).not.toHaveBeenCalled();
+    expect(fixture.dispatch).not.toHaveBeenCalledWith({type:'SET_PLAYER_GROUND_POS',payload:{position:null}});
+    expect(JSON.stringify(fixture.savedGroundPos)).toBe(saved);
+  });
   it('hands saved business names and depleted stock to the staged save-entry worker', async () => {
     const id = 'biz_burg_2_plot_60';
     fixture.worldBusinesses = { [id]: { id, name: 'The Grand Sanctum', stock: [{ itemId: 'ration', quantity: 0 }] } };
@@ -308,6 +438,108 @@ describe('World3DWrapper dungeon entry prompt', () => {
     view.rerender(<World3DWrapper entryPosition={{x:0,y:0,z:0}} />);
     await waitFor(()=>expect(screen.getByTestId('move-player-to-dungeon')).toBeEnabled());
   });
+  it('cancels an in-flight walk while inspecting the map without publishing hidden arrivals', async () => {
+    // Native Town Plan paused the clock but previously let a requested walk
+    // continue behind it. Preserve reached feet and require a new walk on close.
+    fixture.savedGroundPos={tileX:751,tileY:0,xM:30,zM:40,yM:0};
+    const World3DWrapper=(await import('../World3DWrapper')).default;
+    const view=render(<World3DWrapper entryPosition={{x:0,y:0,z:0}} />);
+    fireEvent.click(await screen.findByTestId('move-player-to-dungeon'));
+    expect(screen.getByTestId('walking-target')).toHaveAttribute('data-x','120');
+    const builds=fixture.generate.mock.calls.length,disposals=fixture.meshDispose.mock.calls.length;
+    fireEvent.click(screen.getByTestId('toggle-locale-map'));
+    expect(screen.getByTestId('locale-move-pane')).toBeInTheDocument();
+    fixture.isMapVisible=true;
+    view.rerender(<World3DWrapper entryPosition={{x:0,y:0,z:0}} />);
+    expect(screen.getByTestId('move-player-to-dungeon')).toBeDisabled();
+    expect(screen.getByTestId('walking-target')).toHaveAttribute('data-held','true');
+    expect(screen.getByTestId('scene-suspension')).toHaveAttribute('data-suspended','true');
+    expect(screen.queryByTestId('locale-move-pane')).not.toBeInTheDocument();
+    expect(screen.getByTestId('walking-target')).toHaveAttribute('data-x','30');
+    expect(screen.getByTestId('walking-target')).toHaveAttribute('data-z','40');
+    const actions=fixture.dispatch.mock.calls.length,discoveries=fixture.discoveries.mock.calls.length,encounters=fixture.combat.mock.calls.length;
+    fireEvent.click(screen.getByTestId('arrive-at-dungeon'));
+    fireEvent.click(screen.getByTestId('pan-to-dungeon'));
+    expect(fixture.dispatch.mock.calls.length).toBe(actions);
+    expect(fixture.discoveries.mock.calls.length).toBe(discoveries);
+    expect(fixture.combat.mock.calls.length).toBe(encounters);
+    fixture.isMapVisible=false;
+    view.rerender(<World3DWrapper entryPosition={{x:0,y:0,z:0}} />);
+    expect(screen.getByTestId('move-player-to-dungeon')).toBeEnabled();
+    expect(screen.getByTestId('walking-target')).toHaveAttribute('data-x','30');
+    expect(screen.getByTestId('walking-target')).toHaveAttribute('data-z','40');
+    expect(screen.getByTestId('scene-suspension')).toHaveAttribute('data-suspended','false');
+    expect(fixture.generate.mock.calls.length).toBe(builds);
+    expect(fixture.meshDispose.mock.calls.length).toBe(disposals);
+  });
+
+  it('holds the existing resident scene while the developer menu holds world time, then resumes the same source', async () => {
+    fixture.savedGroundPos={tileX:751,tileY:0,xM:30,zM:40,yM:0,yawRad:1.1};
+    const World3DWrapper=(await import('../World3DWrapper')).default;
+    const view=render(<World3DWrapper entryPosition={{x:0,y:0,z:0}} />);
+    await screen.findByTestId('scene-suspension');
+    expect(screen.getByTestId('scene-suspension')).toHaveAttribute('data-suspended','false');
+    const builds=fixture.generate.mock.calls.length,disposals=fixture.meshDispose.mock.calls.length;
+    const time=fixture.gameTime.toISOString(),feet={...fixture.savedGroundPos};
+    const actions=fixture.dispatch.mock.calls.length;
+    fixture.isDevMenuVisible=true;
+    view.rerender(<World3DWrapper entryPosition={{x:0,y:0,z:0}} />);
+    expect(screen.getByTestId('scene-suspension')).toHaveAttribute('data-suspended','true');
+    fixture.isDevMenuVisible=false;
+    view.rerender(<World3DWrapper entryPosition={{x:0,y:0,z:0}} />);
+    expect(screen.getByTestId('scene-suspension')).toHaveAttribute('data-suspended','false');
+    expect(fixture.generate.mock.calls.length).toBe(builds);
+    expect(fixture.meshDispose.mock.calls.length).toBe(disposals);
+    expect(fixture.dispatch.mock.calls.length).toBe(actions);
+    expect(fixture.gameTime.toISOString()).toBe(time);
+    expect(fixture.savedGroundPos).toEqual(feet);
+    expect(screen.getByTestId('walking-target')).toHaveAttribute('data-yaw','1.1');
+  });
+
+  it('opens retained Local inspection paused and queues only a confirmed same-session walk after close',async()=>{
+    fixture.savedGroundPos={tileX:751,tileY:0,xM:30,zM:40,yM:0};
+    fixture.localeSource={local:{seedPath:'wf:42/cell:751/local:0-0',bounds:{x:0,y:0,width:240/.3048,height:240/.3048}} as never};
+    const World3DWrapper=(await import('../World3DWrapper')).default;
+    const view=render(<World3DWrapper entryPosition={{x:0,y:0,z:0}}/>);
+    await screen.findByTestId('move-player-to-dungeon');
+    fireEvent.click(screen.getByTestId('toggle-locale-map'));
+    expect(fixture.dispatch).toHaveBeenLastCalledWith({type:'TOGGLE_MAP_VISIBILITY'});
+    const request=consumeMapDrillToGroundLocale();expect(request?.source).toBe(fixture.localeSource);
+    if(!request)throw Error('missing source inspector');
+    expect(request.requestWalk(120/.3048,160/.3048)).toMatch(/map/i);
+    fixture.isMapVisible=true;view.rerender(<World3DWrapper entryPosition={{x:0,y:0,z:0}}/>);
+    const before=fixture.dispatch.mock.calls.length;
+    expect(request.requestWalk(120/.3048,160/.3048)).toBeUndefined();
+    expect(fixture.dispatch.mock.calls.length).toBe(before);
+    expect(screen.getByTestId('walking-target')).toHaveAttribute('data-x','30');
+    expect(screen.getByTestId('move-player-to-dungeon')).toBeDisabled();
+    fixture.isMapVisible=false;view.rerender(<World3DWrapper entryPosition={{x:0,y:0,z:0}}/>);
+    await waitFor(()=>expect(Number(screen.getByTestId('walking-target').getAttribute('data-x'))).toBeCloseTo(120));
+    expect(Number(screen.getByTestId('walking-target').getAttribute('data-z'))).toBeCloseTo(160);
+    view.unmount();expect(request.requestWalk(120/.3048,160/.3048)).toMatch(/no longer|unavailable/i);
+  });
+
+  it.each(['merchant', 'loading'])('holds player movement during %s admission and restores it afterward', async kind => {
+    fixture.merchantOpen = kind === 'merchant';
+    fixture.isLoading = kind === 'loading';
+    const World3DWrapper = (await import('../World3DWrapper')).default;
+    const view = render(<World3DWrapper entryPosition={{x: 0, y: 0, z: 0}} />);
+    expect(await screen.findByTestId('move-player-to-dungeon')).toBeDisabled();
+    // The renderer may still observe a held body. Those fresh observations
+    // must not become a walk, discovery, encounter or saved arrival.
+    const actionsBefore = fixture.dispatch.mock.calls.length;
+    const discoveriesBefore = fixture.discoveries.mock.calls.length;
+    const encountersBefore = fixture.combat.mock.calls.length;
+    fireEvent.click(screen.getByTestId('arrive-at-dungeon'));
+    expect(fixture.dispatch.mock.calls.length).toBe(actionsBefore);
+    expect(fixture.discoveries.mock.calls.length).toBe(discoveriesBefore);
+    expect(fixture.combat.mock.calls.length).toBe(encountersBefore);
+    expect(screen.queryByTestId('dungeon-entry-prompt')).not.toBeInTheDocument();
+    fixture.merchantOpen = false;
+    fixture.isLoading = false;
+    view.rerender(<World3DWrapper entryPosition={{x: 0, y: 0, z: 0}} />);
+    await waitFor(() => expect(screen.getByTestId('move-player-to-dungeon')).toBeEnabled());
+  });
   it('blocks the retained walking callback while reading and restores it on close', async () => {
     fixture.isBroadsheetVisible=true;
     const World3DWrapper=(await import('../World3DWrapper')).default;
@@ -328,6 +560,11 @@ describe('World3DWrapper dungeon entry prompt', () => {
     else {expect(prompt).toHaveTextContent('Dungeon Entrance');expect(prompt).not.toHaveTextContent('Temple of the Morning');}
   });
   beforeEach(() => {
+    sessionStorage.clear();fixture.party=[];
+    fixture.localeSource=null;
+    consumeMapDrillToGroundLocale();
+    fixture.savedGroundPos=null;fixture.facingPose={xM:30,zM:40,yM:0,yawRad:.7};
+    fixture.meshDispose.mockClear();
     fixture.dispatch.mockClear();
     fixture.groundFactory.mockClear();
     fixture.worldBusinesses = {};
@@ -337,6 +574,8 @@ describe('World3DWrapper dungeon entry prompt', () => {
     fixture.combat.mockClear();
     fixture.gameTime = new Date('2026-07-19T12:00:00.000Z');
     fixture.isBroadsheetVisible = false;
+    fixture.isMapVisible = false;
+    fixture.isDevMenuVisible = false;
     fixture.conversationOpen = false;
     fixture.isDialogueInterfaceOpen = false;
     fixture.cellId = 751;

@@ -147,6 +147,10 @@ export function createPlayerCameraSightline(getScene: () => THREE.Scene | null,
       else if (object.name.startsWith('world3d:companion:')) companions.set(object.name.slice('world3d:companion:'.length), object);
       if (object.name === 'world3d:site-building' || object.name === 'world3d:decks'
         || object.name === 'world3d:terrain' || object.name === 'world3d:roads'
+        // Excavated rooms replace the heightfield with these actual voxel
+        // slabs. Their walls and ceilings must constrain both indoor framing
+        // and live orbit; the discarded surface cannot stand in for them.
+        || object.name === 'world3d:volumeBubble'
         // The played Dragon doorway was hidden by a real overturned barrel.
         // Include its rendered prop batch; keep the barrel and its source intact.
         || object.name === 'ground-props') {

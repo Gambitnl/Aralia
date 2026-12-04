@@ -9,8 +9,8 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 04/11/2026, 22:17:11
- * Dependents: components/World3D/GroundFurnishingContext.ts, components/World3D/InteriorOccupants.tsx, components/World3D/World3DScene.tsx, components/World3D/World3DWrapper.tsx
+ * Last Sync: 07/11/2026, 04:54:01
+ * Dependents: components/World3D/GroundFurnishingContext.ts, components/World3D/InteriorOccupants.tsx, components/World3D/World3DScene.tsx, components/World3D/World3DWrapper.tsx, components/World3D/counterKeeperContact.ts, components/World3D/physicalMerchantAccess.ts, components/World3D/useResidentMarketLife.ts
  * Imports: 12 files
  *
  * MULTI-AGENT SAFETY:
@@ -42,9 +42,21 @@ export interface ResidentPick {
   activity: string;
   /** Current street-body ownership, supplied only by its live route sampler. */
   streetOwned?: boolean;
+  /** Civic source of this live keeper's attended counter, not a shop alias. */
+  marketStall?: {sourceId:string;visitId:string};
 }
 /** Reads the current body, not its old position when the profile was opened. */
 export type ReadResidentPick = () => ResidentPick | null;
+
+/** Necessary proximity for a truthful Meet prompt, never interaction permission.
+ * The existing room, source, path and alive checks still run on selection.
+ * Read accepted body feet: camera position and schedule targets grant no reach. */
+export function residentWithinContactRange(pick:Pick<ResidentPick,'pose'>|null,player:AvatarFootfall|null|undefined):boolean {
+  if(!pick||!player||![pick.pose.xM,pick.pose.yM,pick.pose.zM,player.xM,player.yM,player.zM].every(Number.isFinite))return false;
+  return Math.abs(player.yM-pick.pose.yM)<=.75
+    &&Math.hypot(player.xM-pick.pose.xM,player.zM-pick.pose.zM)<=2.5;
+}
+
 
 export function residentMemberIndex(visit: TownBuildingVisit, memberId: string): number {
   return visit.household?.members.findIndex((_, index) => householdMemberIdentity(visit.household!, index) === memberId) ?? -1;
@@ -112,6 +124,26 @@ export function residentReachError(visit: TownBuildingVisit, pick: ResidentPick 
   if (access?.spaceVisit && /^wf-plot-\d+-(\d+)$/.exec(pick.siteId)?.[1] !== String(access.spaceVisit.plot.id))
     return 'This resident has moved. Meet them where they are now.';
   if (!player || ![player.xM, player.zM, player.yM, pick.pose.xM, pick.pose.zM, pick.pose.yM].every(Number.isFinite)) return 'Wait until your character arrives.';
+  if(pick.marketStall){
+    const identity=/^burg:(\d+):ward:(\d+):stall:(\d+)$/.exec(pick.marketStall.sourceId);
+    const town=access?.ground.townPlans?.find(t=>t.burgId===Number(identity?.[1]));
+    const features=identity?town?.plan.civicGrounds?.filter(g=>g.civicKind==='plaza'&&g.setPiece==='market'&&g.wardIndex===Number(identity[2]))
+      .flatMap(g=>g.features[Number(identity[3])]?.kind==='stall'?[g.features[Number(identity[3])]]:[]):undefined;
+    const polygon=features?.length===1?features[0].polygon:null,bounds=access?.ground.boundsFeet;
+    if(!polygon||polygon.length!==4||!bounds||!access)return 'This market counter could not be verified.';
+    const mid=[(polygon[2][0]+polygon[3][0])/2,(polygon[2][1]+polygon[3][1])/2];
+    const back=[(polygon[0][0]+polygon[1][0])/2,(polygon[0][1]+polygon[1][1])/2];
+    const dx=mid[0]-back[0],dz=mid[1]-back[1],length=Math.hypot(dx,dz);
+    if(!(length>0))return 'This market counter could not be verified.';
+    // Talk/trade happens across the actual counter, from its public aisle.
+    // Requiring a walk through the solid booth would make every honest stall
+    // inaccessible. The customer still needs a clear route to its front.
+    const front={xM:(mid[0]-bounds.x)*.3048+dx/length*.75,zM:(mid[1]-bounds.y)*.3048+dz/length*.75};
+    if(Math.abs(player.yM-pick.pose.yM)>.75)return 'Move to the same level to meet this resident.';
+    if(Math.hypot(player.xM-front.xM,player.zM-front.zM)>2.5)return 'Approach the public front of this market counter.';
+    if(resolveGroundWalk(access.ground,player,front,access.openDoors).blocked)return 'Move into the open aisle to meet this keeper.';
+    return null;
+  }
   if (pick.streetOwned) {
     // Speaking outside does not require entering somebody's home. Preserve the
     // same physical reach and require an unobstructed native walking path, so

@@ -32,8 +32,8 @@ import { Vector3 } from 'three';
 import { registerAllParts } from '@/systems/entities3d/parts';
 import { generateEntityBlueprint } from '@/systems/entities3d/generateEntityBlueprint';
 import { recipeFromOccupant } from '@/systems/entities3d/recipeFromOccupant';
-import { assembleEntity, gameBodyOptions } from '@/systems/entities3d/three/assembleEntity';
-import { standingBodyHeight, standingBodyFootprint, type StandingBodyFootprint } from './standingBodyHeight';
+import { assembleEntity, gameGarmentOptions } from '@/systems/entities3d/three/assembleEntity';
+import { measureStandingBodyEnvelope, type StandingBodyFootprint } from './standingBodyHeight';
 import { isWebGpuWorldEnabled } from './webgpuWorldFlag';
 import { adaptWorldEntityForWebGpu } from './worldEntityGpu';
 import type { LocomotionState } from '@/systems/entities3d/three/gaits';
@@ -84,9 +84,14 @@ const OccupantFigure: React.FC<OccupantFigureProps> = ({
   // Skinned by default (skeleton pivot flip 2026-08-18).
   const handle = useMemo(
     () => {
-      const assembled = assembleEntity(blueprint, { resolutionScale: 0.5, fieldUpdateHz: 3, ...gameBodyOptions(blueprint) });
+      const webGpu = isWebGpuWorldEnabled();
+      const assembled = assembleEntity(blueprint, {
+        resolutionScale: 0.5,
+        fieldUpdateHz: 3,
+        ...gameGarmentOptions(blueprint, { nearLod: true, webGpu }),
+      });
       // ADR 0009 step 2: the WebGPU world rebuilds the GLSL toon materials.
-      if (isWebGpuWorldEnabled()) adaptWorldEntityForWebGpu(assembled.group);
+      if (webGpu) adaptWorldEntityForWebGpu(assembled.group);
       return assembled;
     },
     [blueprint],
@@ -111,11 +116,15 @@ const OccupantFigure: React.FC<OccupantFigureProps> = ({
     measurement.since+=Number.isFinite(delta)?Math.max(0,delta):0;
     if(onBodySpace&&(measurement.handle!==handle||measurement.since>=.5)){
       const fresh=measurement.handle!==handle;
-      const measured=standingBodyFootprint(handle.group,fresh),height=standingBodyHeight(handle.group);
-      if(measured&&height){
+      // Refresh the actual posed skin on the existing half-second cadence.
+      // A cached idle box must not let a detailed resident pass where its
+      // walking limbs cannot. This keeps the old growing-envelope policy;
+      // continuous pose admission and complete gait clearance remain separate.
+      const measured=measureStandingBodyEnvelope(handle.group,!fresh&&measurement.footprint
+        ?{radiusM:measurement.radiusM,heightM:measurement.heightM,footprint:measurement.footprint}:undefined);
+      if(measured){
         const old=fresh?null:measurement.footprint;
-        const footprint=old?{...measured,minXM:Math.min(old.minXM,measured.minXM),maxXM:Math.max(old.maxXM,measured.maxXM),minZM:Math.min(old.minZM,measured.minZM),maxZM:Math.max(old.maxZM,measured.maxZM)}:measured;
-        const radiusM=Math.max(fresh?0:measurement.radiusM,measured.radiusM),heightM=Math.max(fresh?0:measurement.heightM,height);
+        const {radiusM,heightM,footprint}=measured;
         if(fresh||!old||radiusM>measurement.radiusM+1e-4||heightM>measurement.heightM+1e-4||footprint.minXM<old.minXM||footprint.maxXM>old.maxXM||footprint.minZM<old.minZM||footprint.maxZM>old.maxZM)onBodySpace({radiusM,heightM,footprint});
         measurement.handle=handle;measurement.radiusM=radiusM;measurement.heightM=heightM;measurement.footprint=footprint;
       }

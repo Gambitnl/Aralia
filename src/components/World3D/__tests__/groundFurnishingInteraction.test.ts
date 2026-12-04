@@ -2,7 +2,7 @@
  * or merely because its position was selected as a walking destination. */
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { furnishingReachError, type FurnishingPick } from '../groundFurnishingInteraction';
+import { sameAvatarFootfall, furnishingReachError, type FurnishingPick } from '../groundFurnishingInteraction';
 import type { BlueprintPlan } from '../../../systems/worldforge/interior/blueprintTypes';
 import { buildInteriorParts } from '../../../systems/worldforge/bridge/interiorParts';
 import { generateBuilding } from '../../../systems/worldforge/interior/generateBuilding';
@@ -73,4 +73,27 @@ describe('physical furnishing reach', () => {
         .toMatchObject({ kind: identity.kind, roomId: identity.roomId });
     }
   });
+});
+
+describe('same admitted avatar footfall',()=>{
+ const at={xM:10,yM:2,zM:20};
+ it('detects a real turn at unchanged XYZ and preserves a complete-turn equivalent',()=>{
+  expect(sameAvatarFootfall({...at,yawRad:.3},{...at,yawRad:.4})).toBe(false);
+  expect(sameAvatarFootfall({...at,yawRad:.3},{...at,yawRad:.3+Math.PI*2})).toBe(true);
+ });
+ it('does not invent a facing for legacy observations',()=>{
+  expect(sameAvatarFootfall(at,{...at})).toBe(true);
+  expect(sameAvatarFootfall(at,{...at,yawRad:0})).toBe(false);
+  expect(sameAvatarFootfall({...at,yawRad:0},at)).toBe(false);
+ });
+ it('retains the existing millimeter positional tolerance including height',()=>{
+  expect(sameAvatarFootfall(at,{...at,xM:10.0005})).toBe(true);
+  expect(sameAvatarFootfall(at,{...at,xM:10.002})).toBe(false);
+  expect(sameAvatarFootfall(at,{...at,yM:2.002})).toBe(false);
+ });
+ it('does not call a missing or malformed observation the same accepted pose',()=>{
+  expect(sameAvatarFootfall(null,at)).toBe(false);
+  expect(sameAvatarFootfall({...at,yawRad:NaN},{...at,yawRad:NaN})).toBe(false);
+  expect(sameAvatarFootfall({...at,xM:Infinity},at)).toBe(false);
+ });
 });

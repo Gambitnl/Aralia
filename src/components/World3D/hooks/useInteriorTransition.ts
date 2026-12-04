@@ -15,7 +15,7 @@
 // @dependencies-end
 
 import {companionDungeonRiskError} from '../../../systems/companions/companionSiteRisk';
-import { validateDungeonExplorationPosition } from '../../../systems/worldforge/dungeon/world/dungeonExplorationResume';
+import { dungeonRememberedSourceMatches, validateDungeonExplorationPosition } from '../../../systems/worldforge/dungeon/world/dungeonExplorationResume';
 import { useCallback, useState } from 'react';
 import {generateDungeonForIdentity} from '../../../systems/worldforge/dungeon/world/deriveIdentity';
 import { useGameState } from '../../../state/GameContext';
@@ -114,13 +114,18 @@ export function useInteriorTransition({
       const position = record?.progress.activeVisit;
       if (!record || !position) return null;
       const entry = {identity:record.identity, entranceKind:position.entranceKind,
-        plan:generateDungeonForIdentity(record.identity, position.returnContext.worldSeed), returnContext:position.returnContext};
+        plan:generateDungeonForIdentity(record.identity, position.returnContext.worldSeed,record.source),
+        source:record.source, returnContext:position.returnContext};
       if (!validateDungeonExplorationPosition(record, entry)) throw new Error('Saved dungeon footing is unavailable in its source plan.');
       return entry;
     }
     if (resume.returnContext.worldSeed !== state.worldSeed) throw new Error('Dungeon combat return belongs to another world.');
-    return {identity: resume.rootIdentity, entranceKind: resume.entranceKind,
-      plan: generateDungeonForIdentity(resume.rootIdentity, resume.returnContext.worldSeed), returnContext: resume.returnContext};
+    const source=state.dungeonExpeditions?.[resume.rootIdentity.dungeonId]?.source;
+    const entry={identity: resume.rootIdentity, entranceKind: resume.entranceKind,source,
+      plan: generateDungeonForIdentity(resume.rootIdentity, resume.returnContext.worldSeed,source), returnContext: resume.returnContext};
+    const record=state.dungeonExpeditions?.[resume.rootIdentity.dungeonId];
+    if (record && !dungeonRememberedSourceMatches(record,entry)) throw Error('Saved dungeon geography no longer matches this journey.');
+    return entry;
   });
   const [dungeonEntryError, setDungeonEntryError] = useState<string | null>(null);
 
@@ -165,6 +170,7 @@ export function useInteriorTransition({
         : { xM: lastGroundXZ.current.x, zM: lastGroundXZ.current.z };
 
     try {
+      const previous=state.dungeonExpeditions?.[entrance.id];
       const entry = createDungeonEntry(entrance, {
         worldSeed: state.worldSeed ?? 42,
         cellId: state.playerCell?.cellId ?? entrance.cellId,
@@ -173,14 +179,18 @@ export function useInteriorTransition({
         xM: origin.xM,
         zM: origin.zM,
         ...('yM' in origin ? { yM: origin.yM } : {}),
-      });
+      }, previous?.source, previous===undefined);
+      if (previous && !dungeonRememberedSourceMatches(previous,entry)) {
+        throw Error('Saved dungeon geography no longer matches this journey. Your discoveries have been preserved.');
+      }
 
       // A travel promise is not agreement to a new danger. Check the current
       // person's answer before mounting or persisting this expedition.
       const concern = companionDungeonRiskError(state, entry.identity);
       if (concern) { setDungeonEntryError(concern); return; }
       // Persist entry to GameState only after generation succeeds
-      dispatch({ type: 'DUNGEON_ENTERED', payload: { identity: entry.identity } });
+      dispatch({ type: 'DUNGEON_ENTERED', payload: { identity: entry.identity,
+        ...(entry.source ? {source:entry.source} : {}) } });
       setDungeonEntryError(null);
       setActiveDungeonEntry(entry);
     } catch (error) {

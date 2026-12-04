@@ -11,9 +11,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 29/10/2026, 01:49:01
- * Dependents: components/World3D/GroundAgents.tsx
- * Imports: 3 files
+ * Last Sync: 08/11/2026, 14:09:13
+ * Dependents: components/World3D/GroundAgents.tsx, components/World3D/measureEntranceResidents.ts
+ * Imports: 4 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -83,6 +83,17 @@ export interface CrowdInstance {
 
 /** Last-seen position + facing per occupant, kept by the caller across ticks. */
 export type HeadingMemory = Map<number, { x: number; z: number; yaw: number }>;
+
+/** Physical residents advance mesh phase from accepted distance, never the
+ * schedule clock. The bake supplies cadence and the caller applies its actual
+ * world scale to speed. Preview-only clock interpolation remains below. */
+export function crowdWalkPhaseAtDistance(distanceM:number,worldSpeedMps:number,cycleHz:number,phaseOffset=0):number {
+  if(![distanceM,worldSpeedMps,cycleHz,phaseOffset].every(Number.isFinite)||distanceM<0||worldSpeedMps<=0||cycleHz<=0)
+    throw new RangeError('Crowd gait phase requires finite accepted distance and positive measured speed/cadence');
+  const cycles=distanceM*cycleHz/worldSpeedMps+phaseOffset;
+  if(!Number.isFinite(cycles))throw new RangeError('Crowd gait cycle calculation overflowed');
+  return 1+Math.floor((((cycles%1)+1)%1)*CROWD_WALK_PHASES);
+}
 
 const WALK_CYCLE_HZ = 1.9;
 

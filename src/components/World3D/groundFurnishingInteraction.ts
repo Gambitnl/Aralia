@@ -6,8 +6,8 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 01/11/2026, 17:09:18
- * Dependents: components/World3D/GroundFurnishingContext.ts, components/World3D/NearbyBuildingDoor.tsx, components/World3D/NearbyFurnishing.tsx, components/World3D/World3DScene.tsx, components/World3D/World3DWrapper.tsx, components/World3D/groundDoorInteraction.ts, components/World3D/groundResidentInteraction.ts, components/World3D/libraryReadingAccess.ts, components/World3D/publicBuildingDiscovery.ts, components/World3D/publicSeatRest.tsx, components/World3D/templeDedication.tsx, components/World3D/workbenchAccess.ts
+ * Last Sync: 08/11/2026, 09:03:31
+ * Dependents: components/World3D/GroundFurnishingContext.ts, components/World3D/InteriorOccupants.tsx, components/World3D/NearbyBuildingDoor.tsx, components/World3D/NearbyFurnishing.tsx, components/World3D/PlayerAvatar.tsx, components/World3D/World3DScene.tsx, components/World3D/World3DWrapper.tsx, components/World3D/doorSourceObservation.ts, components/World3D/groundDoorInteraction.ts, components/World3D/groundResidentInteraction.ts, components/World3D/libraryReadingAccess.ts, components/World3D/physicalMerchantAccess.ts, components/World3D/publicBuildingDiscovery.ts, components/World3D/publicSeatRest.tsx, components/World3D/templeDedication.tsx, components/World3D/useBuildingEntranceReview.ts, components/World3D/workbenchAccess.ts
  * Imports: 5 files
  *
  * MULTI-AGENT SAFETY:
@@ -23,7 +23,22 @@ import type {DoorBodies} from './doorBodyClearance';
 import type { SitePart } from '../../systems/worldforge/bridge/interiorParts';
 import type { SiteGroupTransform } from '../../systems/worldforge/bridge/sitePartTransform';
 
-export type AvatarFootfall = { xM: number; zM: number; yM: number };
+/** Optional facing is the body heading admitted by walking, not a camera yaw. */
+export type AvatarFootfall = { xM: number; zM: number; yM: number; yawRad?:number };
+
+/** Save throttling and stationary layout checks compare the admitted heading
+ * as well as feet. Unknown legacy facing stays unknown; a complete rotation
+ * represents the same direction. Invalid measurements are never equal poses. */
+export function sameAvatarFootfall(before:AvatarFootfall|null|undefined,after:AvatarFootfall):boolean {
+  if(!before||![before.xM,before.yM,before.zM,after.xM,after.yM,after.zM].every(Number.isFinite)
+    ||before.yawRad!==undefined&&!Number.isFinite(before.yawRad)
+    ||after.yawRad!==undefined&&!Number.isFinite(after.yawRad))return false;
+  if(Math.hypot(before.xM-after.xM,before.yM-after.yM,before.zM-after.zM)>.001)return false;
+  if(before.yawRad===undefined||after.yawRad===undefined)return before.yawRad===after.yawRad;
+  const angle=before.yawRad-after.yawRad;
+  return Math.abs(Math.atan2(Math.sin(angle),Math.cos(angle)))<=1e-5;
+}
+
 export type FurnishingPick = { siteId: string; part: SitePart; transform: SiteGroupTransform;
   /** Scene-owned live ledger, read after async source checks. Never saved or
    * interpreted as room consent; an unmounted scene returns null. */

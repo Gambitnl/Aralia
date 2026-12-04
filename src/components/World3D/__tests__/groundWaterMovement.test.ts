@@ -76,4 +76,21 @@ describe('grounded source-water movement', () => {
     expect(result.zM).toBeGreaterThan(4.4); expect(result.zM).toBeLessThan(4.8);
     expect(result.spentMovementM).toBeCloseTo(2); expect(result.water.mode).toBe('wading');
   });
+  for(const water of [-1,.4])it('uses the oriented measured body at a real opening, water '+water,()=>{
+    const g=ground(water),from=Object.freeze({xM:19,zM:10,yM:0}),target={xM:21,zM:10};
+    g.buildings=[{id:'doorway',xM:20,zM:10,cornersM:[{x:18,z:8},{x:22,z:8},{x:22,z:12},{x:18,z:12}],
+      parts:[-1,1].map(sign=>({x:0,z:sign*.9,w:.2,d:1,h:3,baseY:0,colorHex:'#654321'}))}] as GroundWorld['buildings'];
+    const footprint={minXM:-.45,maxXM:.45,minZM:-.1,maxZM:.1,yawRad:0},measured={radiusM:Math.hypot(.45,.1),footprint};
+    const before=JSON.stringify(g),budget=water>0?4:2,standing={...profile,standingHeightM:1.7};
+    const sideways=resolveGroundWaterWalk(g,from,target,budget,standing,undefined,undefined,measured);
+    expect(sideways.blocked).toBe(false);expect(sideways.xM).toBeCloseTo(21);expect(sideways.spentMovementM).toBeCloseTo(budget);
+    const broad=resolveGroundWaterWalk(g,from,target,budget,standing,undefined,undefined,{...measured,footprint:{...footprint,yawRad:Math.PI/2}});
+    expect(broad.blocked).toBe(true);expect(broad.xM).toBeLessThan(20);expect(broad.yM).toBe(0);
+    const carried=resolveGroundWaterWalk(g,from,target,budget,standing,undefined,undefined,{radiusM:.7,footprint:{...footprint,maxZM:.5}});
+    expect(carried.blocked).toBe(true);expect(carried.xM).toBeLessThan(20);
+    const accepted=Object.freeze({...from,yM:.12});
+    expect(resolveGroundWaterWalk(g,accepted,accepted,0,standing,undefined,undefined,measured)).toMatchObject({...accepted,spentMovementM:0});
+    expect(JSON.stringify(g)).toBe(before);expect(from).toEqual({xM:19,zM:10,yM:0});
+  });
+
 });

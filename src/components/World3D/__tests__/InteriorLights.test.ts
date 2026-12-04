@@ -22,6 +22,7 @@ import { sunFloorPatch } from '@/systems/world3d/interiorDaylight';
 import { chunkOriginWorld } from '@/systems/world3d/coords';
 import { worldToScene, type SceneOrigin } from '@/systems/world3d/sceneOrigin';
 import type { LoadedChunk } from '@/systems/world3d/types';
+import { siteDoorKey } from '@/systems/worldforge/bridge/sitePartTransform';
 
 interface OracleSite {
   localX: number;
@@ -308,5 +309,57 @@ describe('InteriorLightingCache collects only the chunks that are new (GG-606)',
     expect(moved).toEqual(collectInteriorLighting([a, b2], origin));
     cache.collect([a, b2], { x: 0, z: 0 });
     expect(cache.lastBuilt).toEqual(['0|0', '1|0']);
+  });
+});
+
+describe('actual open doors in interior bounce lighting', () => {
+  const origin = { x: 0, z: 0 };
+  const site = { localX: 0, localZ: 0, surfaceY: 0, rotationY: 0, doorZSign: -1 };
+  const floor = { x: 0, z: 0, w: 6, d: 4, h: .1, baseY: -.1, colorHex: '#9a8a72', walkSurface: 'floor' };
+  const door = { x: 0, z: 2.15, w: 1.2, d: .06, h: 2.1, baseY: 0, colorHex: '#65462f',
+    door: { id: 'entry', level: 0, index: 0, axis: 'x' as const, swingX: 0, swingZ: 0 } };
+
+  it.each([[0, -1], [0, 1], [Math.PI / 3, -1], [-2.1, 1]])('admits exterior door daylight without a glowing pane (yaw %s, sign %s)', (rotationY, doorZSign) => {
+    const chunk = makeChunk(0, 0, { ...site, rotationY, doorZSign }, [floor, door], { litHours: Array(24).fill(true) });
+    const before = JSON.stringify(chunk), open = new Set([siteDoorKey('test-site', door)]);
+    expect(collectInteriorLighting([chunk], origin, new Set()).apertures).toHaveLength(0);
+    const lighting = collectInteriorLighting([chunk], origin, open);
+    expect(lighting.apertures).toHaveLength(1);
+    const aperture = lighting.apertures[0];
+    expect(scenePatchFor(aperture, { direction: [aperture.nx, 1, aperture.nz], sunColor: 0xffffff, sunIntensity: 1 })).not.toBeNull();
+    expect(lighting.windows).toHaveLength(0);
+    expect(JSON.stringify(chunk)).toBe(before);
+  });
+
+  it('retains the real pane emitter when an open door adds a second daylight aperture', () => {
+    const pane = { x: -1.5, z: 2.15, w: 1, d: .04, h: 1.2, baseY: .9, colorHex: '#2f3a4d', lightRole: 'window' };
+    const chunk = makeChunk(0, 0, site, [floor, door, pane], { litHours: Array(24).fill(true) });
+    const closed = collectInteriorLighting([chunk], origin, new Set());
+    const opened = collectInteriorLighting([chunk], origin, new Set([siteDoorKey('test-site', door)]));
+    expect(opened.apertures).toHaveLength(2);
+    expect(opened.windows).toEqual(closed.windows);
+    expect(opened.windows).toHaveLength(1);
+  });
+
+  it('keeps an open internal bedroom door from becoming an outdoor aperture', () => {
+    const inner = { ...door, z: 0 };
+    const chunk = makeChunk(0, 0, site, [floor, inner]);
+    expect(collectInteriorLighting([chunk], origin, new Set([siteDoorKey('test-site', inner)])).apertures).toHaveLength(0);
+  });
+
+  it('rebuilds only the changed door chunk and ignores unrelated or equivalent open sets', () => {
+    const a = makeChunk(0, 0, site, [floor, door], { id: 'a' });
+    const b = makeChunk(1, 0, site, [floor, door], { id: 'b' });
+    const cache = new InteriorLightingCache();
+    const closed = cache.collect([a, b], origin, new Set());
+    const open = cache.collect([a, b], origin, new Set([siteDoorKey('a', door)]));
+    expect(cache.lastBuilt).toEqual(['0|0']);
+    expect(open.apertures).toHaveLength(1);
+    expect(open.shells[1]).toBe(closed.shells[1]);
+    const equivalent = cache.collect([a, b], origin, new Set([siteDoorKey('a', door), 'elsewhere']));
+    expect(cache.lastBuilt).toEqual([]);
+    expect(equivalent.apertures[0]).toBe(open.apertures[0]);
+    expect(cache.collect([a, b], origin, new Set()).apertures).toHaveLength(0);
+    expect(cache.lastBuilt).toEqual(['0|0']);
   });
 });

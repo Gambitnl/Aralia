@@ -37,6 +37,28 @@ class FakeWorker {
 }
 
 describe('createGroundWorkerChunkLoader', () => {
+  it('snapshots an optional source key across worker death and replay without adding it to legacy requests', async () => {
+    class RecordingWorker extends FakeWorker {
+      sent: Array<{type:string;id?:number;resolution?:number;treeSourceKey?:string}> = [];
+      postMessage(message:typeof this.sent[number]) { this.sent.push(message); }
+    }
+    const workers:RecordingWorker[]=[],options={treeSourceKey:'source:original'};
+    const loader=createGroundWorkerChunkLoader(fakeGround(),4,()=>{
+      const worker=new RecordingWorker();workers.push(worker);return worker as unknown as Worker;
+    },options);
+    const stranded=loader(0,0,'low');options.treeSourceKey='source:changed';
+    workers[0].die();const fresh=loader(1,0,'mid');
+    const loads=workers[1].sent.filter(m=>m.type==='load');
+    expect(loads.map(m=>[m.id,m.treeSourceKey])).toEqual([[1,'source:original'],[2,'source:original']]);
+    for(const message of loads)workers[1].onmessage!({data:{id:message.id,bundle:markerBundle(message.resolution!)}});
+    await Promise.all([stranded,fresh]);loader.dispose();
+    const legacy=new RecordingWorker(),old=createGroundWorkerChunkLoader(fakeGround(),4,()=>legacy as unknown as Worker);
+    void old(0,0);expect(legacy.sent.find(m=>m.type==='load')).not.toHaveProperty('treeSourceKey');old.dispose();
+    let spawns=0;
+    expect(()=>createGroundWorkerChunkLoader(fakeGround(),4,()=>{spawns++;return new FakeWorker() as unknown as Worker;},{treeSourceKey:' '})).toThrow(/source/i);
+    expect(spawns).toBe(0);
+  });
+
   it('initializes then replays stranded requests once before sending the new request', async () => {
     const workers: Array<{ onmessage: ((event: { data: unknown }) => void) | null; onerror: ((event: unknown) => void) | null; sent: Array<{ type: string; id?: number; resolution?: number }>; terminated: boolean; postMessage: (message: { type: string; id?: number; resolution?: number }) => void; terminate: () => void }> = [];
     const loader = createGroundWorkerChunkLoader(fakeGround(), 4, () => {

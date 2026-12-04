@@ -27,6 +27,32 @@ vi.mock('@react-three/drei', async () => {
 import FreeRoamCameraController from '../FreeRoamCameraController';
 
 describe('explicit camera commands', () => {
+  it.each([false,true])('refines late measured body height at the same feet (fixed eye: %s)', fixedEye => {
+    const camera=new THREE.PerspectiveCamera(); let focus:readonly[number,number,number]=[0,1.15,0];
+    const view=(eye:readonly[number,number,number])=><FreeRoamCameraController
+      initialTarget={[0,1.15,0]} sceneOrigin={{x:0,z:0}} onPositionChange={vi.fn()}
+      getPlayerTarget={()=>focus} playerSightline={()=>null}
+      frameRequest={{kind:'player',nonce:801,target:focus,footing:[0,0,0],position:eye,height:eye[1]-focus[1]}}/>;
+    const eyeY=fixedEye?2.6:.95*1.85/1.8;
+    const {rerender}=render(view([0,fixedEye?2.6:1.85,2]));fixture.frame!({camera},0);
+    focus=[0,.95*1.15/1.8,0];
+    rerender(view([0,eyeY,2]));fixture.frame!({camera},0);
+    expect(fixture.controls.target.toArray()).toEqual(focus);
+    expect(camera.position.y).toBeCloseTo(eyeY);
+  });
+  it('does not classify actual vertical footing movement as a late height measurement', () => {
+    const camera=new THREE.PerspectiveCamera();let focus:readonly[number,number,number]=[0,1.15,0];
+    let feet:readonly[number,number,number]=[0,0,0];
+    const view=(eye:readonly[number,number,number])=><FreeRoamCameraController
+      initialTarget={[0,1.15,0]} sceneOrigin={{x:0,z:0}} onPositionChange={vi.fn()}
+      getPlayerTarget={()=>focus} playerSightline={()=>null}
+      frameRequest={{kind:'player',nonce:802,target:focus,footing:feet,position:eye,height:eye[1]-focus[1]}}/>;
+    const {rerender}=render(view([0,1.85,2]));fixture.frame!({camera},0);
+    feet=[0,1,0];focus=[0,2.15,0];
+    rerender(view([0,4,2]));fixture.frame!({camera},0);
+    expect(fixture.controls.target.toArray()).toEqual([0,2.15,0]);
+    expect(camera.position.y).toBeCloseTo(2.85);
+  });
   beforeEach(() => fixture.controls.update.mockReset());
   it('applies camera damping once per rendered frame before wall corrections', () => {
     const camera = new THREE.PerspectiveCamera();

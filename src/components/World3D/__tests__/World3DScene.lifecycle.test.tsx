@@ -6,12 +6,16 @@
  * still has a separate StrictMode regression test in useChunkStreaming.test.tsx.
  */
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import World3DScene from '../World3DScene';
 import { buildRoofGeometry } from '@/systems/world3d/buildingModels';
 import type { ChunkLoader } from '@/systems/world3d/types';
+import { ActorPersonalSpaceContext, ResidentPoseContext } from '../ActorPersonalSpaceContext';
+import type {ActorBody} from '../actorPersonalSpace';
+import { ResidentPoseLedger } from '../residentPoseLedger';
+import {GroundFurnishingContext} from '../GroundFurnishingContext';
 
 // Passthrough spy: the roof BufferGeometry is built from plain arrays and
 // memoized in a module cache, so its dimensions are not visible through the
@@ -25,6 +29,19 @@ vi.mock('@/systems/world3d/buildingModels', async (importOriginal) => {
 
 const mockUpdate = vi.fn();
 const mockOnChunkUpdate = vi.fn();
+let observedResidentPoses: ResidentPoseLedger | null = null;
+let observedResidentLife:NonNullable<React.ContextType<typeof GroundFurnishingContext>>['residentLife'];
+vi.mock('../NearbyBuildingDoor', () => ({
+  NearbyBuildingDoor: () => {
+    observedResidentPoses = React.useContext(ResidentPoseContext);
+    observedResidentLife=React.useContext(GroundFurnishingContext)?.residentLife;
+    return null;
+  },
+}));
+let mountCanvasChildren = true;
+let mockCameraBody: ActorBody | null = null;
+let observedActorSpace: React.ContextType<typeof ActorPersonalSpaceContext> = null;
+let mockAvatarReport: ((foot:{xM:number;yM:number;zM:number})=>void) | undefined;
 let lastCanvasDomElement: { addEventListener: ReturnType<typeof vi.fn> } | null = null;
 
 // Mock the R3F canvas so the scene can be tested in JSDOM without a WebGL context.
@@ -46,7 +63,7 @@ vi.mock('@react-three/fiber', () => ({
 
     return (
       <div data-testid="world3d-canvas" data-camera-position={JSON.stringify(camera.position)}>
-        {children}
+        {mountCanvasChildren ? children : null}
       </div>
     );
   },
@@ -57,8 +74,21 @@ vi.mock('@react-three/drei', () => ({
   Sky: () => null,
 }));
 
-vi.mock('../PlayerAvatar', () => ({ default: () => <div data-testid="moving-player-body" /> }));
+vi.mock('../PlayerAvatar', () => ({ default: ({onPositionChange}: {onPositionChange?: (foot: {xM:number;yM:number;zM:number}) => void}) => {
+  const actors = React.useContext(ActorPersonalSpaceContext), report = React.useRef(onPositionChange);
+  observedActorSpace=actors;mockAvatarReport=onPositionChange;
+  report.current = onPositionChange;
+  React.useLayoutEffect(() => {
+    if (!mockCameraBody) return;
+    actors?.set('player',mockCameraBody);
+    report.current?.({xM:mockCameraBody.xM,yM:mockCameraBody.yM,zM:mockCameraBody.zM});
+    return () => { actors?.delete('player'); };
+  },[actors]);
+  return <div data-testid="moving-player-body" />;
+} }));
 vi.mock('../NightSky', () => ({ default: () => null }));
+// This suite checks the scene's camera wiring, not voxel worker construction.
+vi.mock('../VolumeGroundBubble', () => ({ default: () => null }));
 vi.mock('../VolumetricClouds', () => ({ default: () => null }));
 vi.mock('@react-three/postprocessing', () => ({
   EffectComposer: ({ children }: { children: React.ReactNode }) => <>{children}</>,
@@ -138,13 +168,15 @@ vi.mock('../useChunkStreaming', () => ({
 // The real controller is R3F-aware, so the test substitutes a minimal shell that exposes the
 // props we care about without pulling in frame-loop machinery.
 vi.mock('../FreeRoamCameraController', () => ({
-  default: ({ initialTarget, sceneOrigin, onPositionChange, frameRequest }: any) => (
+  default: ({ initialTarget, sceneOrigin, onPositionChange, frameRequest, getPlayerTarget }: any) => (
     <div
       data-testid="camera-controller"
       data-has-on-position-change={String(typeof onPositionChange === 'function')}
       data-initial-target={JSON.stringify(initialTarget)}
       data-scene-origin={JSON.stringify(sceneOrigin)}
       data-frame-kind={frameRequest?.kind ?? 'none'}
+      data-frame-target={JSON.stringify(frameRequest?.target)}
+      data-player-focus={JSON.stringify(getPlayerTarget?.())}
     />
   ),
 }));
@@ -163,6 +195,103 @@ const makeLoader = (): ChunkLoader =>
   });
 
 describe('World3DScene lifecycle proof', () => {
+  it('exposes fresh detached DEV movement bodies and invalidates its reader on unmount',()=>{
+    mockCameraBody={xM:100,yM:0,zM:100,heightM:1.97,radiusM:1.07,
+      footprint:{minXM:-.53,maxXM:.53,minZM:-.92,maxZM:.52,yawRad:.4}};
+    const view=render(<World3DScene loader={makeLoader()} start={[100,0,100]} viewProfile="ground" />);
+    const w=window as unknown as {__wf3dActors?:()=>{scope:string;sceneOrigin:{x:number;z:number};bodies:readonly {key:string;body:ActorBody}[]}|null};
+    expect(w.__wf3dActors).toBeTypeOf('function');
+    const read=w.__wf3dActors!,first=read()!;
+    expect(first.scope).toBe('mounted-actor-movement-ledger');expect(first.sceneOrigin).toEqual({x:100,z:100});
+    expect(first.bodies.find(row=>row.key==='player')!.body).toEqual(mockCameraBody);
+    expect(Object.isFrozen(first)).toBe(true);expect(Object.isFrozen(first.sceneOrigin)).toBe(true);
+    observedActorSpace!.set('player',{...mockCameraBody,xM:101});
+    expect(read()!.bodies.find(row=>row.key==='player')!.body.xM).toBe(101);
+    expect(first.bodies.find(row=>row.key==='player')!.body.xM).toBe(100);
+    view.unmount();expect(w.__wf3dActors).toBeUndefined();expect(read()).toBeNull();
+  });
+  it('withdraws the DEV observer while suspended and replaces its origin on resume',()=>{
+    const loader=makeLoader(),view=render(<World3DScene loader={loader} start={[100,0,100]} />);
+    const w=window as unknown as {__wf3dActors?:()=>{sceneOrigin:{x:number;z:number};bodies:readonly unknown[]}|null};
+    expect(w.__wf3dActors).toBeTypeOf('function');const old=w.__wf3dActors!;
+    view.rerender(<World3DScene loader={loader} start={[100,0,100]} suspended />);
+    expect(w.__wf3dActors).toBeUndefined();expect(old()).toBeNull();
+    view.rerender(<World3DScene loader={loader} start={[110,0,100]} />);
+    expect(w.__wf3dActors!()!.sceneOrigin).toEqual({x:110,z:100});
+    expect(w.__wf3dActors!()!.bodies).toEqual([]);expect(old()).toBeNull();
+    view.unmount();
+  });
+  it('does not publish the movement inspection hook outside DEV',()=>{
+    vi.stubEnv('DEV',false);
+    try{
+      const view=render(<World3DScene loader={makeLoader()} start={[100,0,100]} />);
+      expect((window as unknown as {__wf3dActors?:unknown}).__wf3dActors).toBeUndefined();
+      view.unmount();
+    }finally{vi.unstubAllEnvs();}
+  });
+  it('does not remove a newer observer installed by another mounted scene',()=>{
+    const view=render(<World3DScene loader={makeLoader()} start={[100,0,100]} />);
+    const w=window as unknown as {__wf3dActors?:()=>unknown},old=w.__wf3dActors;
+    expect(old).toBeTypeOf('function');
+    const replacement=()=>null;w.__wf3dActors=replacement;
+    view.unmount();expect(w.__wf3dActors).toBe(replacement);expect(old!()).toBeNull();
+    delete w.__wf3dActors;
+  });
+
+  it('binds explicit and live camera focus to the measured body at accepted feet', () => {
+    const foot={xM:100,zM:100,yM:0};
+    const ground={cols:1,rows:1,heights:[0],buildings:[],decks:[],rosters:[]} as unknown as
+      NonNullable<React.ComponentProps<typeof World3DScene>['groundWorld']>;
+    const props={loader:makeLoader(),start:[100,0,100] as [number,number,number],groundWorld:ground,playerGroundPos:foot,viewProfile:'ground' as const};
+    const roomData={nonce:1,ground,player:foot,companions:[],siteIds:[],visits:new Map(),planSignature:'v0',plansReady:true};
+    const view=render(<World3DScene {...props} framePlayerNonce={1} cameraFrameRoomData={roomData} />);
+    // Exhaust ordinary streamed-plan retries before the model arrives. Body
+    // readiness is a new measurement, not another blind geometry retry.
+    for(let i=1;i<=3;i++) view.rerender(<World3DScene {...props} framePlayerNonce={1}
+      cameraFrameRoomData={{...roomData,planSignature:'v'+i}} />);
+    const controller=screen.getByTestId('camera-controller');
+    expect(JSON.parse(controller.getAttribute('data-frame-target')!)[1]).toBe(1.15);
+    // A real model can finish after the command. Publish through the avatar's
+    // normal ledger/report contract without issuing a second frame nonce.
+    act(()=>{
+      mockCameraBody={...foot,heightM:.95,radiusM:.3};
+      observedActorSpace!.set('player',mockCameraBody);mockAvatarReport?.({...foot});
+    });
+    expect(JSON.parse(controller.getAttribute('data-frame-target')!)[1]).toBeCloseTo(.95*1.15/1.8);
+    expect(JSON.parse(controller.getAttribute('data-player-focus')!)[1]).toBeCloseTo(.95*1.15/1.8);
+    act(()=>{
+      observedActorSpace!.set('player',{...foot,xM:102,heightM:.95,radiusM:.3});
+      mockAvatarReport?.({...foot});
+    });
+    expect(JSON.parse(controller.getAttribute('data-frame-target')!)[1]).toBe(1.15);
+    expect(JSON.parse(controller.getAttribute('data-player-focus')!)[1]).toBe(1.15);
+  });
+  it('keeps source-owned accepted feet through a prop-stage ground copy and origin change', () => {
+    const source = new ResidentPoseLedger(), loader = makeLoader();
+    const ground = {cols:1,rows:1,heights:[0],buildings:[],decks:[],rosters:[]} as unknown as
+      NonNullable<React.ComponentProps<typeof World3DScene>['groundWorld']>;
+    let at='0351-01-01T18:30:00Z';
+    const residentLife={readObservation:()=>({sourceIdentity:'qualified-fixture-source',observedAt:at})};
+    const props = {loader, groundWorld:ground, residentPoseLedger:source,residentLife};
+    const view = render(<World3DScene {...props} start={[100,0,100]} />);
+    expect(observedResidentLife).toBe(residentLife);
+    const refused = {xM:12,yM:3,zM:14,yawRad:.7};
+    observedResidentPoses!.accept('379:b201:head',refused);
+    // The worker's Stage B copies ground to publish props. It has not started
+    // another world or granted a fresh schedule-based placement.
+    view.rerender(<World3DScene {...props} groundWorld={{...ground,props:[]}} start={[110,0,100]} />);
+    expect(observedResidentPoses!.read('379:b201:head')).toEqual(refused);
+    expect(observedResidentPoses).toBe(source);
+    at='0351-01-01T18:31:00Z';
+    expect(observedResidentLife).toBe(residentLife);
+    expect(observedResidentLife!.readObservation()!.observedAt).toBe(at);
+    // An actual source owner deliberately supplies a different ledger. Never
+    // carry physical receipts into another generation by matching a name/id.
+    const nextSource = new ResidentPoseLedger();
+    view.rerender(<World3DScene {...props} residentPoseLedger={nextSource} start={[110,0,100]} />);
+    expect(observedResidentPoses).toBe(nextSource);
+    expect(observedResidentPoses!.read('379:b201:head')).toBeUndefined();
+  });
   it('waits for a room-plan result before applying a player fallback or reporting failure', () => {
     const unavailable = vi.fn(), loader = makeLoader();
     const ground = {cols:1,rows:1,heights:[0],buildings:[]} as unknown as NonNullable<React.ComponentProps<typeof World3DScene>['cameraFrameRoomData']>['ground'];
@@ -187,6 +316,27 @@ describe('World3DScene lifecycle proof', () => {
     mockUpdate.mockClear();
     mockOnChunkUpdate.mockClear();
     lastCanvasDomElement = null;
+    mountCanvasChildren = true;
+    mockCameraBody = null;
+    observedActorSpace=null;mockAvatarReport=undefined;
+  });
+
+  it('acknowledges terrain replacement only after the Canvas content commits and clears it on suspension/unmount', () => {
+    mountCanvasChildren = false;
+    const onMounted = vi.fn(), loader = makeLoader();
+    const replacement = { key: 'volume:fixture', bounds: { minX: 512.1, maxX: 512.2, minZ: 256.1, maxZ: 256.2 } };
+    const props = { loader, start: [512, 40, 256] as [number, number, number], viewProfile: 'ground' as const, terrainVolumeReplacement: replacement, onTerrainReplacementMounted: onMounted };
+    const view = render(<World3DScene {...props} />);
+    // R3F owns a separate commit root. Knowing a chunk is loaded is not proof
+    // its clipped triangles have mounted inside that root.
+    expect(onMounted).not.toHaveBeenCalledWith(replacement.key);
+    mountCanvasChildren = true; view.rerender(<World3DScene {...props} />);
+    expect(onMounted).toHaveBeenLastCalledWith(replacement.key);
+    view.rerender(<World3DScene {...props} suspended />);
+    expect(onMounted).toHaveBeenLastCalledWith(undefined);
+    view.rerender(<World3DScene {...props} />);
+    expect(onMounted).toHaveBeenLastCalledWith(replacement.key);
+    view.unmount(); expect(onMounted).toHaveBeenLastCalledWith(undefined);
   });
 
   it('keeps one moving player body while an opening cast retains its NPCs', () => {

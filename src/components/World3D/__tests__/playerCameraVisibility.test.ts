@@ -13,6 +13,26 @@ function fixture() {
 }
 
 describe('rendered player camera sightline', () => {
+  it('checks the actual voxel slab name and its translated parent without using removed terrain', () => {
+    const scene = new THREE.Scene(), bubble = new THREE.Group();
+    bubble.position.set(20, -4, 10);
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(8, .2, 8),
+      new THREE.MeshBasicMaterial({side: THREE.DoubleSide}));
+    // VolumeGroundBubble names each slab mesh, not the enclosing group.
+    slab.name = 'world3d:volumeBubble'; slab.position.y = 2.4;
+    bubble.add(slab); scene.add(bubble);
+    const query = createPlayerCameraSightline(() => scene);
+    const focus = [20, -2.85, 10] as const;
+    expect(query(focus, [22, -1, 10])).not.toBeNull();
+    expect(query(focus, [22, -2.15, 10])).toBeNull();
+    bubble.visible = false;
+    expect(query(focus, [22, -1, 10])).toBeNull();
+    bubble.visible = true;
+    expect(query(focus, [22, -1, 10])).not.toBeNull();
+    scene.remove(bubble);
+    expect(query(focus, [22, -1, 10])).toBeNull();
+  });
+
   it('walks each active building once for all sampled body points in one sightline', () => {
     const scene = new THREE.Scene(), player = new THREE.Mesh(new THREE.BoxGeometry(.4, 1.8, .4), new THREE.MeshBasicMaterial());
     const building = new THREE.Group(); building.name = 'world3d:site-building';

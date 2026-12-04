@@ -21,9 +21,9 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 04/11/2026, 22:17:10
+ * Last Sync: 09/11/2026, 16:53:28
  * Dependents: components/Combat/InPlaceCombatScene.tsx, components/DesignPreview/steps/PreviewTown3D.tsx, components/World3D/World3DDemo.tsx, components/World3D/World3DWrapper.tsx, components/Worldforge/WorldforgeGroundDrilldown.tsx
- * Imports: 94 files
+ * Imports: 102 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -33,21 +33,43 @@
 // @dependencies-end
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { ReactRenderBoundary } from '../../devtools/perf/reactRenderProbe';
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import {CameraHeadingReporter} from './CameraHeadingReporter';
+import {groundViewportDpr} from './viewportResolution';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import { buildBeamGeometry } from '@/systems/world3d/beamGeometry';
+import { siteHasSurfaceRoof } from '@/systems/world3d/siteRoofPolicy';
 import { bakeInteriorSkyFactors, buildInteriorDaylight, daylightSegments, interiorSkyFactor } from '@/systems/world3d/interiorDaylight';
 import { makeInteriorMaterial, quantizeSkyView, type InteriorMaterialLook } from './interiorDaylightMaterial';
 import { LAMP_BODY_HEX, LAMP_FURNITURE, TABLE_LAMP_NO_HIT_RAYCAST, tableLampBodyGeometry, tableLampFlameGeometry, tableLampFlameMaterial } from './tableLamp';
 import { markInteriorLive } from './liveInteriors';
 import { DEFAULT_TIME_OF_DAY_H, SHADOW_ONLY_LAYER } from './World3DLighting';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { isWebGpuWorldEnabled } from './webgpuWorldFlag';
+import { isWebGpuWorldEnabled, preparedWorldGpuDevice } from './webgpuWorldFlag';
+import { requestedWorldRiver } from './worldGraphicsStartup';
 
-/** ADR 0009 step 1: the game world on WebGPURenderer (?gpu=1), read once per page load. */
+/** New water by default; unavailable device startup selects the existing world. */
 const WEBGPU_WORLD = isWebGpuWorldEnabled();
+
+// Keep the candidate out of accepted games until matched native renders and
+// timings qualify it. The established default and continent camera are intact.
+const VIEWPORT_RESOLUTION_CANDIDATE = import.meta.env.DEV && typeof window !== 'undefined'
+  && new URLSearchParams(window.location.search).get('worldResolution') === 'viewport';
+
+function GroundViewportResolution() {
+  const size = useThree(state => state.size);
+  const setDpr = useThree(state => state.setDpr);
+  const currentDpr = useThree(state => state.viewport.dpr);
+  useLayoutEffect(() => {
+    // Use R3F's measured canvas, not the browser window: side panels and split
+    // views change usable drawing space. R3F owns backing-buffer resizing.
+    const desired = groundViewportDpr(size.width, size.height, window.devicePixelRatio);
+    if (currentDpr !== desired) setDpr(desired);
+  }, [size.width, size.height, currentDpr, setDpr]);
+  return null;
+}
 
 /**
  * ONE WEBGPU RENDERER PER CANVAS (2026-10-30). R3F 9's Canvas calls
@@ -65,12 +87,12 @@ const worldGpuRenderers = new WeakMap<HTMLCanvasElement | OffscreenCanvas, Promi
 // ADR 0009 step 6, slice 7 (2026-10-26): the river's test site in the WebGPU
 // world (`?gpu=1&riverSite=1`), and since slice 10 the world's own river
 // (`riverSite=world`: the world terrain and river line as the bed).
-// It loads only on those addresses; it mounts its
-// water pass on the post chain when the chain appears (water/riverWorldSite.ts).
-const RIVER_SITE_MODE = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('riverSite') : null;
+// Normal gameplay now selects the world's river; explicit flags retain the
+// isolated test and opt-out. The live pass mounts when its post chain appears.
+const RIVER_SITE_MODE = typeof window !== 'undefined' ? requestedWorldRiver(window.location.search, WEBGPU_WORLD) : null;
 // Ordinary WebGL walking uses the qualified off-thread land/paving drawing.
 // The explicit coarse comparison remains available; WebGPU keeps its existing
-// opt-in until its own rendered qualification. Source ground and feet never move.
+// detail policy. This water selection does not change source ground or feet.
 // Loaded-ring admission and protected river-preview exclusions still apply.
 const CANONICAL_GROUND_DETAIL = typeof window !== 'undefined' && (
   new URLSearchParams(window.location.search).get('groundDetail') === 'canonical'
@@ -94,9 +116,10 @@ import {NearbyBuildingDoor,type NearbyBuildingDoorAction} from './NearbyBuilding
 import {FurnishingFocusMarker} from './FurnishingFocusMarker';
 import {NearbyFurnishing,type NearbyFurnishingAction,type ResolveFurnishingPlan} from './NearbyFurnishing';
 import { createResidentDoorSampler, mergeResidentDoorOpens } from './residentDoorUse';
+import {residentStreetTarget} from './residentStreetProgress';
 import { InteriorHourProvider, useInteriorHour, emissiveForPart } from './InteriorHourContext';
 import FreeRoamCameraController, { type CameraFrameRequest } from './FreeRoamCameraController';
-import {playerCameraFrame} from './playerCameraFrame';
+import {playerCameraFrame, cameraBodyHeightAt, cameraBodyFocusHeight} from './playerCameraFrame';
 import type {PlayerCameraRoom, PlayerCameraPartyRoomCandidate} from './playerCameraFrame';
 import {createPlayerCameraSightline} from './playerCameraVisibility';
 import {residentRoomAt, residentSiteAt} from './groundResidentInteraction';
@@ -122,22 +145,30 @@ import { substance } from '@/systems/worldforge/terrain/materials';
 import { Material } from '@/systems/worldforge/terrain/voxelVolume';
 import SceneCast, { type SceneCastMember } from './SceneCast';
 import PlayerAvatar from './PlayerAvatar';
-import { ActorPersonalSpaceContext } from './ActorPersonalSpaceContext';
+import { ActorPersonalSpaceContext, ResidentPoseContext, readActorSpaceSnapshot } from './ActorPersonalSpaceContext';
+import { ResidentPoseLedger } from './residentPoseLedger';
 import type { ActorSpace } from './actorPersonalSpace';
 import PartyGroundActors from './PartyGroundActors';
 import type { PartyCompanionPresence, CompanionPosition } from '@/systems/companions/companionWhereabouts';
-import { GroundFurnishingContext } from './GroundFurnishingContext';
+import { GroundFurnishingContext, StableGroundFurnishingProvider } from './GroundFurnishingContext';
+// A fixed startup opt-in keeps unqualified optimization out of normal games.
+// Default uses the original provider directly; changing the URL needs reload.
+const FurnishingProvider = import.meta.env.DEV && typeof window !== 'undefined'
+  && new URLSearchParams(window.location.search).get('perfStableInteractions') === '1'
+  ? StableGroundFurnishingProvider : GroundFurnishingContext.Provider;
 import { createGroundDoorStore, useDoorOpenSignature } from './groundDoorStore';
 import { BuildingDoor } from './BuildingDoor';
 import type { AvatarFootfall, FurnishingPick } from './groundFurnishingInteraction';
 import GroundMovePlane from './GroundMovePlane';
 import { GroundKeyboardDriver } from './useGroundKeyboardControls';
 import { groundKeyboardHasInput, type GroundMovementIntent } from './groundLocomotion';
-import { createMountedDeckWalkingSurfaces } from './groundBuildingMotion';
+import { createMountedDeckWalkingSurfaces, type GroundWalkSurfaces } from './groundBuildingMotion';
 import { groundSurfaceY, type GroundWorld } from '@/systems/worldforge/bridge/groundChunkLoader';
 import { GROUND_METERS_PER_CELL } from '@/systems/worldforge/bridge/groundWorldAdapter';
-import { footingDetailReady, groundEditDetail, refineTerrainForDetails, type TerrainFootingDetail } from '@/systems/world3d/terrainFootingDetail';
-import { groundShapesCutInto, onGroundEdit } from '@/systems/worldforge/bridge/groundRecord';
+import { footingDetailReady, groundEditDetail, refineTerrainForDetails, terrainOutsideVolume, terrainReplacementChunksReady, type TerrainFootingDetail, type TerrainVolumeReplacement } from '@/systems/world3d/terrainFootingDetail';
+import { groundArtifactSeedPath, groundShapesCutInto, onGroundEdit } from '@/systems/worldforge/bridge/groundRecord';
+import { bridgeApproachFootingDetails } from '@/systems/world3d/bridgeApproachFooting';
+import { CURRENT_TERRAIN_REVISION } from '@/systems/worldforge/region/terrainSource';
 import { groundShapeBounds, type GroundShape } from '@/systems/worldforge/terrain/groundShapeProfile';
 import { cutRoadMeshByGroundShapes } from '@/systems/world3d/groundEditRoadCut';
 import { sceneFootingFocus } from './sceneFootingFocus';
@@ -259,6 +290,9 @@ interface World3DSceneProps {
   onAvatarMovementBlocked?: (position: { xM: number; zM: number; yM: number }) => void;
   onSelectFurnishing?: (pick: FurnishingPick) => void;
   onSelectDoor?: (pick: FurnishingPick) => void;
+  onReviewEntrance?: (pick: FurnishingPick) => void;
+  /** Lend the existing live door/body ledger; no copied actor store or poses. */
+  registerGroundBodies?: (ground:GroundWorld|null,read:()=>ActorSpace|null,surfaces?:GroundWalkSurfaces)=>()=>void;
   /** Nearby town entries use the same guarded action as their rendered leaves. */
   onNearbyBuildingDoorChange?: (action: NearbyBuildingDoorAction | null) => void;
   onNearbyFurnishingChange?: (actions: NearbyFurnishingAction[]) => void;
@@ -266,13 +300,21 @@ interface World3DSceneProps {
   focusedFurnishingId?: string | null;
   resolveNearbyFurnishingPlan?: ResolveFurnishingPlan;
   onSelectResident?: (read: import('./groundResidentInteraction').ReadResidentPick) => void;
+  registerResident?: (read: import('./groundResidentInteraction').ReadResidentPick, ground: GroundWorld | null) => () => void;
+  marketLife?: import('./useResidentMarketLife').ResidentMarketLife;
+  /** Existing source/save owner supplies qualified provenance and game time;
+   * drawing models only read it through the shared interaction context. */
+  residentLife?: NonNullable<React.ContextType<typeof GroundFurnishingContext>>['residentLife'];
+  /** The normal world-generation owner retains accepted feet through prop
+   * stages. Preview callers without that owner keep scene-local continuity. */
+  residentPoseLedger?: ResidentPoseLedger;
   openDoors?: ReadonlySet<string>;
   /**
    * Ground mode: requested horizontal route in tile-local meters, with actual
    * saved height for initial placement. The body reports its reached support;
    * neither a camera pan nor a destination can grant arrival on another floor.
    */
-  playerGroundPos?: { xM: number; zM: number; yM?: number } | null;
+  playerGroundPos?: { xM: number; zM: number; yM?: number; yawRad?:number } | null;
   /** Transient destination receipt; accepted-footfall updates are not requests. */
   groundMoveRequest?: { xM: number; zM: number } | null;
   /** Ground mode: the real character — race/class/gear shape the avatar body. */
@@ -303,6 +345,11 @@ interface World3DSceneProps {
    * read them. Default true = the normal streamed world.
    */
   terrainSkin?: boolean;
+  /** New-generation source owner supplies this only AFTER matching volume and
+   * homes mount. Render-only: no source admission or accepted save migration. */
+  terrainVolumeReplacement?: TerrainVolumeReplacement;
+  /** Full-detail heightfield cut committed across the whole replacement. */
+  onTerrainReplacementMounted?: (key: string | undefined) => void;
   /** Volume bubble width override, meters (ground profile only). The Land
    * pane asks for a bubble that holds the whole burg. Pair a wide one with
    * `volumeBubbleHeightM`: extent alone still buys a CUBE. */
@@ -612,6 +659,18 @@ const SKIRT_EDGES = [
  * watertight. With per-chunk translations, the per-mesh matrix rounding
  * disagreed in the last ulp and leaked a faint dotted hairline along seams.
  */
+/** Mount inside the Canvas commit root, beside the clipped terrain. Loaded
+ * source data alone is too early: the outer scene can commit before R3F. */
+const TerrainReplacementReceipt: React.FC<{ replacement?: TerrainVolumeReplacement; chunks: readonly LoadedChunk[]; enabled: boolean;
+  onMounted: (key: string | undefined) => void }> = ({ replacement, chunks, enabled, onMounted }) => {
+  React.useLayoutEffect(() => {
+    const key = enabled && replacement && terrainReplacementChunksReady(replacement, chunks, WORLD3D_CONFIG.CHUNK_WORLD_SIZE)
+      ? replacement.key : undefined;
+    onMounted(key); return () => onMounted(undefined);
+  }, [replacement, chunks, enabled, onMounted]);
+  return null;
+};
+
 const TerrainPiece: React.FC<{
   chunk: LoadedChunk;
   origin: SceneOrigin;
@@ -620,12 +679,18 @@ const TerrainPiece: React.FC<{
   /** Fine render patches, applied in order: the player's footing, then each ground edit (GG-533). */
   footingDetails?: readonly TerrainFootingDetail[];
   prepared?: DrawingMesh<FootingMeshOutput>;
-}> = ({ chunk, origin, anchor, loadedKeys, footingDetails, prepared }) => {
+  terrainVolumeReplacement?: TerrainVolumeReplacement;
+}> = ({ chunk, origin, anchor, loadedKeys, footingDetails, prepared, terrainVolumeReplacement }) => {
   const originalTerrain = chunk.bundle.terrain;
   const inlineTerrain = useMemo(() => footingDetails?.length
     ? refineTerrainForDetails(originalTerrain, { x: chunk.cx * WORLD3D_CONFIG.CHUNK_WORLD_SIZE, z: chunk.cy * WORLD3D_CONFIG.CHUNK_WORLD_SIZE }, footingDetails)
     : originalTerrain, [originalTerrain, chunk.cx, chunk.cy, footingDetails]);
-  const terrain = prepared?.value.terrain ?? inlineTerrain;
+  // Clip AFTER either worker-prepared or inline detail, so an older full
+  // heightfield batch cannot paint back across an active volume opening.
+  const sourceTerrain = prepared?.value.terrain ?? inlineTerrain;
+  const terrain = useMemo(() => terrainOutsideVolume(sourceTerrain,
+    { x: chunk.cx * WORLD3D_CONFIG.CHUNK_WORLD_SIZE, z: chunk.cy * WORLD3D_CONFIG.CHUNK_WORLD_SIZE }, terrainVolumeReplacement),
+    [sourceTerrain, chunk.cx, chunk.cy, terrainVolumeReplacement]);
   const rebased = useMemo(
     () => ({
       ...terrain,
@@ -1447,6 +1512,9 @@ const SiteBuilding: React.FC<{
   }, [s.solvedRoof]);
   React.useEffect(() => () => { solvedRoofGeom?.dispose(); }, [solvedRoofGeom]);
   const hasSolvedRoof = !!solvedRoofGeom;
+  // Excavated candidates use their actual cover and parts; absent policy
+  // preserves the established solved/legacy roof behavior for all old sites.
+  const drawSurfaceRoof = siteHasSurfaceRoof(s);
 
   return (
     <group name="world3d:site-building" ref={groupRef} position={[s.localX, s.surfaceY, s.localZ]} rotation={[0, s.rotationY ?? 0, 0]}>
@@ -1627,7 +1695,7 @@ const SiteBuilding: React.FC<{
           wall top (positions carry wallTopFt), so no boxHeight offset. The
           group's z scale applies the same doorZSign flip the box parts use.
           Auto-hides on camera-enter via roofRef, exactly like the prism. */}
-      {hasSolvedRoof ? (
+      {drawSurfaceRoof && (hasSolvedRoof ? (
         <group scale={[1, 1, -(s.doorZSign ?? -1)]}>
           <mesh ref={roofRef} geometry={solvedRoofGeom!} castShadow={SHADOWS} receiveShadow={SHADOWS}>
             {/* Covering-color floor: see ROOF_EMISSIVE_FLOOR — dark coverings
@@ -1660,7 +1728,7 @@ const SiteBuilding: React.FC<{
             emissiveIntensity={ROOF_EMISSIVE_FLOOR}
           />
         </mesh>
-      )}
+      ))}
       {/* Chimney: style-family flag, solid shells only (interior-parts buildings
           would need a flue through the rooms), and never on flat parapet roofs. */}
       {s.chimney && !s.parts && roofForm !== 'flat' && (
@@ -1825,12 +1893,13 @@ const ChunkPieces: React.FC<{
   /** Per-layer visibility. Absent key = visible. See `World3DLayerVisibility`. */
   layers?: World3DLayerVisibility;
   prepared?: DrawingMesh<FootingMeshOutput>;
-}> = ({ chunk, origin, anchor, detailAnchor, detailCenter, loadedKeys, terrainSkin = true, waterFlatColorHex, footingDetails, roadFootingDetails, groundEditShapes, layers, prepared }) => {
+  terrainVolumeReplacement?: TerrainVolumeReplacement;
+}> = ({ chunk, origin, anchor, detailAnchor, detailCenter, loadedKeys, terrainSkin = true, waterFlatColorHex, footingDetails, roadFootingDetails, groundEditShapes, layers, prepared, terrainVolumeReplacement }) => {
   const on = (k: keyof World3DLayerVisibility): boolean => layers?.[k] !== false;
   return (
   <>
     {terrainSkin && (
-      <TerrainPiece chunk={chunk} origin={origin} anchor={anchor} loadedKeys={loadedKeys} footingDetails={footingDetails} prepared={prepared} />
+      <TerrainPiece chunk={chunk} origin={origin} anchor={anchor} loadedKeys={loadedKeys} footingDetails={footingDetails} prepared={prepared} terrainVolumeReplacement={terrainVolumeReplacement} />
     )}
     <group visible={on('water')}>
       <WaterPiece chunk={chunk} origin={origin} flatColorHex={waterFlatColorHex} />
@@ -1997,11 +2066,17 @@ const World3DScene: React.FC<World3DSceneProps> = ({
   onAvatarMovementBlocked,
   onSelectFurnishing,
   onSelectDoor,
+  onReviewEntrance,
+  registerGroundBodies,
   onNearbyBuildingDoorChange,
   onNearbyFurnishingChange,
   focusedFurnishingId,
   resolveNearbyFurnishingPlan,
   onSelectResident,
+  registerResident,
+  marketLife,
+  residentLife,
+  residentPoseLedger,
   openDoors,
   playerGroundPos = null,
   groundMoveRequest = null,
@@ -2010,6 +2085,8 @@ const World3DScene: React.FC<World3DSceneProps> = ({
   combatLayer,
   cameraFrameRequest = null,
   terrainSkin = true,
+  terrainVolumeReplacement,
+  onTerrainReplacementMounted,
   volumeBubbleExtentM,
   volumeBubbleCellM,
   volumeBubbleHeightM,
@@ -2077,15 +2154,76 @@ const World3DScene: React.FC<World3DSceneProps> = ({
   // Fixed scene origin near the player; the scene is drawn relative to it (coords ~0).
   const sceneOrigin: SceneOrigin = useMemo(() => ({ x: start[0], z: start[2] }), [start]);
   const actorPersonalSpace=useMemo<ActorSpace>(()=>new Map(),[sceneOrigin]);
+  // DEV inspection reads the same bodies that actually stop walking, including
+  // the retained animation envelope. A copied mesh bound alone cannot explain
+  // a refusal. This hook returns detached values and owns no movement, save or
+  // population state; old readers become unavailable with their scene.
+  React.useEffect(()=>{
+    if(!import.meta.env.DEV||typeof window==='undefined'||suspended||combatLayer)return;
+    let active=true;
+    const read=()=>active?Object.freeze({
+      scope:'mounted-actor-movement-ledger' as const,
+      sceneOrigin:Object.freeze({...sceneOrigin}),
+      bodies:readActorSpaceSnapshot(actorPersonalSpace),
+    }):null;
+    const target=window as unknown as {__wf3dActors?:typeof read};
+    target.__wf3dActors=read;
+    return ()=>{
+      active=false;
+      if(target.__wf3dActors===read)delete target.__wf3dActors;
+    };
+  },[actorPersonalSpace,sceneOrigin,suspended,combatLayer]);
+
+  const cameraHeightNotice=useRef<{space:ActorSpace;lead:number|undefined;companions:Array<[string,number|undefined]>}>(
+    {space:actorPersonalSpace,lead:undefined,companions:[]});
+  const [cameraHeightRevision,setCameraHeightRevision]=React.useState(0);
+  const reportAvatarFootfall=useCallback((pose:AvatarFootfall)=>{
+    actualFootfall.current=pose;
+    const height=cameraBodyHeightAt(pose,actorPersonalSpace.get('player'));
+    const previous=cameraHeightNotice.current,party=partyCompanions??[];
+    let changed=previous.space!==actorPersonalSpace||previous.lead!==height||previous.companions.length!==party.length;
+    for(let i=0;!changed&&i<party.length;i++){
+      const id=party[i].character.id,body=actorPersonalSpace.get('companion:'+id);
+      changed=previous.companions[i][0]!==id||previous.companions[i][1]!==cameraBodyHeightAt(body,body);
+    }
+    if(changed){
+      cameraHeightNotice.current={space:actorPersonalSpace,lead:height,companions:party.map<[string,number|undefined]>(member=>{
+        const id=member.character.id,body=actorPersonalSpace.get('companion:'+id);
+        return [id,cameraBodyHeightAt(body,body)];
+      })};
+      // Announce model readiness or a changed measurement once. Ordinary
+      // footsteps with the same height do not schedule another React update.
+      // The framing solve still reads the live ledger; this is no body owner.
+      setCameraHeightRevision(value=>value+1);
+    }
+    publishWorldPlayer({x:pose.xM,z:pose.zM});onAvatarPositionChange?.(pose);
+  },[actorPersonalSpace,partyCompanions,onAvatarPositionChange]);
+  // A copied ground object can be the same generation's prop stage. The normal
+  // owner supplies its ledger explicitly; only standalone previews fall back
+  // to ground-object lifetime. Neither path is a saved-position migration.
+  const previewResidentPoses=useMemo(()=>new ResidentPoseLedger(),[groundWorld]);
+  const residentPoses=residentPoseLedger??previewResidentPoses;
   const doorLedger=useRef<{source:typeof groundWorld;bodies:ActorSpace|null;opens:ReadonlySet<string>|undefined}>({source:groundWorld,bodies:actorPersonalSpace,opens:openDoors});
   React.useLayoutEffect(()=>{doorLedger.current.source=groundWorld;doorLedger.current.bodies=actorPersonalSpace;return()=>{
     if(doorLedger.current.source===groundWorld&&doorLedger.current.bodies===actorPersonalSpace)doorLedger.current.bodies=null;
   };},[actorPersonalSpace,groundWorld]);
+  React.useLayoutEffect(()=>registerGroundBodies?.(groundWorld??null,
+    // Share the same mounted support used by walking; this creates no replacement surfaces or actors.
+    ()=>doorLedger.current.source===groundWorld?doorLedger.current.bodies:null,walkingSurfaces),[registerGroundBodies,groundWorld,walkingSurfaces]);
   // Private leaves require the current rendered body's absolute-world feet,
   // not a clock-predicted point that may lie beyond a wall or a closed stair.
   const residentDoors = useMemo(() => createResidentDoorSampler(groundWorld, loaded, sceneOrigin,
     key=>actorPersonalSpace.get('resident:'+key)??null,{readBodies:()=>doorLedger.current.source===groundWorld?doorLedger.current.bodies:null,
-      readOpenDoors:()=>doorLedger.current.source===groundWorld?doorLedger.current.opens:undefined}), [groundWorld, loaded, sceneOrigin, actorPersonalSpace]);
+      readOpenDoors:()=>doorLedger.current.source===groundWorld?doorLedger.current.opens:undefined,
+      // Doors borrow the same accepted pose/cursor and qualified source as
+      // both walking representations. Clock predictions cannot open a leaf
+      // for a delayed person or manufacture their arrival.
+      readStreetRequest:residentLife?(key,burgId,memberId)=>{
+        const observation=residentLife.readObservation(),receipt=residentPoses.readReceipt(key),body=actorPersonalSpace.get('resident:'+key);
+        if(!groundWorld||doorLedger.current.source!==groundWorld||!observation||!receipt||!body
+          ||Math.hypot(body.xM-receipt.pose.xM,body.yM-receipt.pose.yM,body.zM-receipt.pose.zM)>.001)return null;
+        return residentStreetTarget(groundWorld,burgId,memberId,observation,receipt.pose,receipt.streetRoute);
+      }:undefined,marketLife}), [groundWorld, loaded, sceneOrigin, actorPersonalSpace, residentLife, residentPoses, marketLife]);
   const [previewDoorClock, setPreviewDoorClock] = React.useState<number | undefined>();
   const doorUsers = residentDoors(previewDoorClock ?? agentClock ?? 12);
   const effectiveOpenDoors = useMemo(() => mergeResidentDoorOpens(openDoors, doorUsers), [openDoors, doorUsers]);
@@ -2097,7 +2235,8 @@ const World3DScene: React.FC<World3DSceneProps> = ({
   const [doorStore] = React.useState(() => createGroundDoorStore({ openDoors: effectiveOpenDoors, doorUsers }));
   React.useLayoutEffect(()=>{doorLedger.current.opens=effectiveOpenDoors;doorStore.set({ openDoors: effectiveOpenDoors, doorUsers });},[effectiveOpenDoors, doorUsers, doorStore]);
   const selectDoorWithBodies=useCallback((pick:FurnishingPick)=>onSelectDoor?.({...pick,readDoorBodies:()=>doorLedger.current.source===groundWorld?doorLedger.current.bodies:null}),[onSelectDoor,groundWorld]);
-  const furnishingContext = useMemo(() => ({ origin: sceneOrigin, onSelect: onSelectFurnishing, onDoor: onSelectDoor?selectDoorWithBodies:undefined, onResident: onSelectResident, doors: doorStore, focusedFurnishingId }), [sceneOrigin, onSelectFurnishing, onSelectDoor, selectDoorWithBodies, onSelectResident, doorStore, focusedFurnishingId]);
+  const reviewEntranceWithBodies=useCallback((pick:FurnishingPick)=>onReviewEntrance?.({...pick,readDoorBodies:()=>doorLedger.current.source===groundWorld?doorLedger.current.bodies:null}),[onReviewEntrance,groundWorld]);
+  const furnishingContext = useMemo(() => ({ origin: sceneOrigin, onSelect: onSelectFurnishing, onDoor: onSelectDoor?selectDoorWithBodies:undefined, onReviewEntrance:onReviewEntrance?reviewEntranceWithBodies:undefined, onResident: onSelectResident, registerResident, doors: doorStore, focusedFurnishingId,marketLife,residentLife }), [sceneOrigin, onSelectFurnishing, onSelectDoor, selectDoorWithBodies, onReviewEntrance, reviewEntranceWithBodies, onSelectResident, registerResident, doorStore, focusedFurnishingId,marketLife,residentLife]);
   // ADR 0009 step 6, slice 10: the river's world mode builds its bed from the
   // ground world and places it against this origin (water/worldGroundHook.ts).
   // Published on every ground view since GG-533 step 2 (2026-10-29): the same
@@ -2199,33 +2338,52 @@ const World3DScene: React.FC<World3DSceneProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [groundWorld, viewProfile, groundEditVersion],
   );
-  const roadFootingDetails = useMemo(
-    () => (admittedFootingDetail ? [admittedFootingDetail] : undefined),
-    [admittedFootingDetail],
-  );
+  // Explicit construction needs matching land AND paving even when no player
+  // footing patch is enabled. Ordinary decks carry no proposal and add nothing.
+  // This is drawing preparation, not adoption of construction into a campaign.
+  const bridgeFootingDetails = useMemo(() => {
+    if (!groundWorld || viewProfile !== 'ground') return [];
+    const revision = JSON.stringify({recipe:'bridge-approach-review-v1',terrainRevision:CURRENT_TERRAIN_REVISION,shapes:groundShapesCutInto(groundWorld)});
+    return bridgeApproachFootingDetails(groundWorld.decks, groundArtifactSeedPath(groundWorld), revision,
+      (x,z) => groundSurfaceY(groundWorld,x,z));
+  }, [groundWorld, viewProfile, groundEditVersion]);
+  const bridgeAdmission = bridgeFootingDetails.map(d => footingDetailReady(d, loadedKeys, WORLD3D_CONFIG.CHUNK_WORLD_SIZE));
+  const bridgeAdmissionKey = bridgeAdmission.map(Number).join('');
+  const admittedBridgeDetails = useMemo(() => bridgeFootingDetails.filter((_,i) => bridgeAdmissionKey[i] === '1'),
+    [bridgeFootingDetails, bridgeAdmissionKey]);
+  const roadFootingDetails = useMemo(() => {
+    const details = admittedFootingDetail ? [admittedFootingDetail, ...admittedBridgeDetails] : admittedBridgeDetails;
+    return details.length ? details : undefined;
+  }, [admittedFootingDetail, admittedBridgeDetails]);
   // One stable list per set of admitted patches, so a chunk loading elsewhere
   // does not make every chunk refine again.
-  const footingDetailsRef = useRef<{ key: string; list: TerrainFootingDetail[] }>({ key: '', list: [] });
+  const footingDetailsRef = useRef<{ key: string; list: TerrainFootingDetail[]; ground?: GroundWorld | null;
+    bridges?: TerrainFootingDetail[] }>({ key: '', list: [] });
   const footingDetails = useMemo(() => {
     const list: TerrainFootingDetail[] = [];
     if (admittedFootingDetail) list.push(admittedFootingDetail);
+    list.push(...admittedBridgeDetails);
     const flags: number[] = [];
     groundEditDetails.forEach((d, k) => {
       if (footingDetailReady(d, loadedKeys, WORLD3D_CONFIG.CHUNK_WORLD_SIZE)) { list.push(d); flags.push(k); }
     });
-    const key = `${groundEditVersion}:${flags.join(',')}`;
+    const key = `${groundEditVersion}:${flags.join(',')}:${bridgeAdmissionKey}`;
     const prev = footingDetailsRef.current;
-    if (!admittedFootingDetail && prev.key === key && prev.list.length === list.length) return prev.list;
-    footingDetailsRef.current = { key: admittedFootingDetail ? '' : key, list };
+    if (!admittedFootingDetail && prev.ground === groundWorld && prev.bridges === admittedBridgeDetails
+      && prev.key === key && prev.list.length === list.length) return prev.list;
+    footingDetailsRef.current = { key: admittedFootingDetail ? '' : key, list, ground: groundWorld, bridges: admittedBridgeDetails };
     return list;
-  }, [admittedFootingDetail, groundEditDetails, loadedKeys, groundEditVersion]);
+  }, [admittedFootingDetail, admittedBridgeDetails, bridgeAdmissionKey, groundWorld, groundEditDetails, loadedKeys, groundEditVersion]);
 
   // A moving standing-ground patch is expensive to clip. Prepare its complete
   // terrain/paving batch off-thread, retaining the last complete drawing until
   // it arrives. Ground edits keep their current immediate cut/refinement path.
   // This affects drawing only; physical support and movement remain canonical.
-  const prepareFootingOffThread = !!admittedFootingDetail && !!groundWorld && !groundEditShapes.length;
+  const prepareFootingOffThread = (!!admittedFootingDetail || admittedBridgeDetails.length > 0) && !!groundWorld && !groundEditShapes.length;
   const preparedFooting = useFootingMeshes(groundWorld, loaded, footingDetails, roadFootingDetails, prepareFootingOffThread, WEBGPU_WORLD);
+
+  // The replacement receipt is a child INSIDE Canvas below: the outer React
+  // tree can commit before R3F mounts its own clipped terrain geometry.
 
   // Overhead "Town Cell" framing (HUD button). When frameTownCellNonce changes,
   // build a one-shot command that lifts the camera to fit the spawn town. The
@@ -2272,31 +2430,41 @@ const World3DScene: React.FC<World3DSceneProps> = ({
   const roomPlansPending = cameraFrameRoomData?.nonce === framePlayerNonce
     && cameraFrameRoomData.ground === groundWorld && cameraFrameRoomData.siteIds.length > 0
     && cameraFrameRoomData.plansReady === false;
-  const playerFrameRefinement = useRef<{nonce:number;inputKey:string;
-    refinements:number;request:CameraFrameRequest|null}>({nonce:0,inputKey:'',refinements:0,request:null});
+  const playerFrameRefinement = useRef<{nonce:number;inputKey:string;bodyKey:string;
+    refinements:number;request:CameraFrameRequest|null}>({nonce:0,inputKey:'',bodyKey:'',refinements:0,request:null});
   const playerFrameRequest = useMemo(() => {
     const snapshot = cameraFrameRoomData?.nonce === framePlayerNonce && cameraFrameRoomData.ground === groundWorld
       ? cameraFrameRoomData : null;
-    // The live inn exhausted all three retries on unrelated landscape chunks
-    // before its room plan arrived. Only this command's site, plan readiness
-    // and scene origin can spend the bounded refinement budget.
+    const foot = snapshot?.player ?? actualFootfall.current ?? (playerGroundPos ? {
+      ...playerGroundPos, yM: playerGroundPos.yM ?? startSurfaceY,
+    } : null);
+    // The avatar already publishes its measured standing body at accepted feet.
+    // Reuse that record for camera scale; ancestry names and old positions do
+    // not invent a height or change the body that collision systems measure.
+    const leadHeightM = cameraBodyHeightAt(foot, actorPersonalSpace.get('player'));
+    // Geometry retries remain bounded to this command's site, plan and origin.
+    // A newly published body measurement is a separate readiness event; it
+    // must not be discarded after three earlier terrain/room retries. The
+    // controller still gives actual movement and deliberate camera input priority.
+    const bodyKey=JSON.stringify([leadHeightM,snapshot?.companions.map(member=>
+      [member.id,cameraBodyHeightAt(member.position,actorPersonalSpace.get('companion:'+member.id))])]);
     const inputKey=JSON.stringify([snapshot?.planSignature,snapshot?.plansReady,
-      snapshot?.siteIds.map(id=>[id,snapshot.visits.has(id)]),sceneOrigin,
+      snapshot?.siteIds.map(id=>[id,snapshot.visits.has(id)]),bodyKey,sceneOrigin,
       loaded.flatMap(chunk=>chunk.bundle.sites.filter(site=>snapshot?.siteIds.includes(site.id))
         .map(site=>[site.id,chunk.cx,chunk.cy,site.localX,site.localZ,site.surfaceY,site.rotationY,site.doorZSign]))]);
     const previous=playerFrameRefinement.current;
     if(framePlayerNonce!==previous.nonce){
-      previous.nonce=framePlayerNonce;previous.inputKey=inputKey;
+      previous.nonce=framePlayerNonce;previous.inputKey=inputKey;previous.bodyKey=bodyKey;
       previous.refinements=0;previous.request=null;
     }else if(inputKey!==previous.inputKey){
-      if(previous.refinements>=3)return previous.request;
-      previous.refinements++;previous.inputKey=inputKey;
+      if(bodyKey===previous.bodyKey){
+        if(previous.refinements>=3)return previous.request;
+        previous.refinements++;
+      }
+      previous.inputKey=inputKey;previous.bodyKey=bodyKey;
     }else return previous.request;
     if (!framePlayerNonce) return null;
     if (roomPlansPending) { previous.request=null; return null; }
-    const foot = snapshot?.player ?? actualFootfall.current ?? (playerGroundPos ? {
-      ...playerGroundPos, yM: playerGroundPos.yM ?? startSurfaceY,
-    } : null);
     // Room membership is resolved only for an explicit camera return. Both
     // people must land inside one exact source footprint and resolve through
     // its current rendered transform and TownBuildingVisit plan; ambiguity or
@@ -2322,13 +2490,14 @@ const World3DScene: React.FC<World3DSceneProps> = ({
     };
     const partyRoom = foot && snapshot ? {player: roomFor(foot), companions: snapshot.companions.map(member => ({
       id:member.id, position: member.position, room: roomFor(member.position),
+      heightM:cameraBodyHeightAt(member.position,actorPersonalSpace.get('companion:'+member.id)),
     })) as PlayerCameraPartyRoomCandidate[]} : undefined;
-    previous.request=playerCameraFrame(groundWorld, foot, sceneOrigin, framePlayerNonce, playerSightline, partyRoom);
+    previous.request=playerCameraFrame(groundWorld, foot, sceneOrigin, framePlayerNonce, playerSightline, partyRoom, leadHeightM);
     return previous.request;
     // Footing is intentionally sampled only on this explicit request, not on
     // every footfall. Ordinary orbiting and keyboard camera motion stay free.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [framePlayerNonce, groundWorld, sceneOrigin, cameraFrameRoomData, loaded, roomPlansPending]);
+  }, [framePlayerNonce, groundWorld, sceneOrigin, cameraFrameRoomData, loaded, roomPlansPending, actorPersonalSpace, cameraHeightRevision]);
   const reportedPlayerFrame = useRef(0);
   useEffect(() => {
     if (!framePlayerNonce) { reportedPlayerFrame.current = 0; return; }
@@ -2381,22 +2550,22 @@ const World3DScene: React.FC<World3DSceneProps> = ({
         dpr={viewProfile === 'ground' ? [0.65, 0.75] : [0.75, 0.85]}
         shadows={SHADOWS && viewProfile === 'ground' ? 'soft' : false}
         camera={{ fov: 55, near: 1, far: 60000, position: camPosition }}
-        // ADR 0009 step 1: ?gpu=1 draws the world with WebGPURenderer. NO
-        // FALLBACK: a renderer that comes up on another backend throws, as the
-        // battle map's does. Tone mapping lives on the renderer, because the
-        // WebGL post chain (and its ToneMapping effect) is off on this path.
+        // Device admission already selected one coherent material/renderer path.
+        // Unsupported or failed device startup selects the existing WebGL world.
+        // Never let Three silently put GPU-only materials on another backend.
+        // Tone mapping lives here because the WebGL post chain is off on GPU.
         gl={WEBGPU_WORLD ? (props) => {
           const canvas = (props as { canvas: HTMLCanvasElement | OffscreenCanvas }).canvas;
           const made = worldGpuRenderers.get(canvas);
           if (made) return made;
           const making = (async () => {
           const { WebGPURenderer } = await import('three/webgpu');
-          const renderer = new WebGPURenderer({ ...(props as ConstructorParameters<typeof WebGPURenderer>[0]), antialias: true });
+          const renderer = new WebGPURenderer({ ...(props as ConstructorParameters<typeof WebGPURenderer>[0]), device: preparedWorldGpuDevice(), antialias: true });
           await renderer.init();
           const backend = (renderer as unknown as { backend?: { isWebGPUBackend?: boolean } }).backend;
           if (!backend?.isWebGPUBackend) {
             renderer.dispose();
-            throw new Error('[world3d-webgpu] WebGPURenderer came up on a non-WebGPU backend; refusing to draw a fallback (remove &gpu=1 for the WebGL world)');
+            throw new Error('[world3d-webgpu] Canvas initialization did not retain the admitted WebGPU backend; use gpu=0 for the existing world renderer.');
           }
           renderer.toneMapping = THREE.ACESFilmicToneMapping;
           renderer.toneMappingExposure = 1.05;
@@ -2433,9 +2602,13 @@ const World3DScene: React.FC<World3DSceneProps> = ({
           );
         }}
       >
+        {/* R3F has a separate React root; the optional profiler must be inside Canvas. */}
+        <ReactRenderBoundary id="world3d-scene">
+        {VIEWPORT_RESOLUTION_CANDIDATE && viewProfile === 'ground' && <GroundViewportResolution />}
         {/* The turn-based overlay retains its own movement/collision authority. */}
         <ActorPersonalSpaceContext.Provider value={combatLayer ? null : actorPersonalSpace}>
-        <GroundFurnishingContext.Provider value={furnishingContext}>
+        <ResidentPoseContext.Provider value={combatLayer ? null : residentPoses}>
+        <FurnishingProvider value={furnishingContext}>
           <ResidentDoorPreviewClock onChange={setPreviewDoorClock} />
           <NearbyBuildingDoor ground={groundWorld} loaded={loaded}
             readFootfall={() => actualFootfall.current}
@@ -2474,10 +2647,14 @@ const World3DScene: React.FC<World3DSceneProps> = ({
           // One InteriorHour clock source for the hearth lights and live
           // occupants (windows already read it via the provider wrapping the
           // chunk pieces below). Honors the window.__wfAgentClock scrub override.
+          <ReactRenderBoundary id="world3d-interiors">
           <InteriorHourProvider clock={agentClock}>
             <InteriorLights loaded={loaded} origin={sceneOrigin} sunHours={timeOfDayHours} />
-            <InteriorOccupants loaded={loaded} origin={sceneOrigin} ground={groundWorld} bodyOwners={residentBodyOwners} walkingSurfaces={walkingSurfaces} />
+            {/* Resident detail follows the same accepted foot used by nearby
+                examination. Camera framing supplies neither arrival nor service. */}
+            <InteriorOccupants loaded={loaded} origin={sceneOrigin} ground={groundWorld} bodyOwners={residentBodyOwners} walkingSurfaces={walkingSurfaces} readFootfall={() => actualFootfall.current} />
           </InteriorHourProvider>
+          </ReactRenderBoundary>
         )}
         {viewProfile === 'ground' && onCameraBearingChange && <CameraHeadingReporter onChange={onCameraBearingChange} />}
         <FreeRoamCameraController
@@ -2498,7 +2675,8 @@ const World3DScene: React.FC<World3DSceneProps> = ({
             const foot = actualFootfall.current;
             if (!foot) return null;
             const local = worldToScene(foot.xM, foot.zM, sceneOrigin);
-            return [local.x, foot.yM + 1.15, local.z];
+            const focusHeight = cameraBodyFocusHeight(cameraBodyHeightAt(foot,actorPersonalSpace.get('player')))!;
+            return [local.x, foot.yM + focusHeight, local.z];
           }}
         />
         <World3DNameplates
@@ -2510,6 +2688,8 @@ const World3DScene: React.FC<World3DSceneProps> = ({
             reads useInteriorHour() to light windows/hearths from each building's
             baked schedule. Re-renders only on the integer-hour boundary. */}
         <InteriorHourProvider clock={agentClock}>
+          {/* Optional profiling adds no Three object; normal play keeps the same children. */}
+          <ReactRenderBoundary id="world3d-chunks">
           {loaded.map((c) => (
             <ChunkPieces
               key={`${c.cx}|${c.cy}`}
@@ -2520,6 +2700,7 @@ const World3DScene: React.FC<World3DSceneProps> = ({
               detailCenter={detailCenter}
               loadedKeys={loadedKeys}
               terrainSkin={terrainSkin}
+              terrainVolumeReplacement={terrainVolumeReplacement}
               waterFlatColorHex={waterFlatColorHex}
               prepared={preparedFooting.get(`${c.cx}|${c.cy}`)?.source === c.bundle ? preparedFooting.get(`${c.cx}|${c.cy}`)?.meshes : undefined}
               footingDetails={prepareFootingOffThread ? undefined : footingDetails}
@@ -2528,12 +2709,14 @@ const World3DScene: React.FC<World3DSceneProps> = ({
               layers={layers}
             />
           ))}
+          </ReactRenderBoundary>
         </InteriorHourProvider>
         <WaterRippleDriver />
         {WEBGPU_WORLD && <CanopyFieldPublisher inputs={treeInputs} />}
         {/* Every chunk's trees in one batch set (2026-07-27). Sits outside the
             per-chunk groups because its instance positions are already scene
             space — see treeBatching.ts for why per-chunk meshes were dropped. */}
+        <ReactRenderBoundary id="world3d-vegetation">
         <group visible={layerOn('trees')}>
         <VegetationTreeField inputs={treeInputs} />
         </group>
@@ -2554,6 +2737,8 @@ const World3DScene: React.FC<World3DSceneProps> = ({
           })}
         />
         </group>
+        </ReactRenderBoundary>
+        <ReactRenderBoundary id="world3d-agents">
         <group visible={layerOn('agents')}>
         <GroundAgents
           ground={groundWorld}
@@ -2561,14 +2746,18 @@ const World3DScene: React.FC<World3DSceneProps> = ({
           clock={agentClock}
           sceneOrigin={sceneOrigin}
           bodyOwners={residentBodyOwners}
+          walkingSurfaces={walkingSurfaces}
         />
         </group>
+        </ReactRenderBoundary>
         {/* Far-distance terrain shells (2026-07-21): the region ring + atlas
             horizon that replace the old visible world edge. Static, built once
             per window; fog dissolves their outer rim into the sky. */}
         {/* The world's floor. Mounted with the ground profile, the only view
             from which a camera can get beneath the terrain. */}
         {viewProfile === 'ground' && <WorldUnderside />}
+        {onTerrainReplacementMounted && <TerrainReplacementReceipt replacement={terrainVolumeReplacement} chunks={loaded}
+          enabled={terrainSkin && !suspended && viewProfile === 'ground'} onMounted={onTerrainReplacementMounted} />}
         {/* ADR 0002, wiring slice 1: the ground around the player is a real
             VOLUME, filled from this same GroundWorld in a worker and drawn with
             the substance material. It lies over the heightfield skin and dives
@@ -2606,8 +2795,10 @@ const World3DScene: React.FC<World3DSceneProps> = ({
         )}
         {viewProfile === 'ground' && (
           <group visible={layerOn('props')}>
+            <ReactRenderBoundary id="world3d-props">
             <GroundProps ground={groundWorld} sceneOrigin={sceneOrigin}
               onReady={onPropLayerReady ? root => onPropLayerReady(root, groundWorld!, sceneOrigin, actorPersonalSpace) : undefined} />
+            </ReactRenderBoundary>
           </group>
         )}
         {/* Pillar 2: world-grown dungeon entrances (sealed doors) as readable
@@ -2628,7 +2819,7 @@ const World3DScene: React.FC<World3DSceneProps> = ({
             startSurfaceY={startSurfaceY}
             character={playerCharacter}
             movementIntent={movementIntent}
-            onPositionChange={pose => { actualFootfall.current = pose; publishWorldPlayer({ x: pose.xM, z: pose.zM }); onAvatarPositionChange?.(pose); }}
+            onPositionChange={reportAvatarFootfall}
             onMovementBlocked={onAvatarMovementBlocked}
             openDoors={effectiveOpenDoors}
               walkingSurfaces={walkingSurfaces}
@@ -2740,8 +2931,10 @@ const World3DScene: React.FC<World3DSceneProps> = ({
         {/* ADR 0009 step 5: the same chain on WebGPU (GTAO, ACES, SMAA; no
             clouds until step 7), drawn by three's node PostProcessing. */}
         {viewProfile === 'ground' && WEBGPU_WORLD && <WorldGpuPostChain timeOfDayHours={timeOfDayHours} />}
-        </GroundFurnishingContext.Provider>
+        </FurnishingProvider>
+        </ResidentPoseContext.Provider>
         </ActorPersonalSpaceContext.Provider>
+        </ReactRenderBoundary>
       </Canvas>
       </ForgeAssetContext.Provider>
     </div>

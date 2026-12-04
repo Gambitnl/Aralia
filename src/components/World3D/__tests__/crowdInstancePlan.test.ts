@@ -3,7 +3,7 @@
  * stable ancestry per agent, idle vs walk phases, headings from motion.
  */
 import { describe, it, expect } from 'vitest';
-import { crowdInstancePlan, groupForOccupant, CROWD_GROUPS } from '../crowdInstancePlan';
+import { crowdInstancePlan, crowdWalkPhaseAtDistance, groupForOccupant, CROWD_GROUPS } from '../crowdInstancePlan';
 import type { GroundAgentSceneNode } from '@/systems/worldforge/bridge/groundAgentMotion';
 
 const node = (over: Partial<GroundAgentSceneNode> & { occupantId: number }): GroundAgentSceneNode =>
@@ -105,4 +105,21 @@ describe('crowdInstancePlan', () => {
     }
     expect(frames.size).toBeGreaterThan(1);
   });
+});
+
+
+describe('measured walking phase',()=>{
+  it('uses distance and the bake cadence with the actual scaled speed',()=>{
+    expect(crowdWalkPhaseAtDistance(.2,.5,1.5)).toBe(5);
+    expect(crowdWalkPhaseAtDistance(.1,.25,1.5)).toBe(5);
+    expect(crowdWalkPhaseAtDistance(.2,.5,1.5,.371)).toBe(8);
+    expect(crowdWalkPhaseAtDistance(1.2,.5,1.5)).toBe(5); // Three complete cycles preserve the fractional phase.
+  });
+  it.each([[NaN,1,2],[0,0,2],[0,1,Infinity],[-1,1,2],[0,1,-1]])('refuses unmeasured inputs %s/%s/%s',(distance,speed,cadence)=>{
+    expect(()=>crowdWalkPhaseAtDistance(distance,speed,cadence)).toThrow(RangeError);
+  });
+});
+
+it('refuses a gait phase calculation that overflows despite finite inputs',()=>{
+  expect(()=>crowdWalkPhaseAtDistance(Number.MAX_VALUE,Number.MIN_VALUE,2)).toThrow(RangeError);
 });

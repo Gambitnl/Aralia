@@ -40,6 +40,26 @@ const cannedProps = (): PropInstance[] => ([{ defId: 'crate' }] as unknown as Pr
 const req = { wfSeed: 42, entryCellId: 7, centerPx: [10, 20] as [number, number], hour: 12 };
 
 describe('createWorldGenClient', () => {
+  it('delivers only the active worker town sidecar without inserting it into GroundWorld', () => {
+    const fw=new FakeWorker(),client=createWorldGenClient(()=>fw as unknown as Worker);
+    const observed:unknown[]=[];
+    client.generate(req,{onStageA:a=>observed.push(a),onStageB:()=>{}});
+    const oldId=fw.sent[0].id;
+    client.generate({...req,entryCellId:9},{onStageA:a=>observed.push(a),onStageB:()=>{}});
+    const id=fw.sent[1].id,ground=cannedGround(),townSources=[{burgId:13,normalized:{wards:[]},adapted:{plan:{plots:[]}}}];
+    fw.emit({type:'stageA',id:oldId,ground:cannedGround(),local:{},region:{},townSources:[{burgId:999}]});
+    expect(observed).toEqual([]);
+    fw.emit({type:'stageA',id,ground,local:{},region:{},townSources,roofHistoryRevision:1});
+    expect(observed).toHaveLength(1);
+    expect(observed[0]).toMatchObject({townSources});
+    expect(observed[0]).toMatchObject({roofHistoryRevision:1});
+    expect(ground).not.toHaveProperty('townSources');
+    expect(ground).not.toHaveProperty('roofHistoryRevision');
+    client.dispose();
+    fw.emit({type:'stageA',id,ground,local:{},region:{},townSources:[{burgId:999}]});
+    expect(observed).toHaveLength(1);
+  });
+
   it('posts a generate request and streams Stage A (with a rebuilt loader) then Stage B', () => {
     const fw = new FakeWorker();
     const client = createWorldGenClient(() => fw as unknown as Worker);
@@ -186,6 +206,21 @@ describe('createWorldGenClient', () => {
     expect(fw.terminated).toBe(true);
   });
 
+  it('cancels a one-shot preflight and disposes its worker without exposing partial ground',async()=>{
+    const fw=new FakeWorker(),controller=new AbortController();
+    const completed=loadCompleteGroundWorld(req,()=>fw as unknown as Worker,{signal:controller.signal});
+    const rejected=expect(completed).rejects.toThrow('preflight cancelled');
+    fw.emit({type:'stageA',id:fw.sent[0].id,ground:cannedGround(),local:{},region:{}});
+    controller.abort(new Error('preflight cancelled'));
+    await rejected;expect(fw.terminated).toBe(true);
+    fw.emit({type:'stageB',id:fw.sent[0].id,props:cannedProps()});
+    expect(fw.onmessage).toBeNull();
+  });
+  it('does not start an already cancelled one-shot preflight',async()=>{
+    const fw=new FakeWorker(),controller=new AbortController();controller.abort(new Error('already cancelled'));
+    await expect(loadCompleteGroundWorld(req,()=>fw as unknown as Worker,{signal:controller.signal})).rejects.toThrow('already cancelled');
+    expect(fw.sent).toEqual([]);
+  });
   it('rejects one-shot loading when the worker itself crashes', async () => {
     const fw = new FakeWorker();
     const completed = loadCompleteGroundWorld(req, () => fw as unknown as Worker);

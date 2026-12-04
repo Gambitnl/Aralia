@@ -188,6 +188,25 @@ describe('buildInteriorDaylight', () => {
 });
 
 describe('sunFloorPatch (GG-594 part 2: the sun bounce source)', () => {
+  it('clips a floor-height doorway beam to the real floor after the exterior threshold', () => {
+    const low = buildInteriorDaylight([
+      { x: 0, z: 0, w: 6, d: 4, h: .1, baseY: -.1, colorHex: '#9a8a72', walkSurface: 'floor' },
+      { x: 0, z: 2.15, w: 1.2, d: .06, h: 2.1, baseY: 0, colorHex: '#65462f', door: { id: 'entry' } },
+    ], -1, new Set(['entry']))!;
+    const before = JSON.stringify(low), opening = low.openings[0];
+    const patch = sunFloorPatch(low, opening, { x: 0, y: 1, z: 1 });
+    expect(patch).not.toBeNull();
+    expect(patch!.center.z + patch!.depth / 2).toBeCloseTo(2, 9);
+    expect(patch!.center.z - patch!.depth / 2).toBeCloseTo(.05, 9);
+    expect(patch!.width).toBeCloseTo(1.2, 9);
+    // A very steep ray ends before reaching any indoor floor. The threshold
+    // must not acquire an invented patch or a floor on another level.
+    expect(sunFloorPatch(low, opening, { x: 0, y: 100, z: 1 })).toBeNull();
+    const blocked = { ...low, occluders: [...low.occluders, { x0: -3, x1: 3, y0: 0, y1: 3, z0: 2.09, z1: 2.11 }] };
+    expect(sunFloorPatch(blocked, opening, { x: 0, y: 1, z: 1 })).toBeNull();
+    expect(JSON.stringify(low)).toBe(before);
+  });
+
   // The pane: x -0.6..0.6, y 0.9..2.1, in the wall plane z = 2.15, facing +z.
   // The floor top is y = 0 and the floor ends at z = -2.
   const day = buildInteriorDaylight(oneRoomHouse(), -1)!;

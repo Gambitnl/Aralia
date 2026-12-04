@@ -6,7 +6,7 @@
  * mounts the capped light set (or nothing) without a WebGL context.
  */
 import React from 'react';
-import { render } from '@testing-library/react';
+import { act, render } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
@@ -19,6 +19,9 @@ import InteriorLights, {
   INTERIOR_LIGHT_TUNING,
 } from '../InteriorLights';
 import { InteriorHourProvider } from '../InteriorHourContext';
+import { GroundFurnishingContext } from '../GroundFurnishingContext';
+import { createGroundDoorStore } from '../groundDoorStore';
+import { siteDoorKey } from '@/systems/worldforge/bridge/sitePartTransform';
 
 // R3F's useFrame is not driven in JSDOM; a no-op keeps the mount cheap. The
 // intrinsic <pointLight> elements are rendered by the r3f reconciler in the real
@@ -148,6 +151,40 @@ const sunHouse = (litHours?: boolean[]) => ({
 });
 
 describe('InteriorLights component', () => {
+  it('updates the existing bounce pool when the normal door store opens and closes a leaf', () => {
+    const base = sunHouse(), door = { x: 0, z: 2.15, w: 1.2, d: .06, h: 2.1, baseY: 0, colorHex: '#65462f',
+      door: { id: 'entry', level: 0, index: 0, axis: 'x' as const, swingX: 0, swingZ: 0 } };
+    const house = { ...base, parts: [base.parts[0], door] };
+    const store = createGroundDoorStore({ openDoors: new Set() }), key = siteDoorKey(house.id, door);
+    const unmark = markInteriorLive(house);
+    const { container, unmount } = render(<GroundFurnishingContext.Provider value={{ origin: ORIGIN, doors: store }}>
+      <InteriorHourProvider clock={13}><InteriorLights loaded={[chunkWith([house])]} origin={ORIGIN} sunHours={13} /></InteriorHourProvider>
+    </GroundFurnishingContext.Provider>);
+    try {
+      const first = container.querySelector('rectAreaLight') as unknown as { intensity: number };
+      runFrame(container, new THREE.Vector3(0, 1.6, 0)); expect(first.intensity).toBe(0);
+      act(() => store.set({ openDoors: new Set([key]) }));
+      runFrame(container, new THREE.Vector3(0, 1.6, 0)); expect(first.intensity).toBeGreaterThan(0);
+      expect(container.querySelectorAll('rectAreaLight')).toHaveLength(AREA_LIGHTS);
+      expect(container.querySelector('rectAreaLight')).toBe(first);
+      act(() => store.set({ openDoors: new Set() }));
+      runFrame(container, new THREE.Vector3(0, 1.6, 0)); expect(first.intensity).toBe(0);
+    } finally { unmark(); unmount(); }
+  });
+
+  it('uses a replaced bundle at the same chunk coordinates instead of retaining old apertures', () => {
+    const house = sunHouse(), loaded = [chunkWith([house])], unmark = markInteriorLive(house);
+    const view = render(<InteriorLights loaded={loaded} origin={ORIGIN} sunHours={13} />);
+    try {
+      runFrame(view.container, new THREE.Vector3(0, 1.6, 0));
+      expect((view.container.querySelector('rectAreaLight') as unknown as { intensity: number }).intensity).toBeGreaterThan(0);
+      const replacement = { ...house, parts: [house.parts[0]] };
+      view.rerender(<InteriorLights loaded={[chunkWith([replacement])]} origin={ORIGIN} sunHours={13} />);
+      runFrame(view.container, new THREE.Vector3(0, 1.6, 0));
+      expect((view.container.querySelector('rectAreaLight') as unknown as { intensity: number }).intensity).toBe(0);
+    } finally { unmark(); view.unmount(); }
+  });
+
   it('mounts only the hard-capped light pools when lit buildings load', () => {
     // Five lit houses — more than the cap — must still mount only the pools.
     const houses = Array.from({ length: 5 }, (_, i) => litHouse(`h${i}`, i * 12, 0));

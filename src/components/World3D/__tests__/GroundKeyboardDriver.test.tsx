@@ -55,6 +55,36 @@ describe('GroundKeyboardDriver', () => {
     vi.restoreAllMocks();
   });
 
+  it('keeps menu arrow navigation out of the native movement intent',()=>{
+    const intent:GroundMovementIntent={sprinting:false},stop=vi.fn();
+    const view=render(<><GroundKeyboardDriver sceneOrigin={{x:100,z:100}} playerGroundPos={{xM:100,zM:100,yM:1}}
+      getFootfall={()=>({xM:100,zM:100,yM:1})} onGroundPick={onGroundPick} onGroundStop={stop} movementIntent={intent}/>
+      <div role="menu"><button role="menuitem" data-testid="save">Save Game</button></div></>);
+    const save=view.getByTestId('save');save.focus();
+    save.dispatchEvent(new KeyboardEvent('keydown',{code:'ArrowDown',bubbles:true,cancelable:true}));
+    frameCallback!({},.1);
+    expect(intent.keyboard?.backward??false).toBe(false);expect(onGroundPick).not.toHaveBeenCalled();
+    expect(mockCamera.position.toArray()).toEqual([0,10,10]);
+  });
+
+  it('stops held walking at accepted feet when a menu gains focus',()=>{
+    const feet={xM:100.2,zM:99.8,yM:1},intent:GroundMovementIntent={sprinting:false},stop=vi.fn();
+    const view=render(<><GroundKeyboardDriver sceneOrigin={{x:100,z:100}} playerGroundPos={feet}
+      getFootfall={()=>feet} onGroundPick={onGroundPick} onGroundStop={stop} movementIntent={intent}/>
+      <div role="menu"><button role="menuitem" data-testid="menu-save">Save Game</button></div></>);
+    window.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyW',bubbles:true}));
+    expect(intent.keyboard?.forward).toBe(true);onGroundPick.mockClear();
+    view.getByTestId('menu-save').focus();
+    expect(intent.keyboard).toBeUndefined();expect(stop).toHaveBeenLastCalledWith(feet);
+    frameCallback!({},.1);expect(onGroundPick).not.toHaveBeenCalled();
+  });
+
+  it('does not reuse an arrow event already handled by a UI control',()=>{
+    render(<GroundKeyboardDriver sceneOrigin={{x:100,z:100}} playerGroundPos={{xM:100,zM:100}} onGroundPick={onGroundPick}/>);
+    const handled=new KeyboardEvent('keydown',{code:'ArrowDown',bubbles:true,cancelable:true});handled.preventDefault();
+    window.dispatchEvent(handled);frameCallback!({},.1);expect(onGroundPick).not.toHaveBeenCalled();
+  });
+
   it('translates KeyW into forward ground position step and glides camera during useFrame', () => {
     const sceneOrigin = { x: 100, z: 100 };
     const playerGroundPos = { xM: 100, zM: 100 };

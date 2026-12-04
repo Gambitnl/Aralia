@@ -1,19 +1,3 @@
-// @dependencies-start
-/**
- * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
- *
- * Last Sync: 26/08/2026, 14:47:32
- * Dependents: components/World3D/NightSky.tsx, components/World3D/WebGPUProbeScene.tsx, components/World3D/World3DScene.tsx
- * Imports: 1 files
- *
- * MULTI-AGENT SAFETY:
- * If you modify exports/imports, re-run the sync tool to update this header:
- * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
- * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
- */
-// @dependencies-end
-
 /**
  * @file World3DLighting.tsx
  * @description Sun + sky + atmosphere for the streamed 3D ground world
@@ -39,6 +23,22 @@
  * 3) it mounts the TSL twin from `gpu/worldGpuSky.ts`, same math, same uniforms.
  */
 
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * SHARED UTILITY: Multiple systems rely on these exports.
+ *
+ * Last Sync: 07/11/2026, 04:48:28
+ * Dependents: components/World3D/InteriorLights.tsx, components/World3D/NightSky.tsx, components/World3D/VolumetricClouds.tsx, components/World3D/WebGPUProbeScene.tsx, components/World3D/World3DScene.tsx, components/World3D/nightLightModel.ts
+ * Imports: 5 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -46,6 +46,7 @@ import { GROUND_FOG_FAR, GROUND_FOG_NEAR, type CanopyInterior } from './canopyIn
 import { isWebGpuWorldEnabled } from './webgpuWorldFlag';
 import { makeGradientSkyNodeMaterial, type GradientSkyNodes } from './gpu/worldGpuSky';
 import { setWaterSkyColors } from './water/waterSkyState';
+import { RIVER_MIRROR_SKY_NAME } from './water/riverMirrorAdmission';
 
 /** ADR 0009: the renderer this page draws with, read once per page load. */
 const WEBGPU_WORLD = isWebGpuWorldEnabled();
@@ -378,7 +379,8 @@ const GradientSky: React.FC<{
   useEffect(() => () => material.dispose(), [material]);
 
   return (
-    <mesh ref={meshRef} material={material} frustumCulled={false} renderOrder={-1}>
+    // Identify the actual sky for reflections; actor outlines also use BackSide.
+    <mesh name={RIVER_MIRROR_SKY_NAME} ref={meshRef} material={material} frustumCulled={false} renderOrder={-1}>
       <sphereGeometry args={[SKY_DOME_RADIUS, 32, 16]} />
     </mesh>
   );

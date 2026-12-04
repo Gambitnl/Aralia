@@ -1,14 +1,16 @@
 /** Exterior and opt-in private leaves use canonical geometry and real reach.
- * Shared-side private operation requires current room consent; occupied-side
- * egress survives expired permission. NPC routing and lock mechanics remain open. */
+ * Normal play supplies measured bodies: exterior leaves must honor that same
+ * swing check as private leaves, including other people and asymmetric anatomy.
+ * Shared-side private operation requires consent; occupied-side egress survives
+ * expired permission. Legacy pure callers retain their existing reach contract. */
 
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 01/11/2026, 17:09:18
- * Dependents: components/World3D/World3DWrapper.tsx
+ * Last Sync: 07/11/2026, 19:38:03
+ * Dependents: components/World3D/doorSourceObservation.ts
  * Imports: 5 files
  *
  * MULTI-AGENT SAFETY:
@@ -56,7 +58,12 @@ export function doorInteractionError(plan: BlueprintPlan, pick: FurnishingPick, 
   if (distance > DOOR_BODY_REACH_M) return 'Move closer to use this door.';
   const next = doorPartForState(pick.part, !open);
   if (Math.abs(px - next.x) < next.w / 2 + 0.3 && Math.abs(pz - next.z) < next.d / 2 + 0.3) return open ? 'Step clear of the doorway before closing it.' : 'Step clear of the door swing before opening it.';
-  if(privateSpec){
+  // The live scene supplies this ledger for exterior actions too. A center
+  // proxy can clear while a tail, shoulder or neighbor still crosses the arc.
+  // A supplied-but-unready ledger must wait; only old pure callers that supply
+  // no ledger retain the earlier source/reach-only contract. Privacy above is
+  // unchanged, and no operation moves a person to manufacture swing clearance.
+  if(privateSpec || bodies!==undefined){
     const measured=bodies?.get('player');
     if(!measured||Math.hypot(measured.xM-player.xM,measured.yM-player.yM,measured.zM-player.zM)>.1)
       return 'Wait until the doorway is ready before operating this door.';

@@ -119,6 +119,7 @@ export interface SceneRoof {
 /** One renderable box, PLAN FEET (x/y footprint center, z0/h vertical). */
 export interface SceneBox {
   kind: SceneBoxKind;
+  cellarRole?: import('./buildingModels').MeshBox['cellarRole'];
   /** Plan level the box belongs to (-1 basement, 0 ground, 1+ upper). */
   level: number;
   x: number; y: number;
@@ -159,6 +160,7 @@ export interface BuildingSceneModel {
   materialTextures?: {
     wall: string;
     roof: string;
+    cellarWall?: string;
   };
   /** Solved roof (planes + tower caps), shown in "All" mode; hidden when peeled
    *  so the interior is visible. Undefined when the plan carries no roof. */
@@ -269,6 +271,7 @@ export function planarRoofUvs(
 
 /** Structure palette — warm gray-brown masonry, dark slabs, distinct stairs. */
 const BOX_COLOR: Record<SceneBoxKind, string> = {
+  foundation: '#71695c',
   wall: '#8a7663',
   jamb: '#7c6a58',
   'door-lintel': '#7c6a58',
@@ -342,6 +345,7 @@ export function buildingSceneModel(
         surface: 'roof',
         roofCovering: construction.roofCovering,
       }),
+      ...(plan.cellarConstruction ? { cellarWall: getSemanticAssetKey({ surface: 'wall', wallMaterial: plan.cellarConstruction.wallMaterial }) } : {}),
     }
     : undefined;
   const resolvedWeathering = plan.styleResolved?.weathering;
@@ -393,7 +397,10 @@ export function buildingSceneModel(
       const box: SceneBox = {
         kind: b.kind, level: floor.level,
         x: b.x, y: b.y, w: b.w, d: b.d, z0: b.z0, h: b.h,
-        color: b.kind === 'wall' ? wallSurfaceColor : BOX_COLOR[b.kind],
+        color: !b.cellarRole || !plan.cellarConstruction ? (b.kind === 'wall' ? wallSurfaceColor : BOX_COLOR[b.kind]) :
+          b.cellarRole === 'floor' ? plan.cellarConstruction.floorColorHex : b.cellarRole === 'bedding' ? '#8e8674' :
+          b.cellarRole === 'footing' ? '#71695c' : plan.cellarConstruction.wallColorHex,
+        ...(b.cellarRole ? { cellarRole: b.cellarRole } : {}),
         ...(b.beam ? { beam: { ...b.beam } } : {}),
       };
       if (b.kind === 'window-pane' && windowsLit) {

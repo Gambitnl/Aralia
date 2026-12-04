@@ -204,6 +204,17 @@ export async function buildWorldGpuPost(renderer: WebGPURenderer, scene: Scene, 
   const applyOutput = (lit: N): void => {
     smaaNode?.dispose?.();
     smaaNode = smaa(renderOutput(lit));
+    // Three r172 converts SMAA's input composite into an RTT quad and names all
+    // such materials "RTT". Label this owned quad so the FPS tracker can separate
+    // its submission from unrelated RTT work. Keep the shader, target, update
+    // frequency and disposal unchanged; a future Three shape simply stays unnamed.
+    try {
+      const input: N = smaaNode.textureNode;
+      const quad = input?.type === 'RTTNode' ? input._quadMesh : null;
+      if (quad?.isQuadMesh === true && quad.userData && !quad.userData.perfGroup) {
+        quad.userData.perfGroup = 'world3d:post:SMAA input composite';
+      }
+    } catch { /* Optional ownership metadata must not prevent rendering. */ }
     post.outputNode = smaaNode;
     post.needsUpdate = true;
   };

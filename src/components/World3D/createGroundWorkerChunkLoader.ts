@@ -29,10 +29,10 @@
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 25/10/2026, 12:28:04
- * Dependents: components/World3D/WebGPUProbe.tsx, components/World3D/World3DWrapper.tsx
+ * Last Sync: 08/11/2026, 14:18:51
+ * Dependents: components/Combat/InPlaceCombatScene.tsx, components/World3D/WebGPUProbe.tsx, components/World3D/World3DDemo.tsx, components/World3D/World3DWrapper.tsx
  * Imports: 5 files
  *
  * MULTI-AGENT SAFETY:
@@ -66,7 +66,7 @@ interface PendingRequest {
 type WorkerRequest =
   | { type: 'init'; ground: GroundWorld }
   | { type: 'init-port'; port: MessagePort }
-  | { type: 'load'; id: number; cx: number; cy: number; resolution: number };
+  | { type: 'load'; id: number; cx: number; cy: number; resolution: number; treeSourceKey?: string };
 
 /**
  * Creates a self-healing, disposable ChunkLoader backed by a single background
@@ -76,8 +76,14 @@ export function createGroundWorkerChunkLoader(
   ground: GroundWorld,
   resolution: number = WORLD3D_CONFIG.HEIGHTFIELD_RESOLUTION,
   workerFactory: WorkerFactory = defaultWorkerFactory,
-  options: { groundPort?: MessagePort } = {},
+  options: { groundPort?: MessagePort; treeSourceKey?: string } = {},
 ): DisposableChunkLoader {
+  // Keep replayed requests bound to their first declared source. Strings are
+  // structured-cloned metadata, never transfer-list entries or saved identities.
+  const treeSourceKey = options.treeSourceKey;
+  if (treeSourceKey !== undefined && (typeof treeSourceKey !== 'string' || !treeSourceKey.trim()))
+    throw new Error('Tree source key must be a nonempty string');
+  const source = treeSourceKey !== undefined ? { treeSourceKey } : {};
   let disposed = false;
   let nextId = 1;
   const pending = new Map<number, PendingRequest>();
@@ -101,7 +107,7 @@ export function createGroundWorkerChunkLoader(
       // Re-send any in-flight requests stranded on a previous (now-dead) worker,
       // each at the resolution it was originally dispatched with.
       for (const [id, req] of pending) {
-        post({ type: 'load', id, cx: req.cx, cy: req.cy, resolution: req.resolution });
+        post({ type: 'load', id, cx: req.cx, cy: req.cy, resolution: req.resolution, ...source });
       }
     },
   });
@@ -116,7 +122,7 @@ export function createGroundWorkerChunkLoader(
       // default resolution when no tier is supplied.
       const reqResolution = lod ? resolutionForLod(lod) : resolution;
       pending.set(id, { cx, cy, resolution: reqResolution, resolve });
-      client.post({ type: 'load', id, cx, cy, resolution: reqResolution });
+      client.post({ type: 'load', id, cx, cy, resolution: reqResolution, ...source });
     })) as DisposableChunkLoader;
 
   load.dispose = (): void => {

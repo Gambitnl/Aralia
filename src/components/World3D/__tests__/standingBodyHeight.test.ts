@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import * as THREE from 'three';
-import {standingBodyHeight,standingBodyRadius,standingBodyFootprint} from '../standingBodyHeight';
+import {standingBodyHeight,standingBodyRadius,standingBodyFootprint,measureStandingBodyEnvelope} from '../standingBodyHeight';
 
 function box(height: number, y: number) {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(.3,height,.3),new THREE.MeshBasicMaterial());
@@ -76,5 +76,36 @@ describe('measured standing box',()=>{
  it('keeps projected shadows out and absent bodies unknown',()=>{
   const root=new THREE.Group();root.add(box(1.6,.8));const shadow=box(20,0);shadow.name='blobShadow';root.add(shadow);
   expect(standingBodyFootprint(root)!.maxXM).toBeCloseTo(.15);expect(standingBodyFootprint(null)).toBeUndefined();
+ });
+});
+
+describe('animated resident clearance envelope',()=>{
+ it('refreshes a posed skin that the cached idle measurement misses',()=>{
+  const root=new THREE.Group(),bone=new THREE.Bone(),geometry=new THREE.BoxGeometry(1,2,.4);root.add(bone);
+  const count=geometry.attributes.position.count,weights=new Float32Array(count*4);for(let i=0;i<count;i++)weights[i*4]=1;
+  geometry.setAttribute('skinIndex',new THREE.Uint16BufferAttribute(new Uint16Array(count*4),4));geometry.setAttribute('skinWeight',new THREE.Float32BufferAttribute(weights,4));
+  const skin=new THREE.SkinnedMesh(geometry,new THREE.MeshBasicMaterial());root.add(skin);skin.bind(new THREE.Skeleton([bone]));
+  const initial=measureStandingBodyEnvelope(root)!;
+  bone.position.z=.5;
+  // This control reproduces the old caller's stale idle box after animation.
+  expect(standingBodyFootprint(root,false)!.maxZM).toBeCloseTo(.2);
+  const walked=measureStandingBodyEnvelope(root,initial)!;
+  expect(walked.footprint.maxZM).toBeCloseTo(.7);expect(walked.radiusM).toBeCloseTo(Math.hypot(.5,.7));
+  bone.position.z=0;
+  expect(measureStandingBodyEnvelope(root,walked)!.footprint.maxZM).toBeCloseTo(.7);
+  expect(root.position.toArray()).toEqual([0,0,0]);
+ });
+ it('covers the retained X and Z extremes when different frames supplied them',()=>{
+  const root=new THREE.Group(),limb=new THREE.Mesh(new THREE.BoxGeometry(.2,2,.2),new THREE.MeshBasicMaterial());root.add(limb);
+  limb.position.x=1;const first=measureStandingBodyEnvelope(root)!;
+  limb.position.set(0,0,1);const next=measureStandingBodyEnvelope(root,first)!;
+  expect(next.footprint.maxXM).toBeCloseTo(1.1);expect(next.footprint.maxZM).toBeCloseTo(1.1);
+  expect(next.radiusM).toBeCloseTo(Math.hypot(1.1,1.1));expect(next.footprint.radiusM).toBe(next.radiusM);
+ });
+ it('retains measured height without borrowing anatomy when the model is absent',()=>{
+  const root=new THREE.Group(),body=box(2,1);root.add(body);const first=measureStandingBodyEnvelope(root)!;
+  const before=JSON.stringify(first);body.scale.y=.5;
+  expect(measureStandingBodyEnvelope(root,first)!.heightM).toBeCloseTo(2);
+  expect(measureStandingBodyEnvelope(null,first)).toBeUndefined();expect(JSON.stringify(first)).toBe(before);
  });
 });

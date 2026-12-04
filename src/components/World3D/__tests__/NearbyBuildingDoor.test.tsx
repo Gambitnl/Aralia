@@ -46,14 +46,14 @@ describe('nearest mounted town door',()=>{
 });
 describe('live nearby door publisher',()=>{
   function setup(){
-    const q=fixture(),onDoor=vi.fn(),onChange=vi.fn();let enabled=true;
+    const q=fixture(),onDoor=vi.fn(),onReviewEntrance=vi.fn(),onChange=vi.fn();let enabled=true;
     // GG-580: door state reaches the publisher through the scene's door store.
     const doors=createGroundDoorStore({openDoors:new Set<string>(),doorUsers:new Map<string,readonly string[]>()});
-    const context={origin:{x:0,z:0},onDoor,doors};
+    const context={origin:{x:0,z:0},onDoor,onReviewEntrance,doors};
     const view=()=> <GroundFurnishingContext.Provider value={context}><NearbyBuildingDoor ground={q.ground} loaded={q.loaded} enabled={enabled} readFootfall={()=>q.feet} onChange={onChange}/></GroundFurnishingContext.Provider>;
     const rendered=render(view());const frame=()=>act(()=>{f.frame!({},.11);});
     const action=()=>onChange.mock.calls.at(-1)?.[0] as NearbyBuildingDoorAction|null;
-    return {q,onDoor,onChange,rendered,frame,action,pause:()=>{enabled=false;rendered.rerender(view());},unload:()=>{q.loaded=[];rendered.rerender(view());},open:()=>{act(()=>doors.set({...doors.read(),openDoors:new Set([q.candidates[0].id])}));},users:()=>{act(()=>doors.set({...doors.read(),doorUsers:new Map([[q.candidates[0].id,['Fenna Hartham']]])}));}};
+    return {q,onDoor,onReviewEntrance,onChange,rendered,frame,action,pause:()=>{enabled=false;rendered.rerender(view());},unload:()=>{q.loaded=[];rendered.rerender(view());},open:()=>{act(()=>doors.set({...doors.read(),openDoors:new Set([q.candidates[0].id])}));},users:()=>{act(()=>doors.set({...doors.read(),doorUsers:new Map([[q.candidates[0].id,['Fenna Hartham']]])}));}};
   }
   it('publishes a single nearby action and delegates without selecting from a camera or moving feet',()=>{
     const t=setup(),before=JSON.stringify(t.q.feet);t.frame();t.frame();
@@ -63,6 +63,19 @@ describe('live nearby door publisher',()=>{
   it('rechecks feet when an old button is activated',()=>{
     const t=setup();t.frame();const old=t.action()!;t.q.feet={xM:100,zM:210,yM:4};
     act(()=>old.activate());expect(t.onDoor).not.toHaveBeenCalled();t.frame();expect(t.action()).toBeNull();
+  });
+  it('reviews the current reached source without opening the door or moving feet',()=>{
+    const t=setup(),before=JSON.stringify(t.q.feet);t.frame();act(()=>t.action()!.reviewEntrance!());
+    expect(t.onReviewEntrance).toHaveBeenCalledWith(expect.objectContaining({siteId:t.q.candidates[0].pick.siteId}));
+    expect(t.onDoor).not.toHaveBeenCalled();expect(JSON.stringify(t.q.feet)).toBe(before);
+  });
+  it('disarms retained review actions after walking away, pausing, unloading or unmounting',()=>{
+    for(const change of ['walk','pause','unload','unmount']){
+      const t=setup();t.frame();const old=t.action()!;
+      if(change==='walk')t.q.feet={xM:100,zM:210,yM:4};
+      else if(change==='pause')t.pause();else if(change==='unload')t.unload();else t.rendered.unmount();
+      act(()=>old.reviewEntrance!());expect(t.onReviewEntrance).not.toHaveBeenCalled();t.rendered.unmount();
+    }
   });
   it('preserves crossing residents priority even before the next prompt refresh',()=>{
     const t=setup();t.frame();const old=t.action()!;t.users();act(()=>old.activate());

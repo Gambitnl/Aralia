@@ -25,11 +25,11 @@
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 25/10/2026, 12:28:04
- * Dependents: components/DesignPreview/steps/PreviewBattleMapScenarioLab.tsx, components/World3D/World3DWrapper.tsx, systems/travel/prepareTravelBattlefield.ts
- * Imports: 6 files
+ * Last Sync: 08/11/2026, 14:38:50
+ * Dependents: components/DesignPreview/steps/PreviewBattleMapScenarioLab.tsx, components/World3D/World3DDemo.tsx, components/World3D/World3DWrapper.tsx, components/World3D/buildingEntranceAdmission.ts, components/World3D/staffWorkplaceAdmission.ts, systems/travel/prepareTravelBattlefield.ts
+ * Imports: 7 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -38,6 +38,7 @@
  */
 // @dependencies-end
 
+import type {TownSourceContent} from '@/systems/worldforge/town/observedTownSource';
 import type { GroundWorld } from '@/systems/worldforge/bridge/groundChunkLoader';
 import { buildGroundLoaderFromWorld } from '@/systems/worldforge/bridge/groundChunkLoader';
 import type { ChunkLoader } from '@/systems/world3d/types';
@@ -52,6 +53,10 @@ const defaultWorkerFactory: WorkerFactory = () =>
 
 /** Stage A delivered to the consumer: the render-ready world + rebuilt loader. */
 export interface WorldGenStageAResult {
+  /** Entry restoration metadata, never inserted into the physical world. */
+  roofHistoryRevision?:1|2;
+  /** Exact worker-supplied base plans; not mounted-source admission or save data. */
+  townSources?: TownSourceContent[];
   ground: GroundWorld;
   local: LocalArtifact;
   region: RegionArtifact | undefined;
@@ -94,7 +99,7 @@ export interface DisposableWorldGenClient {
 /** Messages the worker posts back. */
 type WorkerResponse =
   | { type: 'progress'; id: number; stage: WorldGenProgress }
-  | { type: 'stageA'; id: number; ground: GroundWorld; local: LocalArtifact; region: RegionArtifact | undefined }
+  | { type: 'stageA'; id: number; ground: GroundWorld; local: LocalArtifact; region: RegionArtifact | undefined; townSources?: TownSourceContent[]; roofHistoryRevision?:1|2 }
   | { type: 'stageB'; id: number; props: GroundWorld['props']; propSource?: GroundWorld['propSource'] }
   | { type: 'error'; id: number; message: string };
 
@@ -127,6 +132,8 @@ export function createWorldGenClient(
         ground: msg.ground,
         local: msg.local,
         region: msg.region,
+        ...(msg.roofHistoryRevision ? {roofHistoryRevision:msg.roofHistoryRevision} : {}),
+        ...(msg.townSources ? {townSources:msg.townSources} : {}),
         loader: buildGroundLoaderFromWorld(msg.ground) as ChunkLoader,
         ...(activeMeshPort ? { meshGroundPort: activeMeshPort } : {}),
       });
@@ -211,6 +218,7 @@ export function createWorldGenClient(
 export function loadCompleteGroundWorld(
   req: WorldGenRequest,
   workerFactory: WorkerFactory = defaultWorkerFactory,
+  options: {signal?:AbortSignal} = {},
 ): Promise<GroundWorld> {
   const client = createWorldGenClient(workerFactory);
 
@@ -219,11 +227,18 @@ export function loadCompleteGroundWorld(
     const finish = (result: { ground: GroundWorld } | { error: Error }): void => {
       if (settled) return;
       settled = true;
+      options.signal?.removeEventListener('abort',abort);
       client.dispose();
       if ('ground' in result) resolve(result.ground);
       else reject(result.error);
     };
 
+    // Source preflights can be cancelled without leaving a detached generator
+    // running. Existing entry/travel callers omit this option and keep their
+    // previous lifecycle; no cancelled partial world is returned as a fallback.
+    const abort=()=>finish({error:options.signal?.reason instanceof Error?options.signal.reason:new Error('World generation was cancelled.')});
+    if(options.signal?.aborted){abort();return;}
+    options.signal?.addEventListener('abort',abort,{once:true});
     client.generate(req, {
       // Stage A is intentionally not exposed: travel combat must not extract a
       // partially dressed world and then disagree with the 3D source view.

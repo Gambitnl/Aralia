@@ -8,11 +8,11 @@
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
- * SHARED UTILITY: Multiple systems rely on these exports.
+ * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 31/10/2026, 20:18:17
- * Dependents: components/World3D/WebGPUProbeScene.tsx, components/World3D/World3DScene.tsx, components/World3D/groundFurnishingInteraction.ts, components/World3D/groundResidentInteraction.ts, components/World3D/publicBuildingDiscovery.ts, systems/world3d/beamGeometry.ts, systems/world3d/buildingSceneModel.ts, systems/worldforge/bridge/interiorParts.ts, systems/worldforge/interior/activityPositions.ts, systems/worldforge/interior/householdFurnish.ts
- * Imports: 5 files
+ * Last Sync: 09/11/2026, 13:24:43
+ * Dependents: components/World3D/WebGPUProbeScene.tsx, components/World3D/World3DScene.tsx, components/World3D/groundFurnishingInteraction.ts, components/World3D/groundResidentInteraction.ts, components/World3D/publicBuildingDiscovery.ts, components/World3D/residentStreetAccess.ts, systems/world3d/beamGeometry.ts, systems/world3d/buildingSceneModel.ts, systems/worldforge/bridge/interiorParts.ts, systems/worldforge/interior/buildingEntrance.ts, systems/worldforge/interior/cellarConstruction.ts, systems/worldforge/interior/householdFurnish.ts, systems/worldforge/interior/renderBlueprintSvg.ts
+ * Imports: 6 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -35,6 +35,7 @@ import type {
 } from '../worldforge/interior/blueprintTypes';
 import { EXTERIOR, cellKey, doorClearWidthFt } from '../worldforge/interior/blueprintTypes';
 import { returnStairPoint } from '../worldforge/interior/stairLayout';
+import { requireCellarConstruction, cellarConstructionBoxes } from '../worldforge/interior/cellarConstruction';
 import {
   INNER_THICKNESS_FT,
   OUTER_THICKNESS_FT,
@@ -158,7 +159,7 @@ const STAIR_STEPS = 11;
 
 export type MeshBoxKind =
   | 'wall' | 'jamb' | 'door-lintel' | 'sill' | 'window-head' | 'window-pane'
-  | 'floor' | 'ceiling' | 'stair'
+  | 'floor' | 'ceiling' | 'stair' | 'foundation'
   // Roof dressing (Task 5): a chimney flue rising above the roof, and a dormer
   // box seated on a sloped plane. Both live above wallTopFt (z0 ≥ wallTopFt-ish).
   | 'chimney' | 'dormer';
@@ -172,6 +173,9 @@ export interface BeamProfile { dx: number; dy: number; dz: number; thickness: nu
 
 export interface MeshBox {
   kind: MeshBoxKind;
+  /** Physical below-grade material and role from the explicit blueprint. */
+  cellarRole?: 'lining-wall' | 'floor' | 'footing' | 'bedding';
+  cellarMaterial?: import('../worldforge/interior/blueprintTypes').WallMaterial | 'stone-flags' | 'brick-paving' | 'gravel';
   /** Measured return-stair construction; legacy compact stairs omit this. */
   stairRole?: 'tread' | 'riser' | 'landing' | 'support' | 'rail';
   /** The box bounds remain conservative collision data for this sloped timber. */
@@ -359,6 +363,7 @@ export function buildBuildingMeshData(
   opts: { storeyHeightFt?: number } = {},
 ): BuildingMeshData {
   const storeyFt = opts.storeyHeightFt ?? BLUEPRINT_STOREY_FT;
+  const cellar = requireCellarConstruction(plan);
   const headFt = doorHeadHeightFt(storeyFt);
   const sillFt = Math.min(SILL_FT, storeyFt / 3);
   const winHeadFt = Math.min(WINDOW_HEAD_FT, storeyFt - 0.5);
@@ -588,7 +593,7 @@ export function buildBuildingMeshData(
       doorOpenings: floor.doors.length,
       windowOpenings,
       stairHoleCells,
-      boxes,
+      boxes: cellar && floor.level === -1 ? cellarConstructionBoxes(cellar, boxes, baseZ, storeyFt) : boxes,
     };
   });
 

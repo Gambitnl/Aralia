@@ -5,10 +5,10 @@
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 02/11/2026, 18:03:43
- * Dependents: components/World3D/actorPersonalSpace.ts, systems/world3d/groundBuildingMotion.ts
+ * Last Sync: 07/11/2026, 21:56:49
+ * Dependents: components/World3D/actorPersonalSpace.ts, systems/world3d/buildingReplacementClearance.ts, systems/world3d/deckGeometry.ts, systems/world3d/groundBuildingMotion.ts, systems/worldforge/interior/buildingEntrance.ts
  * Imports: None
  *
  * MULTI-AGENT SAFETY:
@@ -80,6 +80,48 @@ export function sweepActorVolumes(from:ActorPoint,to:ActorPoint,body:ActorBody,o
     if(Math.abs(d)>=r-1e-9)inside=false;
     if(Math.abs(v)<1e-12){if(Math.abs(d)>=r-1e-9)return {hit:false,inside:false,entry:Infinity,leave:-Infinity};continue;}
     const t1=(-r-d)/v,t2=(r-d)/v;entry=Math.max(entry,Math.min(t1,t2));leave=Math.min(leave,Math.max(t1,t2));
+  }
+  return {hit:Math.max(0,entry)<Math.min(1,leave)-1e-9,inside,entry,leave};
+}
+
+/** Continuous SAT for a body whose measured box changes while it takes a step.
+ * The two boxes keep the SAME facing. Their centers, dimensions, margins and
+ * height interpolate linearly, so each separating-plane inequality is linear
+ * in time; solving its interval catches even a thin contact between endpoints.
+ * This only measures a sweep. It grants no movement, turn, resize or escape.
+ * A renderer must enclose its actual intermediate poses in these bounds; an
+ * arbitrary skeletal arc cannot be inferred from two endpoint measurements. */
+export function sweepActorPoseVolumes(before:ActorBody,after:ActorBody,other:ActorBody):{hit:boolean;inside:boolean;entry:number;leave:number}|null {
+  for(const body of [before,after,other]){
+    if(![body.xM,body.yM,body.zM,body.heightM,body.radiusM,body.marginM??0].every(Number.isFinite)
+      ||body.heightM<=0||body.radiusM<=0||(body.marginM??0)<0)return null;
+  }
+  const a=actorBox(before,before),end=actorBox(after,after),b=actorBox(other,other);
+  if(!a||!end||!b||before.footprint!.yawRad!==after.footprint!.yawRad)return null;
+  for(const body of [before,after,other]){
+    const f=body.footprint!;
+    if(body.radiusM+1e-7<Math.hypot(Math.max(Math.abs(f.minXM),Math.abs(f.maxXM)),
+      Math.max(Math.abs(f.minZM),Math.abs(f.maxZM)))+(body.marginM??0))return null;
+  }
+  let entry=-Infinity,leave=Infinity,inside=true;
+  const axes=[...a.axes,...b.axes].map(([x,z])=>({
+    d0:(a.cx-b.cx)*x+(a.cz-b.cz)*z,d1:(end.cx-b.cx)*x+(end.cz-b.cz)*z,
+    r0:boxExtent(a,x,z)+boxExtent(b,x,z),r1:boxExtent(end,x,z)+boxExtent(b,x,z),
+  }));
+  axes.push({d0:before.yM+before.heightM/2-other.yM-other.heightM/2,
+    d1:after.yM+after.heightM/2-other.yM-other.heightM/2,
+    r0:(before.heightM+other.heightM)/2,r1:(after.heightM+other.heightM)/2});
+  for(const {d0,d1,r0,r1}of axes){
+    // Positive overlap requires BOTH sides of this separating slab. Keeping
+    // the two linear inequalities avoids assuming a constant box radius.
+    for(const [start,finish]of [[r0-d0,r1-d1],[r0+d0,r1+d1]]){
+      if(start<=1e-9)inside=false;
+      const growth=finish-start;
+      if(Math.abs(growth)<1e-12){
+        if(start<=1e-9)return {hit:false,inside:false,entry:Infinity,leave:-Infinity};
+      }else if(growth>0)entry=Math.max(entry,(1e-9-start)/growth);
+      else leave=Math.min(leave,(1e-9-start)/growth);
+    }
   }
   return {hit:Math.max(0,entry)<Math.min(1,leave)-1e-9,inside,entry,leave};
 }

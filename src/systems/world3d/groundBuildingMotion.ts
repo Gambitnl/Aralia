@@ -6,11 +6,11 @@
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 02/11/2026, 18:03:43
- * Dependents: components/World3D/groundBuildingMotion.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts
- * Imports: 8 files
+ * Last Sync: 09/11/2026, 14:43:15
+ * Dependents: components/World3D/groundBuildingMotion.ts, components/World3D/residentAgePolicyAdmission.ts, systems/world3d/bridgePublicConnections.ts, systems/world3d/buildingReplacementClearance.ts, systems/world3d/excavatedWalkingSurfaces.ts, systems/world3d/excavatedWorldConflicts.ts, systems/world3d/freshHouseholdLayout.ts, systems/world3d/groundInteriorRoute.ts, systems/world3d/householdGroundApproaches.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts
+ * Imports: 12 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -22,7 +22,7 @@
 // Moved 2026-11-02 from src/components/World3D/groundBuildingMotion.ts (GG-587, rule C11): systems/ code
 // (prepareHistoricalTownLoad) needs this pure module. The old path re-exports it.
 
-import {sweepActorBoxes,sweepActorVolumes,canActorTurn,type ActorBody,type ActorFootprint,type ActorSpace} from './actorPersonalSpace';
+import {sweepActorBoxes,sweepActorVolumes,sweepActorPoseVolumes,canActorTurn,type ActorBody,type ActorFootprint,type ActorSpace} from './actorPersonalSpace';
 import {woodpileBoxesV1} from '@/systems/worldforge/props/generators/woodpileGeometry';
 import type { GroundWorld } from '@/systems/worldforge/bridge/groundChunkLoader';
 import { doorPartForState, siteDoorKey, siteOrientationFromQuad, sitePartLocalOffset, worldOffsetToSiteLocal } from '@/systems/worldforge/bridge/sitePartTransform';
@@ -31,16 +31,38 @@ import type { LoadedChunk } from '@/systems/world3d/types';
 import { chunkOriginWorld } from '@/systems/world3d/coords';
 import { createDeckSupportQueryFromMesh, type DeckSupportQuery } from '@/systems/world3d/deckGeometry';
 
+import {createPublicCorridorCoverage} from './publicCorridorFootprint';
+import {clipHalfPlane,signedArea} from '../worldforge/town/townLots';
+import {footprintBounds,type FootprintPoint} from '../worldforge/props/propFootprint';
+import {GROUND_METERS_PER_CELL} from '../worldforge/bridge/groundWorldAdapter';
+
 type Point = { xM: number; zM: number };
+/** Source-owned horizontal support beside the queried feet. Removed terrain
+ * stays removed even where its replacement has a hole or is pending. This is
+ * geometry evidence only, independent of ownership, access and body clearance. */
+export interface GroundFootprintSupport {
+  regions: readonly (readonly FootprintPoint[])[];
+  terrainReplacements: readonly (readonly FootprintPoint[])[];
+}
 /** Optional mounted structural surfaces. Coordinates are ground-world meters,
  * independent of the floating camera origin. The caller supplies the same
  * deck geometry that is rendered; this solver never invents a bridge height. */
 export interface GroundWalkSurfaces {
+  /** An explicitly owned replacement footprint has no old heightfield floor.
+   * Pending replacement geometry refuses support instead of resurrecting it. */
+  replacesTerrainAt?(xM: number, zM: number): boolean;
   surfaceHeightsAt(xM: number, zM: number): readonly number[];
+  /** Optional area evidence for NEW placement/approach admission. Null means
+   * unavailable; replacement owners without this cannot certify hidden holes.
+   * Ordinary point walking and already accepted poses keep their existing rules. */
+  footprintSupportAt?(point:Point&{yM:number},footprint:GroundBodyFootprint):GroundFootprintSupport|null;
   /** Read-only rendered-fidelity diagnostic. Coarse camera LOD must never
    * replace the canonical terrain height of an accepted body or save. */
   renderedTerrainHeightAt?(xM: number, zM: number): number | undefined;
   intersectsBody(point: Point & { yM: number }, halfWidth: number, height: number): boolean;
+  /** Mounted decks can honor actual body axes. Older/custom surface owners
+   * keep their conservative square query until they explicitly support this. */
+  intersectsOrientedBody?(point:Point&{yM:number},footprint:GroundBodyFootprint,height:number):boolean;
   /** True once the full-detail chunk under the point has mounted, so its decks
    * are known. A load step that judges support must wait for this (GG-537). */
   supportReadyAt?(xM: number, zM: number): boolean;
@@ -77,6 +99,15 @@ export function createMountedDeckWalkingSurfaces(): GroundWalkSurfaces & { updat
       for (const entry of retained.values()) heights.push(...entry.query?.surfaceHeightsAt(xM - entry.x, zM - entry.z) ?? []);
       return heights;
     },
+    footprintSupportAt(point,footprint){
+      const regions:FootprintPoint[][]=[];
+      for(const entry of retained.values())for(const polygon of entry.query?.supportPolygonsAt(
+        {xM:point.xM-entry.x,zM:point.zM-entry.z,yM:point.yM},footprint)??[]){
+        regions.push(polygon.map(p=>({x:p.x+entry.x,z:p.z+entry.z})));
+        if(regions.length>512)return null;
+      }
+      return {regions,terrainReplacements:[]};
+    },
     renderedTerrainHeightAt(xM, zM) {
       let highest = -Infinity;
       for (const entry of retained.values()) {
@@ -87,6 +118,10 @@ export function createMountedDeckWalkingSurfaces(): GroundWalkSurfaces & { updat
         for (const y of entry.terrainQuery?.surfaceHeightsAt(xM - entry.x, zM - entry.z) ?? []) highest = Math.max(highest, y);
       }
       return Number.isFinite(highest) ? highest : undefined;
+    },
+    intersectsOrientedBody(point, footprint, height) {
+      for(const entry of retained.values())if(entry.query?.intersectsOrientedBody({xM:point.xM-entry.x,zM:point.zM-entry.z,yM:point.yM},footprint,height))return true;
+      return false;
     },
     intersectsBody(point, halfWidth, height) {
       // Query neighboring chunks too: rails and abutments can extend past the
@@ -282,6 +317,72 @@ function solidBody(b:Building,s:Solid):ActorBody {
  const body:ActorBody={xM:b.x+s.x*c+s.z*sn,zM:b.z-s.x*sn+s.z*c,yM:s.bottom,heightM:s.top-s.bottom,radiusM:Math.hypot(hx,hz),
   footprint:{minXM:-hx,maxXM:hx,minZM:-hz,maxZM:hz,yawRad:b.yaw}};map.set(s,body);return body;
 }
+
+/** Excavation must not cut an existing floor just because a walker may stand
+ * on it. Reuse the same canonical solids and SAT boxes, with no walking shin,
+ * step or loaded-overlap tolerance. This queries space only: it requires no
+ * footing and never places a body or changes a door. Mounted decks remain a
+ * separate geometry owner and must be checked by the caller. */
+export function groundStructuralBoxClear(ground:GroundWorld,point:Point&{yM:number},height:number,
+  footprint:GroundBodyFootprint,doors:ReadonlySet<string>=CLOSED_DOORS):boolean {
+  if(!isValidGroundBodyFootprint(footprint)||![point.xM,point.yM,point.zM,height].every(Number.isFinite)||height<=0)return false;
+  const body=measuredBody(point,height,footprint);
+  for(const building of buildingsFor(ground,doors)){
+    if(!validMeasuredBuilding(building))return false;
+    if(Math.hypot(point.xM-building.x,point.zM-building.z)>building.radius+body.radiusM)continue;
+    for(const solid of building.solids){
+      if(solid.tactical||solid.top<=point.yM||solid.bottom>=point.yM+height)continue;
+      const contact=sweepActorBoxes(point,point,body,solidBody(building,solid));
+      if(!contact||contact.inside&&contact.depth>1e-8)return false;
+    }
+  }
+  return true;
+}
+
+/** Bounded batches reuse the same immutable geometry, part bins and strict SAT
+ * as structural clearance. Preparation charges source entries and index cells;
+ * each query charges buildings and nearby solids actually visited. This avoids
+ * estimating every voxel against every distant part in a whole town. Ordinary
+ * walking and the full structural query above retain their existing behavior.
+ * Counts bound geometry work; they are not timing or FPS measurements. */
+export function createGroundStructuralSurvey(ground:GroundWorld,maxWork:number):
+ {ok:false;reason:'budget-exceeded'|'invalid-geometry'}|{ok:true;work:number;
+ check(point:Point&{yM:number},height:number,f:GroundBodyFootprint,budget:number):{clear:boolean;work:number;budgetExceeded?:true}} {
+ if(!Number.isSafeInteger(maxWork)||maxWork<1)return {ok:false,reason:'budget-exceeded'};
+ let work=(ground.buildings?.length??0)+(ground.props?.length??0)*33;
+ if(work>maxWork)return {ok:false,reason:'budget-exceeded'};
+ for(const b of ground.buildings??[]){work+=b.parts.length;if(work>maxWork)return {ok:false,reason:'budget-exceeded'};}
+ const buildings=buildingsFor(ground,CLOSED_DOORS);
+ for(const b of buildings){
+  if(!validMeasuredBuilding(b))return {ok:false,reason:'invalid-geometry'};
+  for(const r of [...b.solids,...b.supports]){
+   const nx=Math.floor((r.x+r.hx+QUERY_EDGE_M)/QUERY_CELL_M)-Math.floor((r.x-r.hx-QUERY_EDGE_M)/QUERY_CELL_M)+1;
+   const nz=Math.floor((r.z+r.hz+QUERY_EDGE_M)/QUERY_CELL_M)-Math.floor((r.z-r.hz-QUERY_EDGE_M)/QUERY_CELL_M)+1;
+   const cells=nx*nz;
+   work+=1+(Number.isSafeInteger(cells)&&cells<=QUERY_MAX_CELLS?cells:1);
+   if(work>maxWork)return {ok:false,reason:'budget-exceeded'};
+  }
+ }
+ // Warm only after the complete bounded source/index charge passed.
+ for(const b of buildings)buildingQueryIndex(b);
+ return {ok:true,work,check(point,height,f,budget){
+  if(!Number.isSafeInteger(budget)||budget<1)return {clear:false,work:0,budgetExceeded:true};
+  if(!isValidGroundBodyFootprint(f)||![point.xM,point.yM,point.zM,height].every(Number.isFinite)||height<=0)return {clear:false,work:0};
+  const body=measuredBody(point,height,f),radius=footprintRadius(f);let visits=0;
+  for(const b of buildings){
+   if(++visits>budget)return {clear:false,work:budget,budgetExceeded:true};
+   if(Math.hypot(point.xM-b.x,point.zM-b.z)>b.radius+body.radiusM)continue;
+   const local=worldOffsetToSiteLocal(point.xM-b.x,point.zM-b.z,b.yaw);
+   for(const s of nearbySolids(b,local.lx-radius,local.lz-radius,local.lx+radius,local.lz+radius)){
+    if(++visits>budget)return {clear:false,work:budget,budgetExceeded:true};
+    if(s.tactical||s.top<=point.yM||s.bottom>=point.yM+height)continue;
+    const contact=sweepActorBoxes(point,point,body,solidBody(b,s));
+    if(!contact||contact.inside&&contact.depth>1e-8)return {clear:false,work:visits};
+   }
+  }
+  return {clear:true,work:visits};
+ }};
+}
 function measuredBody(point:Point&{yM:number},height:number,f:GroundBodyFootprint):ActorBody {return {...point,heightM:height,radiusM:footprintRadius(f),marginM:f.marginM??0,footprint:f};}
 function measuredStaticSpace(ground:GroundWorld,point:Point&{yM:number},height:number,f:GroundBodyFootprint,doors:ReadonlySet<string>){
  const torso:ActorSpace=new Map(),feet:Array<{space:ActorSpace;yaw:number}>=[];let index=0;
@@ -311,14 +412,144 @@ export function isGroundBodyClear(ground:GroundWorld,point:Point&{yM:number},hei
  if(hasBoxOverlap(point,body,torso))return false;
  for(const low of feet)if(hasBoxOverlap(point,measuredBody(point,height,{minXM:-.08,maxXM:.08,minZM:-.08,maxZM:.08,yawRad:low.yaw}),low.space))return false;
  const shin=Math.min(.22,height/2);
- return !surfaces?.intersectsBody({...point,yM:point.yM+shin},footprintRadius(f),height-shin);
+ const raised={...point,yM:point.yM+shin};
+ return !(surfaces?.intersectsOrientedBody?surfaces.intersectsOrientedBody(raised,f,height-shin):surfaces?.intersectsBody(raised,footprintRadius(f),height-shin));
+}
+
+/** Admit a change of measured walking pose at the SAME feet and facing.
+ * This is not the movement escape rule: it grants no translation, turn, floor
+ * change or door opening. The union of both poses conservatively covers every
+ * intermediate box. Existing contacts may stay or shrink, but no nearest
+ * escape face may move farther into a solid or neighbor. Mounted geometry
+ * offers no contact-depth query, so any union contact there refuses the change.
+ * Callers must pass the actually drawn old pose, not a larger reserved gait. */
+export function canGroundBodyChangePose(ground:GroundWorld,point:Point&{yM:number},before:ActorBody,after:ActorBody,
+ doors:ReadonlySet<string>=CLOSED_DOORS,surfaces?:GroundWalkSurfaces,neighbors?:ReadonlyMap<string,ActorBody>,selfKey?:string):boolean {
+ const a=before.footprint,b=after.footprint;
+ if(!a||!b||!isValidGroundBodyFootprint(a)||!isValidGroundBodyFootprint(b)
+   ||![point.xM,point.yM,point.zM,before.heightM,after.heightM,before.radiusM,after.radiusM,before.marginM??0,after.marginM??0].every(Number.isFinite)
+   ||before.heightM<=0||after.heightM<=0||before.radiusM<=0||after.radiusM<=0||(before.marginM??0)<0||(after.marginM??0)<0
+   ||a.yawRad!==b.yawRad||!supportAt(ground,point,point.yM,doors,surfaces))return false;
+ const margin=Math.max(before.marginM??0,after.marginM??0);
+ const f={minXM:Math.min(a.minXM,b.minXM),maxXM:Math.max(a.maxXM,b.maxXM),
+   minZM:Math.min(a.minZM,b.minZM),maxZM:Math.max(a.maxZM,b.maxZM),yawRad:a.yawRad,marginM:margin};
+ const union=measuredBody(point,Math.max(before.heightM,after.heightM),f);
+ const old={...before,...point};
+ // Compare the face toward an existing obstacle along its OLD nearest exit
+ // normal. Comparing only the new minimum depth could hide a deeper contact
+ // when a different axis becomes the easiest escape after changing pose.
+ const trailingFace=(body:ActorBody,nx:number,nz:number)=>{
+   const p=body.footprint!,c=Math.cos(p.yawRad),s=Math.sin(p.yawRad);
+   const x=nx*c-nz*s,z=nx*s+nz*c;
+   return Math.min(p.minXM*x,p.maxXM*x)+Math.min(p.minZM*z,p.maxZM*z)-(body.marginM??0);
+ };
+ const accepts=(obstacle:ActorBody)=>{
+   const swept=sweepActorVolumes(point,point,union,obstacle);
+   if(!swept)return false;
+   if(!swept.inside&&!swept.hit)return true;
+   const prior=sweepActorVolumes(point,point,old,obstacle);
+   if(!prior?.inside)return false;
+   const contact=sweepActorBoxes(point,point,old,obstacle);
+   return !!contact?.inside&&contact.depth>1e-8
+     &&trailingFace(union,contact.nx,contact.nz)>=trailingFace(old,contact.nx,contact.nz)-1e-8;
+ };
+ for(const building of buildingsFor(ground,doors)){
+   if(!validMeasuredBuilding(building))return false;
+   if(Math.hypot(point.xM-building.x,point.zM-building.z)>building.radius+union.radiusM)continue;
+   for(const solid of building.solids)if(!solid.tactical&&!accepts(solidBody(building,solid)))return false;
+ }
+ for(const [key,body]of neighbors??[])if(key!==selfKey&&!accepts(body))return false;
+ const shin=Math.min(.22,union.heightM/2),raised={...point,yM:point.yM+shin};
+ return !(surfaces?.intersectsOrientedBody?surfaces.intersectsOrientedBody(raised,f,union.heightM-shin)
+   :surfaces?.intersectsBody(raised,union.radiusM,union.heightM-shin));
+}
+/** Check the actual pose change AND first budgeted walking step together.
+ * Existing walking/water owners must supply supported candidate feet; this
+ * query never places them. Unlike an instant pose swap, a retracting limb may
+ * change as the person walks away. Every old overlap must escape along its
+ * original nearest face, without deepening, switching exits or moving through
+ * its top/bottom. Clear bodies cannot acquire even an intermediate contact.
+ * Same-facing, linearly enclosed poses only; real animation arcs need their
+ * own enclosing samples. Existing fixed-body movement remains unchanged. */
+export function groundBodyPoseSweepClear(ground:GroundWorld,before:ActorBody,after:ActorBody,movementBudgetM:number,
+ doors:ReadonlySet<string>=CLOSED_DOORS,surfaces?:GroundWalkSurfaces,neighbors?:ReadonlyMap<string,ActorBody>,selfKey?:string):boolean {
+ const a=before.footprint,b=after.footprint;
+ const distance=Math.hypot(after.xM-before.xM,after.zM-before.zM);
+ const radius=(f:ActorFootprint,margin:number)=>Math.hypot(Math.max(Math.abs(f.minXM),Math.abs(f.maxXM)),
+   Math.max(Math.abs(f.minZM),Math.abs(f.maxZM)))+margin;
+ if(!a||!b||!isValidGroundBodyFootprint(a)||!isValidGroundBodyFootprint(b)||a.yawRad!==b.yawRad
+   ||![before.xM,before.yM,before.zM,after.xM,after.yM,after.zM,before.heightM,after.heightM,
+     before.radiusM,after.radiusM,movementBudgetM,before.marginM??0,after.marginM??0].every(Number.isFinite)
+   ||before.heightM<=0||after.heightM<=0||before.radiusM<radius(a,before.marginM??0)-1e-7||after.radiusM<radius(b,after.marginM??0)-1e-7
+   ||(before.marginM??0)<0||(after.marginM??0)<0||movementBudgetM<=0||distance<=1e-9||distance>movementBudgetM+1e-8
+   ||Math.abs(after.yM-before.yM)>.22+1e-8||!supportAt(ground,before,before.yM,doors,surfaces))return false;
+ const footing=supportAt(ground,after,after.yM,doors,surfaces);
+ if(!footing||Math.abs(footing.yM-after.yM)>1e-6)return false;
+ const dx=after.xM-before.xM,dz=after.zM-before.zM;
+ const face=(body:ActorBody,nx:number,nz:number)=>{
+   const f=body.footprint!,c=Math.cos(f.yawRad),s=Math.sin(f.yawRad),x=nx*c-nz*s,z=nx*s+nz*c;
+   return Math.min(f.minXM*x,f.maxXM*x)+Math.min(f.minZM*z,f.maxZM*z)-(body.marginM??0);
+ };
+ const accepts=(obstacle:ActorBody,oldPose:ActorBody=before,newPose:ActorBody=after)=>{
+   const sweep=sweepActorPoseVolumes(oldPose,newPose,obstacle);
+   if(!sweep)return false;
+   if(!sweep.inside)return !sweep.hit;
+   const old=sweepActorBoxes(oldPose,oldPose,oldPose,obstacle);
+   if(!old?.inside||old.depth<=1e-8)return false;
+   const outward=dx*old.nx+dz*old.nz+face(newPose,old.nx,old.nz)-face(oldPose,old.nx,old.nz);
+   if(outward<=1e-8)return false;
+   // A supported tread-height change can accompany the step, but cannot
+   // leave the obstacle vertically (or through another face) before this
+   // original horizontal exit. This is measured by the full 3D interval.
+   return sweep.leave>=Math.min(1,old.depth/outward)-1e-8;
+ };
+ for(const building of buildingsFor(ground,doors)){
+   if(!validMeasuredBuilding(building))return false;
+   if(Math.hypot(before.xM-building.x,before.zM-building.z)>building.radius+Math.max(before.radiusM,after.radiusM)+distance)continue;
+   const lowerFeet=Math.min(before.yM,after.yM);
+   for(const solid of building.solids){
+     if(solid.tactical||solid.top<=lowerFeet+((solid.stair||solid.support)?.22:.08))continue;
+     // Reuse the existing walker's floor/shin bands and narrow tread-foot
+     // query. A supported step off a 12cm slab must not count the slab behind
+     // the heel as a NEW torso wall. Door leaves/furnishings retain their
+     // solid checks; these bands grant neither support nor a candidate step.
+     const low=(solid.stair||solid.support)&&solid.top<=lowerFeet+.45;
+     const feet={minXM:-.08,maxXM:.08,minZM:-.08,maxZM:.08,yawRad:building.yaw};
+     if(!accepts(solidBody(building,solid),low?measuredBody(before,before.heightM,feet):before,
+       low?measuredBody(after,after.heightM,feet):after))return false;
+   }
+ }
+ for(const [key,body]of neighbors??[])if(key!==selfKey&&!accepts(body))return false;
+ // Mounted meshes expose intersection, not changing-box contact depths. Use
+ // one conservative swept box there; a boolean refusal cannot be relaxed by
+ // pretending that its unmeasured old penetration was decreasing.
+ const c=Math.cos(a.yawRad),s=Math.sin(a.yawRad),lx=dx*c-dz*s,lz=dx*s+dz*c;
+ const f={minXM:Math.min(a.minXM,lx+b.minXM),maxXM:Math.max(a.maxXM,lx+b.maxXM),
+   minZM:Math.min(a.minZM,lz+b.minZM),maxZM:Math.max(a.maxZM,lz+b.maxZM),yawRad:a.yawRad,
+   marginM:Math.max(before.marginM??0,after.marginM??0)};
+ const bottom=Math.min(before.yM,after.yM),top=Math.max(before.yM+before.heightM,after.yM+after.heightM),shin=Math.min(.22,(top-bottom)/2);
+ const raised={xM:before.xM,zM:before.zM,yM:bottom+shin};
+ return !(surfaces?.intersectsOrientedBody?surfaces.intersectsOrientedBody(raised,f,top-bottom-shin)
+   :surfaces?.intersectsBody(raised,footprintRadius(f),top-bottom-shin));
 }
 /** A turn changes facing only. The shared corner-travel margin covers every
  * interval between sampled poses; a failure never moves accepted feet. The
  * structural check uses zero height tolerance so a low lintel still counts. */
-export function canGroundBodyTurn(ground:GroundWorld,point:Point&{yM:number},height:number,f:GroundBodyFootprint,yaw:number,doors:ReadonlySet<string>=CLOSED_DOORS,surfaces?:GroundWalkSurfaces):boolean {
+export function canGroundBodyTurn(ground:GroundWorld,point:Point&{yM:number},height:number,f:GroundBodyFootprint,yaw:number,doors:ReadonlySet<string>=CLOSED_DOORS,surfaces?:GroundWalkSurfaces,acceptsFootprint?:(posed:GroundBodyFootprint)=>boolean):boolean {
  if(!Number.isFinite(yaw)||!isGroundBodyClear(ground,point,height,f,doors,surfaces))return false;
- return canActorTurn(point,'measured-walker',measuredBody(point,height,f),yaw,measuredStaticSpace(ground,point,height,f,doors).torso,0);
+ if(!canActorTurn(point,'measured-walker',measuredBody(point,height,f),yaw,measuredStaticSpace(ground,point,height,f,doors).torso,0))return false;
+ if(acceptsFootprint&&!acceptsFootprint(f))return false;
+ if(!surfaces?.intersectsOrientedBody&&!acceptsFootprint)return true;
+ let turn=yaw-f.yawRad;while(turn>Math.PI)turn-=Math.PI*2;while(turn < -Math.PI)turn+=Math.PI*2;
+ if(Math.abs(turn)<1e-8)return true;
+ // Match the actor-space turn proof: inflated samples cover corner travel
+ // between poses. Checking only the final facing could rotate through a rail.
+ const steps=Math.max(1,Math.ceil(Math.abs(turn)/(Math.PI/16))),arc=2*footprintRadius(f)*Math.sin(Math.abs(turn)/steps/4),shin=Math.min(.22,height/2);
+ for(let i=0;i<=steps;i++){
+   const posed={...f,yawRad:f.yawRad+turn*i/steps,marginM:(f.marginM??0)+arc};
+   if(acceptsFootprint&&!acceptsFootprint(posed)||surfaces?.intersectsOrientedBody?.({...point,yM:point.yM+shin},posed,height-shin))return false;
+ }
+ return true;
 }
 
 function resolveHorizontalMotion(ground: GroundWorld, from: Point, requested: Point, footY: number, openDoors: ReadonlySet<string>, walking = false, bodyHeight = 1.9, bodyRadius = HALF_BODY,bodyFootprint?:GroundBodyFootprint): Point & { blocked: boolean; blockedReason?: 'low-clearance' } {
@@ -452,7 +683,7 @@ export function groundBodyVolumeRecoveryClear(ground:GroundWorld,from:Point&{yM:
 
 function supportAt(ground: GroundWorld, point: Point, footY: number, doors: ReadonlySet<string>, surfaces?: GroundWalkSurfaces): SupportPoint | null {
   const terrain = groundSurfaceYM(ground, point.xM, point.zM);
-  let result: SupportPoint | null = terrain <= footY + 0.22 && terrain >= footY - 0.3 ? { yM: terrain, onStairs: false, terrain: true } : null;
+  let result: SupportPoint | null = !surfaces?.replacesTerrainAt?.(point.xM, point.zM) && terrain <= footY + 0.22 && terrain >= footY - 0.3 ? { yM: terrain, onStairs: false, terrain: true } : null;
   // A deck is eligible only beside the current feet, just like a real tread.
   // Being horizontally beneath a bridge never promotes a saved body onto it.
   for (const top of surfaces?.surfaceHeightsAt(point.xM, point.zM) ?? []) {
@@ -475,8 +706,24 @@ function supportAt(ground: GroundWorld, point: Point, footY: number, doors: Read
  * New arrivals without a height still resolve their nearby terrain/floor. */
 export function groundWalkHeight(ground: GroundWorld, point: Point & { yM?: number }, doors: ReadonlySet<string> = CLOSED_DOORS, surfaces?: GroundWalkSurfaces): number {
   if (Number.isFinite(point.yM)) return point.yM!;
+  // A fresh underground arrival needs an explicitly selected supported layer.
+  // The overlying old sheet cannot choose it, and accepted finite feet above
+  // remain untouched even while source readiness is being re-established.
+  if (surfaces?.replacesTerrainAt?.(point.xM, point.zM)) throw Error('Replaced terrain requires an explicit arrival height');
   const terrain = groundSurfaceYM(ground, point.xM, point.zM);
   return supportAt(ground, point, terrain, doors, surfaces)?.yM ?? terrain;
+}
+
+/** Resolve support for a NEW route proposal near its source height hint.
+ * Door floors can stand above the ground outside; copying their height made
+ * otherwise clear operating stances float and fail the next walking probe.
+ * This uses the normal step/layer limits and returns null without support.
+ * It never changes accepted feet: groundWalkHeight still preserves finite Y,
+ * and the walker must physically reach any proposed stance before using it. */
+export function groundProposalSupportHeight(ground:GroundWorld,point:Point&{yM:number},
+  doors:ReadonlySet<string>=CLOSED_DOORS,surfaces?:GroundWalkSurfaces):number|null {
+  if(![point.xM,point.zM,point.yM].every(Number.isFinite))return null;
+  return supportAt(ground,point,point.yM,doors,surfaces)?.yM??null;
 }
 
 /** A support discrepancy is a movement refusal, never permission to relocate
@@ -485,6 +732,91 @@ export function isGroundFootingSupported(ground: GroundWorld, point: Point & { y
   doors: ReadonlySet<string> = CLOSED_DOORS, surfaces?: GroundWalkSurfaces): boolean {
   return [point.xM, point.zM, point.yM].every(Number.isFinite)
     && supportAt(ground, point, point.yM, doors, surfaces) !== null;
+}
+
+/** The same asymmetric body axes used for collision, including its margin.
+ * Read-only support adapters can reuse this without inventing a circular body. */
+export function groundBodyFootprintPolygon(point:Point,f:GroundBodyFootprint):FootprintPoint[]|null {
+  if(!isValidGroundBodyFootprint(f)||![point.xM,point.zM].every(Number.isFinite))return null;
+  const m=f.marginM??0,c=Math.cos(f.yawRad),s=Math.sin(f.yawRad);
+  return [[f.minXM-m,f.minZM-m],[f.maxXM+m,f.minZM-m],[f.maxXM+m,f.maxZM+m],[f.minXM-m,f.maxZM+m]]
+    .map(([x,z])=>({x:point.xM+x*c+z*s,z:point.zM-x*s+z*c}));
+}
+const supportPolygonArea=(polygon:readonly FootprintPoint[])=>Math.abs(signedArea(polygon.map(p=>[p.x,p.z])));
+function supportRemainder(regions:readonly (readonly FootprintPoint[])[],hull:readonly FootprintPoint[]):FootprintPoint[][]|null {
+  return regions.length?createPublicCorridorCoverage(regions)?.uncovered(hull)??null:[hull.map(p=>({...p}))];
+}
+/** Qualify the entire rectangle at a proposed stance without changing its Y.
+ * Real nearby floor/deck pieces cover their own portions first. Every remaining
+ * portion needs canonical bilinear terrain, with replaced sheets excluded.
+ * This does not certify a continuous journey or recover an accepted wet actor. */
+export function isGroundFootprintSupported(ground:GroundWorld,point:Point&{yM:number},f:GroundBodyFootprint,
+  doors:ReadonlySet<string>=CLOSED_DOORS,surfaces?:GroundWalkSurfaces):boolean {
+  const hull=groundBodyFootprintPolygon(point,f);
+  if(!hull||!Number.isFinite(point.yM))return false;
+  try {
+    const packet=surfaces?.footprintSupportAt?.(point,f);
+    if(surfaces?.footprintSupportAt&&!packet||surfaces?.replacesTerrainAt&&!packet)return false;
+    const regions=packet?[...packet.regions]:[],replacements=packet?.terrainReplacements??[];
+    if(!Array.isArray(regions)||!Array.isArray(replacements)||regions.length>512||replacements.length>512
+      ||replacements.length&&!createPublicCorridorCoverage(replacements))return false;
+    const radius=footprintRadius(f);
+    for(const b of buildingsFor(ground,doors)){
+      if(Math.hypot(point.xM-b.x,point.zM-b.z)>b.radius+radius)continue;
+      const local=worldOffsetToSiteLocal(point.xM-b.x,point.zM-b.z,b.yaw),c=Math.cos(b.yaw),s=Math.sin(b.yaw);
+      for(const floor of nearbyRects(buildingQueryIndex(b).supports,local.lx-radius,local.lz-radius,local.lx+radius,local.lz+radius)){
+        // A projected quad is not a floor when its actual height is unknown.
+        if(![floor.x,floor.z,floor.hx,floor.hz,floor.top].every(Number.isFinite)||floor.hx<=0||floor.hz<=0)return false;
+        if(floor.top<point.yM-.3-1e-7||floor.top>point.yM+.22+1e-7)continue;
+        regions.push([[floor.x-floor.hx,floor.z-floor.hz],[floor.x+floor.hx,floor.z-floor.hz],
+          [floor.x+floor.hx,floor.z+floor.hz],[floor.x-floor.hx,floor.z+floor.hz]]
+          .map(([x,z])=>({x:b.x+x*c+z*s,z:b.z-x*s+z*c})));
+        if(regions.length>512)return false;
+      }
+    }
+    const remainder=supportRemainder(regions,hull);
+    if(!remainder)return false;
+    if(!remainder.length)return true;
+    // A removed sheet cannot fill even a small uncovered patch. Subtraction
+    // measures positive area, so touching a retained-volume edge stays usable.
+    for(const piece of remainder)if(replacements.length){
+      const outside=supportRemainder(replacements,piece);
+      if(!outside||outside.reduce((sum,p)=>sum+supportPolygonArea(p),0)<supportPolygonArea(piece)-1e-8)return false;
+    }
+    const step=GROUND_METERS_PER_CELL,cols=ground.cols,rows=ground.rows;
+    if(!Number.isSafeInteger(cols)||!Number.isSafeInteger(rows)||cols<2||rows<2||!ground.heights)return false;
+    let visits=0;
+    const eligible=(x:number,z:number)=>{const y=groundSurfaceYM(ground,x,z);return Number.isFinite(y)&&y>=point.yM-.3-1e-7&&y<=point.yM+.22+1e-7;};
+    for(const piece of remainder){
+      const bb=footprintBounds(piece);
+      // A real deck may cover the part outside this terrain grid. Only the
+      // uncovered portion requires terrain; allow clipping roundoff at its edge.
+      if(bb.minX< -1e-7||bb.minZ< -1e-7||bb.maxX>(cols-1)*step+1e-7||bb.maxZ>(rows-1)*step+1e-7)return false;
+      const x0=Math.max(0,Math.floor(bb.minX/step)),x1=Math.min(cols-2,Math.floor(bb.maxX/step));
+      const z0=Math.max(0,Math.floor(bb.minZ/step)),z1=Math.min(rows-2,Math.floor(bb.maxZ/step));
+      if(![x0,x1,z0,z1].every(Number.isSafeInteger)||(visits+=(x1-x0+1)*(z1-z0+1))>4096)return false;
+      for(let x=x0;x<=x1;x++)for(let z=z0;z<=z1;z++){
+        let cell: Array<[number,number]>=piece.map(p=>[p.x,p.z]);
+        for(const plane of [{nx:-1,ny:0,c:-x*step},{nx:1,ny:0,c:(x+1)*step},
+          {nx:0,ny:-1,c:-z*step},{nx:0,ny:1,c:(z+1)*step}])cell=clipHalfPlane(cell,plane);
+        if(Math.abs(signedArea(cell))<=1e-8)continue;
+        for(const cx of [x,x+1])for(const cz of [z,z+1])if(!Number.isFinite(ground.heights[cz*cols+cx]))return false;
+        // Bilinear terrain has no strict interior extremum. Along a rotated
+        // polygon edge it is quadratic, so vertices alone are insufficient:
+        // also evaluate any interior edge extremum, using the real sampler.
+        for(let i=0;i<cell.length;i++){
+          const a=cell[i],b=cell[(i+1)%cell.length];
+          if(!eligible(a[0],a[1]))return false;
+          const h0=groundSurfaceYM(ground,...a),h1=groundSurfaceYM(ground,...b);
+          const hm=groundSurfaceYM(ground,(a[0]+b[0])/2,(a[1]+b[1])/2);
+          const quadratic=2*(h0+h1-2*hm),linear=h1-h0-quadratic;
+          if(Math.abs(quadratic)>1e-12){const t=-linear/(2*quadratic);
+            if(t>0&&t<1&&!eligible(a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t))return false;}
+        }
+      }
+    }
+    return true;
+  }catch{return false;} // Unknown or malformed owner evidence cannot grant a stance.
 }
 
 /** Continuous supported walking: sample short steps, climb only a real tread,
@@ -527,7 +859,11 @@ export function resolveGroundWalk(ground: GroundWorld, from: Point & { yM: numbe
     // the upslope deck under the front of the feet intersects the body box and
     // prevents walking a gentle arch. The measured head still meets the deck.
     const shinHeight = Math.min(.22, bodyHeight / 2);
-    if (surfaces?.intersectsBody({ xM: motion.xM, zM: motion.zM, yM: reached.yM + shinHeight }, bodyFootprint?Math.max(bodyRadiusM,footprintRadius(bodyFootprint)):bodyRadiusM, bodyHeight - shinHeight)) {
+    const raisedBody={xM:motion.xM,zM:motion.zM,yM:reached.yM+shinHeight};
+    const deckBlocked=bodyFootprint&&surfaces?.intersectsOrientedBody
+      ?surfaces.intersectsOrientedBody(raisedBody,bodyFootprint,bodyHeight-shinHeight)
+      :surfaces?.intersectsBody(raisedBody,bodyFootprint?Math.max(bodyRadiusM,footprintRadius(bodyFootprint)):bodyRadiusM,bodyHeight-shinHeight);
+    if (deckBlocked) {
       blocked = true; break;
     }
     // Thin upper slabs are ceilings too. A standing body cannot step up into

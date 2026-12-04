@@ -3,8 +3,26 @@
  * Assemble all per-chunk builders into a ChunkMeshBundle. Optional sub-meshes are
  * omitted (left undefined) when empty so the scene can skip rendering them.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 08/11/2026, 11:52:35
+ * Dependents: systems/world3d/chunkWorkerCore.ts, systems/worldforge/bridge/groundChunkMesh.ts
+ * Imports: 11 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import type { ChunkData, ChunkMeshBundle } from './types';
 import { buildTerrainMesh } from './chunkGeometry';
+import { refineNativeLakeTerrain } from '../worldforge/bridge/groundRibbonBed';
 import { weldChunkEdgeHeights } from './edgeWeld';
 import { buildWaterMesh } from './waterGeometry';
 import { buildRoadMesh, buildRoadVergeMesh } from './roadGeometry';
@@ -21,7 +39,9 @@ export function buildChunkBundle(rawData: ChunkData): ChunkMeshBundle {
     ...rawData,
     heights: weldChunkEdgeHeights(rawData.heights, rawData.resolution),
   };
-  const terrain = buildTerrainMesh(data);
+  // Native polygon water and its original bed travel together. Replace the
+  // coarse terrain faces before publishing the same chunk's water geometry.
+  const terrain = refineNativeLakeTerrain(data, buildTerrainMesh(data));
   const water = buildWaterMesh(data);
   const roads = buildRoadMesh(data);
   const roadVerges = buildRoadVergeMesh(data);

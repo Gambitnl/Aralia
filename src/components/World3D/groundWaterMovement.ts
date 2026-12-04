@@ -8,9 +8,9 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 31/10/2026, 03:35:29
- * Dependents: components/World3D/InteriorOccupants.tsx, components/World3D/PlayerAvatar.tsx, components/World3D/groundLocomotion.ts, components/World3D/groundPlacementInspection.ts, components/World3D/initialTownEntry.ts, components/World3D/useGroundKeyboardControls.ts, systems/worldforge/bridge/groundChunkLoader.ts
- * Imports: 6 files
+ * Last Sync: 07/11/2026, 09:50:44
+ * Dependents: components/World3D/InteriorOccupants.tsx, components/World3D/PartyGroundActors.tsx, components/World3D/PlayerAvatar.tsx, components/World3D/groundLocomotion.ts, components/World3D/groundPlacementInspection.ts, components/World3D/initialTownEntry.ts, components/World3D/useGroundKeyboardControls.ts
+ * Imports: 3 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -20,7 +20,7 @@
 // @dependencies-end
 
 import type { GroundWorld } from '@/systems/worldforge/bridge/groundChunkLoader';
-import { resolveGroundWalk, type GroundWalkSurfaces } from './groundBuildingMotion';
+import { resolveGroundWalk, type GroundWalkSurfaces, type GroundBodyFootprint } from './groundBuildingMotion';
 import { groundWaterMovementAt, type GroundWaterMovement, type GroundWaterProfile } from '@/systems/worldforge/bridge/groundWaterMovement';
 
 // The pure water classifier moved to systems/worldforge/bridge/groundWaterMovement.ts
@@ -38,6 +38,10 @@ export type GroundWaterWalk = ReturnType<typeof resolveGroundWalk> & {
 const SUBSTEP_M = .04;
 const CLOSED_DOORS: ReadonlySet<string> = new Set();
 
+/** A mounted figure can supply its actual anatomy and carried gear. This is
+ * a collision envelope, not permission to enter water or another household. */
+export interface GroundWaterWalkBody { radiusM: number; footprint: GroundBodyFootprint }
+
 /** Spend one frame's walking budget along the requested direction. Sampling
  * every existing 4 cm support step prevents a distant click from skipping
  * deep water. The more costly shoreline endpoint is paid before crossing it.
@@ -45,8 +49,13 @@ const CLOSED_DOORS: ReadonlySet<string> = new Set();
 export function resolveGroundWaterWalk(
   ground: GroundWorld, from: Feet, requested: Point, movementBudgetM: number,
   profile: GroundWaterProfile, doors: ReadonlySet<string> = CLOSED_DOORS, surfaces?: GroundWalkSurfaces,
+  body?: GroundWaterWalkBody,
 ): GroundWaterWalk {
-  const initial = resolveGroundWalk(ground, from, from, doors, surfaces, profile.standingHeightM);
+  // Keep the same envelope through idle, ordinary steps and shoreline budget
+  // adjustment. Older callers retain the walking solver's existing defaults.
+  const walk = (feet: Feet, target: Point) => resolveGroundWalk(ground, feet, target, doors, surfaces,
+    profile.standingHeightM, body?.radiusM, body?.footprint);
+  const initial = walk(from, from);
   let water = groundWaterMovementAt(ground, from, profile);
   if (initial.blocked) return { ...initial, water, spentMovementM: 0 };
   const dx = requested.xM - from.xM, dz = requested.zM - from.zM, distance = Math.hypot(dx, dz);
@@ -57,14 +66,14 @@ export function resolveGroundWaterWalk(
   let pose = { ...from }, remaining = distance, budget = movementBudgetM, spentMovementM = 0, onStairs = false;
   while (remaining > 1e-7 && budget > 1e-7) {
     const length = Math.min(SUBSTEP_M, remaining, budget / water.multiplier);
-    let reached = resolveGroundWalk(ground, pose, { xM: pose.xM + nx * length, zM: pose.zM + nz * length }, doors, surfaces, profile.standingHeightM);
+    let reached = walk(pose, { xM: pose.xM + nx * length, zM: pose.zM + nz * length });
     let nextWater = groundWaterMovementAt(ground, reached, profile);
     if (nextWater.mode === 'blocked') return { ...pose, blocked: true, onStairs, water: nextWater, spentMovementM };
     const multiplier = Math.max(water.multiplier, nextWater.multiplier);
     let moved = Math.hypot(reached.xM - pose.xM, reached.zM - pose.zM);
     if (moved * multiplier > budget + 1e-9) {
       const share = budget / (moved * multiplier);
-      reached = resolveGroundWalk(ground, pose, { xM: pose.xM + (reached.xM - pose.xM) * share, zM: pose.zM + (reached.zM - pose.zM) * share }, doors, surfaces, profile.standingHeightM);
+      reached = walk(pose, { xM: pose.xM + (reached.xM - pose.xM) * share, zM: pose.zM + (reached.zM - pose.zM) * share });
       nextWater = groundWaterMovementAt(ground, reached, profile);
       if (nextWater.mode === 'blocked') return { ...pose, blocked: true, onStairs, water: nextWater, spentMovementM };
       moved = Math.hypot(reached.xM - pose.xM, reached.zM - pose.zM);

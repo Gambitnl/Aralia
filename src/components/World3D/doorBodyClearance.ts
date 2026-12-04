@@ -1,14 +1,14 @@
-/** Shared private-door clearance over live measured bodies. A conservative
+/** Shared door clearance and resident entry reach over live measured bodies. A conservative
  * quarter-turn query covers the space between the renderer's exact endpoint
  * poses. It grants no access, moves no body and never writes a door state. */
 
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 01/11/2026, 17:09:18
- * Dependents: components/World3D/groundDoorInteraction.ts, components/World3D/groundFurnishingInteraction.ts, components/World3D/residentDoorUse.ts
+ * Last Sync: 08/11/2026, 03:46:14
+ * Dependents: components/World3D/buildingEntranceAdmission.ts, components/World3D/doorSourceObservation.ts, components/World3D/groundDoorInteraction.ts, components/World3D/groundFurnishingInteraction.ts, components/World3D/residentDoorUse.ts, components/World3D/residentInteriorMotion.ts
  * Imports: 3 files
  *
  * MULTI-AGENT SAFETY:
@@ -22,6 +22,9 @@ import type {SitePart} from '@/systems/worldforge/bridge/interiorParts';
 import {siteDoorLocalPoseAtFraction,type SiteGroupTransform} from '@/systems/worldforge/bridge/sitePartTransform';
 import {actorSpaceOverlaps,type ActorBody} from './actorPersonalSpace';
 export const DOOR_BODY_REACH_M=1.5;
+/** The existing public-entry owner measures center-to-center reach. Approach
+ * proposals share that same limit; private leaf-edge reach stays separate. */
+export const RESIDENT_ENTRY_REACH_M=1.4;
 export type DoorBodies=ReadonlyMap<string,ActorBody>;
 export interface DoorBodyClearance {valid:boolean;blockers:string[]}
 const STEPS=12;

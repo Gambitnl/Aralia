@@ -14,9 +14,9 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 02/11/2026, 17:13:32
- * Dependents: components/Combat/InPlaceCombatScene.tsx, components/World3D/GroundAgents.tsx, components/World3D/InteriorLights.tsx, components/World3D/InteriorOccupants.tsx, components/World3D/NearbyBuildingDoor.tsx, components/World3D/NearbyFurnishing.tsx, components/World3D/WebGPUProbeScene.tsx, components/World3D/World3DDemo.tsx, components/World3D/World3DNameplates.tsx, components/World3D/World3DScene.tsx, components/World3D/buildingExteriorGeometry.ts, components/World3D/createGroundWorkerChunkLoader.ts, components/World3D/createWorkerChunkLoader.ts, components/World3D/createWorldGenClient.ts, components/World3D/libraryReadingAccess.ts, components/World3D/residentDoorUse.ts, components/World3D/useChunkStreaming.ts, components/World3D/useFootingMeshes.ts, components/World3D/vegetation/GrassLayer.tsx, components/World3D/vegetationInstanceMatrices.ts, systems/world3d/buildingModels.ts, systems/world3d/chunkBundle.ts, systems/world3d/chunkGeometry.ts, systems/world3d/chunkManager.ts, systems/world3d/chunkSampler.ts, systems/world3d/chunkStreamer.ts, systems/world3d/chunkWorkerCore.ts, systems/world3d/config.ts, systems/world3d/coords.ts, systems/world3d/deckGeometry.ts, systems/world3d/footingMeshJob.ts, systems/world3d/gateGeometry.ts, systems/world3d/groundBuildingMotion.ts, systems/world3d/groundEditRoadCut.ts, systems/world3d/lod.ts, systems/world3d/polylineClip.ts, systems/world3d/roadGeometry.ts, systems/world3d/siteBoxBatches.ts, systems/world3d/siteGeometry.ts, systems/world3d/terrainFootingDetail.ts, systems/world3d/vegetationScatter.ts, systems/world3d/wallGeometry.ts, systems/world3d/waterGeometry.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/groundChunkMesh.ts, systems/worldforge/bridge/groundChunkWorkerCore.ts, systems/worldforge/bridge/groundRibbonBed.ts, systems/worldforge/vegetation/treeBatching.ts
- * Imports: 3 files
+ * Last Sync: 08/11/2026, 14:18:51
+ * Dependents: components/Combat/InPlaceCombatScene.tsx, components/World3D/GroundAgents.tsx, components/World3D/InteriorLights.tsx, components/World3D/InteriorOccupants.tsx, components/World3D/NearbyBuildingDoor.tsx, components/World3D/NearbyFurnishing.tsx, components/World3D/WebGPUProbeScene.tsx, components/World3D/World3DDemo.tsx, components/World3D/World3DNameplates.tsx, components/World3D/World3DScene.tsx, components/World3D/buildingExteriorGeometry.ts, components/World3D/createGroundWorkerChunkLoader.ts, components/World3D/createWorkerChunkLoader.ts, components/World3D/createWorldGenClient.ts, components/World3D/libraryReadingAccess.ts, components/World3D/residentDoorUse.ts, components/World3D/useChunkStreaming.ts, components/World3D/useFootingMeshes.ts, components/World3D/vegetation/GrassLayer.tsx, components/World3D/vegetationInstanceMatrices.ts, devtools/excavatedHome/ExcavatedVolumeReview.tsx, systems/world3d/bridgeApproachProfile.ts, systems/world3d/bridgePublicConnections.ts, systems/world3d/buildingModels.ts, systems/world3d/chunkBundle.ts, systems/world3d/chunkGeometry.ts, systems/world3d/chunkManager.ts, systems/world3d/chunkSampler.ts, systems/world3d/chunkStreamer.ts, systems/world3d/chunkWorkerCore.ts, systems/world3d/config.ts, systems/world3d/coords.ts, systems/world3d/deckGeometry.ts, systems/world3d/footingMeshJob.ts, systems/world3d/gateGeometry.ts, systems/world3d/groundBuildingMotion.ts, systems/world3d/groundEditRoadCut.ts, systems/world3d/lod.ts, systems/world3d/polylineClip.ts, systems/world3d/roadGeometry.ts, systems/world3d/siteBoxBatches.ts, systems/world3d/siteGeometry.ts, systems/world3d/terrainFootingDetail.ts, systems/world3d/vegetationScatter.ts, systems/world3d/wallGeometry.ts, systems/world3d/waterGeometry.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/groundChunkMesh.ts, systems/worldforge/bridge/groundChunkWorkerCore.ts, systems/worldforge/bridge/groundRibbonBed.ts, systems/worldforge/town/canopyTreeSurvey.ts, systems/worldforge/vegetation/treeBatching.ts
+ * Imports: 4 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -31,6 +31,7 @@
 import type { StationFeetPoint, ResidentPrivateDoorAccess } from "../worldforge/bridge/buildingOccupancy";
 import type { WallMaterial, RoofCovering } from '../worldforge/interior/blueprintTypes';
 import type { OccupantBody } from "../worldforge/bridge/interiorParts";
+import type { SiteRoofPolicy } from './siteRoofPolicy';
 
 /**
  * A household member baked as a live-render packet (living-interiors slice).
@@ -94,6 +95,9 @@ export interface ChunkData {
   groundRibbonMode?: 'native-source-bed-v1' | 'legacy-continent';
   groundRibbonBed?: import('../worldforge/bridge/groundRibbonBed').RibbonBedPatch;
   groundRibbonSource?: import('../worldforge/bridge/groundRibbonBed').RibbonBedPatch['source'];
+  /** Explicit paired native polygon-water policy. Old/continent packets keep
+   * their existing displayed-bed clipping. Plain tile IDs survive workers. */
+  groundLakeTerrainTiles?: import('../worldforge/bridge/groundRibbonBed').GroundLakeTerrainTile[];
   cx: number;
   cy: number;
   /** Vertices per edge (square grid). */
@@ -132,6 +136,8 @@ export interface ChunkData {
      * before triangle clipping, so a chunk edge cannot rotate or restart an arch.
      * Optional for legacy packets and non-bridge decks; never a saved position. */
     sourcePoints?: { x: number; y: number }[];
+    /** Explicit construction proposal; absence preserves established bridge geometry. */
+    approachProfile?: import('./bridgeApproachProfile').BridgeApproachProfile;
     topY: number;
     kind: "dock" | "bridge" | "ford" | "fordStone";
     /**
@@ -298,6 +304,8 @@ export interface ChunkData {
      */
     frontDoorOffsetX?: number;
     frontDoorOffsetZ?: number;
+    /** Explicit new-site exception; absent preserves the established roof. */
+    roofPolicy?: SiteRoofPolicy;
     /**
      * Solved roof (BGv2 Task 5): the triangulated roof planes + tower caps as
      * ONE geometry group in site-local METERS (Y up). Present only for
@@ -466,6 +474,8 @@ export interface ChunkSite {
   /** Canonical street-router door offset from this site center, scene meters. */
   frontDoorOffsetX?: number;
   frontDoorOffsetZ?: number;
+  /** Exact source roof policy carried from the ground building packet. */
+  roofPolicy?: SiteRoofPolicy;
   /** Solved roof group, site-local meters (see ChunkData.sites.solvedRoof).
    *  When set, the renderer draws it and skips the legacy roof prism. */
   solvedRoof?: {
@@ -487,8 +497,14 @@ export interface ChunkSite {
   doorZSign?: number;
 }
 
+/** Exact artifact reference; neither numeric IDs nor ownership are invented here. */
+export interface VegetationSourceRef { sourceKey: string; featureKey: string }
+
 /** Instanced vegetation transforms for a chunk. */
 export interface VegetationScatter {
+  /** Opt-in references aligned with surviving transforms. Absence means unknown,
+   * never permission to identify a tree by its changing batch index. */
+  sourceRefs?: VegetationSourceRef[];
   positions: Float32Array;
   scales: Float32Array;
   rotations: Float32Array;

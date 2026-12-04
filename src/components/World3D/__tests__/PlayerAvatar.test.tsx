@@ -8,7 +8,7 @@ import PlayerAvatar from '../PlayerAvatar';
 import type { PlayerCharacter } from '@/types/character';
 import type { GroundWorld } from '@/systems/worldforge/bridge/groundChunkLoader';
 
-const harness = vi.hoisted(() => ({ frame: null as null | ((state: unknown, delta: number) => void), waterY: undefined as number | undefined, wideOnUpdate: false, narrowOnUpdate: false }));
+const harness = vi.hoisted(() => ({ frame: null as null | ((state: unknown, delta: number) => void), waterY: undefined as number | undefined, wideOnUpdate: false, narrowOnUpdate: false, standingBox: false, groups: [] as THREE.Group[] }));
 vi.mock('@react-three/fiber', () => ({ useFrame: (frame: typeof harness.frame) => { harness.frame = frame; } }));
 vi.mock('@react-three/drei', () => ({ Html: ({ children }: { children: React.ReactNode }) => <div>{children}</div> }));
 vi.mock('@/systems/entities3d/parts', () => ({ registerAllParts: vi.fn() }));
@@ -23,7 +23,11 @@ vi.mock('@/systems/entities3d/three/assembleEntity', () => ({
     // not been rendered when PlayerAvatar first measures standing clearance.
     head.position.y = 1.8;
     mouth.name = 'mouthLine'; mouth.position.y = -.25; head.add(mouth); group.add(head);
-    return { group, retain: vi.fn(), release: vi.fn(), update: vi.fn(()=>{
+    if(harness.standingBox){
+      const body=new THREE.Mesh(new THREE.BoxGeometry(.6,1.7,.6),new THREE.MeshBasicMaterial());
+      body.position.y=.85;group.add(body);
+    }
+    harness.groups.push(group); return { group, retain: vi.fn(), release: vi.fn(), update: vi.fn(()=>{
       if(harness.wideOnUpdate&&!group.getObjectByName('wideBody')){
         const body=new THREE.Mesh(new THREE.BoxGeometry(1.4,1.7,.8),new THREE.MeshBasicMaterial());
         body.name='wideBody';body.position.y=.85;group.add(body);
@@ -43,6 +47,44 @@ const character = { name: 'Sana' } as PlayerCharacter;
 const ground = { rivers: [] } as unknown as GroundWorld;
 
 describe('player avatar movement', () => {
+  for(const yawRad of [1.1,-2.4,Math.PI*2+1.1])it('restores an admitted facing '+yawRad+' without moving accepted feet',()=>{
+    const reported=vi.fn(),position=new THREE.Vector3(0,1,0);
+    const view=render(<PlayerAvatar ground={ground} sceneOrigin={{x:100,z:200}} startSurfaceY={1}
+      character={character} groundPos={{xM:100,yM:1,zM:200,yawRad}} onPositionChange={reported}/>);
+    Object.assign(view.getByTestId('player-avatar'),{position});
+    act(()=>harness.frame!({clock:{elapsedTime:1},camera:{position:new THREE.Vector3()}},.1));
+    expect(harness.groups[0].rotation.y).toBe(yawRad);
+    expect(position.toArray()).toEqual([0,1,0]);
+    expect(reported).toHaveBeenLastCalledWith({xM:100,yM:1,zM:200,yawRad});
+  });
+  it('reports the completed turn and restores that exact facing through JSON and remount',()=>{
+    const origin={x:100,z:200},reported=vi.fn(),position=new THREE.Vector3(0,1,0);
+    const view=render(<PlayerAvatar ground={ground} sceneOrigin={origin} startSurfaceY={1}
+      character={character} groundPos={{xM:105,yM:1,zM:200}} onPositionChange={reported}/>);
+    Object.assign(view.getByTestId('player-avatar'),{position});
+    const frame={clock:{elapsedTime:1},camera:{position:new THREE.Vector3()}};
+    act(()=>harness.frame!(frame,.1));
+    const yaw=harness.groups[0].rotation.y,emitted=reported.mock.calls.at(-1)![0];
+    expect(yaw).toBeGreaterThan(.5);expect(emitted.yawRad).toBe(yaw);
+    const saved=JSON.parse(JSON.stringify(emitted));view.unmount();
+    const restored=render(<PlayerAvatar ground={ground} sceneOrigin={origin} startSurfaceY={1}
+      character={character} groundPos={saved} onPositionChange={reported}/>);
+    const feet=new THREE.Vector3(saved.xM-origin.x,saved.yM,saved.zM-origin.z);
+    Object.assign(restored.getByTestId('player-avatar'),{position:feet});
+    act(()=>harness.frame!(frame,.1));
+    expect(harness.groups[1].rotation.y).toBe(yaw);
+    expect({xM:feet.x+origin.x,yM:feet.y,zM:feet.z+origin.z}).toEqual({xM:saved.xM,yM:saved.yM,zM:saved.zM});
+    expect(reported).toHaveBeenLastCalledWith(saved);
+  });
+  for(const yawRad of [undefined,NaN,Infinity])it('keeps the legacy zero-facing fallback for '+yawRad,()=>{
+    const position=new THREE.Vector3(0,1,0);
+    const view=render(<PlayerAvatar ground={ground} sceneOrigin={{x:100,z:200}} startSurfaceY={1}
+      character={character} groundPos={{xM:100,yM:1,zM:200,yawRad}}/>);
+    Object.assign(view.getByTestId('player-avatar'),{position});
+    act(()=>harness.frame!({clock:{elapsedTime:1},camera:{position:new THREE.Vector3()}},.1));
+    expect(harness.groups[0].rotation.y).toBe(0);expect(position.toArray()).toEqual([0,1,0]);
+  });
+
   it('walks a companion from retained feet, holds a paused route and never lifts the camera', () => {
     const target: { current: { xM: number; zM: number } | null } = { current: null };
     const view = render(<PlayerAvatar ground={ground} sceneOrigin={{ x: 100, z: 200 }} startSurfaceY={1}
@@ -60,7 +102,7 @@ describe('player avatar movement', () => {
     expect(position.toArray()).toEqual(reached.toArray());
     expect(group.getAttribute('position')).toBe('0,1,0');
   });
-  beforeEach(() => { harness.frame = null; harness.waterY = undefined; harness.wideOnUpdate = false; harness.narrowOnUpdate = false; });
+  beforeEach(() => { harness.frame = null; harness.waterY = undefined; harness.wideOnUpdate = false; harness.narrowOnUpdate = false; harness.standingBox = false; harness.groups=[]; });
 
   it('resolves a new arrival with no ground position instead of preserving the old camera datum', () => {
     const props = { ground, sceneOrigin: { x: 100, z: 200 }, startSurfaceY: 6.166488720703125, character };
@@ -91,8 +133,8 @@ describe('player avatar movement', () => {
     view.rerender(<PlayerAvatar {...props} groundPos={{ xM: 105, zM: 200, yM }} />);
     act(() => harness.frame!({ clock: { elapsedTime: 2 }, camera: { position: camera } }, .1));
     expect(position.toArray()).toEqual([0, yM, 0]);
-    expect(reported).toHaveBeenLastCalledWith({ xM: 100, zM: 200, yM });
-    expect(stopped).toHaveBeenLastCalledWith({ xM: 100, zM: 200, yM });
+    expect(reported).toHaveBeenLastCalledWith({ xM: 100, zM: 200, yM, yawRad: harness.groups[0].rotation.y });
+    expect(stopped).toHaveBeenLastCalledWith({ xM: 100, zM: 200, yM, yawRad: harness.groups[0].rotation.y });
     // A streamed structural surface can qualify these exact feet later. It
     // clears the warning without relocating them or replaying a canceled click.
     view.rerender(<PlayerAvatar {...props} groundPos={{ xM: 100, zM: 200, yM }} />);
@@ -122,7 +164,7 @@ describe('player avatar movement', () => {
     harness.frame!({ clock: { elapsedTime: 1 }, camera: { position: new THREE.Vector3() } }, 0.1);
     expect(position.x).toBeCloseTo(.1524);
     expect(position.y).toBeCloseTo(1.001524);
-    expect(reported).toHaveBeenLastCalledWith({ xM: expect.closeTo(100.1524, 8), zM: 200, yM: expect.closeTo(1.001524, 8) });
+    expect(reported).toHaveBeenLastCalledWith({ xM: expect.closeTo(100.1524, 8), zM: 200, yM: expect.closeTo(1.001524, 8), yawRad: harness.groups[0].rotation.y });
     for (let i = 0; i < 200; i++) harness.frame!({ clock: { elapsedTime: 2 + i / 10 }, camera: { position: new THREE.Vector3() } }, 0.1);
     expect(position.x).toBeCloseTo(5);
     expect(position.x).toBeLessThanOrEqual(5);
@@ -166,6 +208,9 @@ describe('player avatar movement', () => {
   });
 
   it('stops the visible body at a thin wall and reports reached position to cancel the destination', () => {
+    // The old assertion describes a 0.6m body. Supply that visible fixture
+    // explicitly now that movement measures geometry rather than a proxy.
+    harness.standingBox=true;
     const solidGround = { rivers: [], buildings: [{ xM: 0, zM: 0,
       cornersM: [{ x: -5, z: -5 }, { x: 5, z: -5 }, { x: 5, z: 5 }, { x: -5, z: 5 }],
       parts: [{ x: 0, z: 0, w: 0.1, d: 8, h: 3, colorHex: '#cfc7b8' }],
@@ -178,7 +223,7 @@ describe('player avatar movement', () => {
     view.rerender(<PlayerAvatar {...props} groundPos={{ xM: 3, zM: 0 }} />);
     act(() => harness.frame!({ clock: { elapsedTime: 1 }, camera: { position: new THREE.Vector3() } }, 0.1));
     expect(position.x).toBeCloseTo(-0.351);
-    expect(stopped).toHaveBeenLastCalledWith({ xM: position.x, zM: 0, yM: position.y });
+    expect(stopped).toHaveBeenLastCalledWith({ xM: position.x, zM: 0, yM: position.y, yawRad: harness.groups[0].rotation.y });
     expect(view.getByTestId('ground-movement-blocked').textContent).toContain('That direction was blocked');
     // Releasing input preserves the refusal long enough to read it. A new
     // permitted approach clears it without moving the wall or resetting feet.
@@ -187,6 +232,12 @@ describe('player avatar movement', () => {
     act(() => harness.frame!({ clock: { elapsedTime: 2 }, camera: { position: new THREE.Vector3() } }, .1));
     expect(position.toArray()).toEqual(reached.toArray());
     expect(view.getByTestId('ground-movement-blocked')).toBeTruthy();
+    // A published footfall can lag the rendered stop by micrometers. Settling
+    // that residue is not a new successful approach and must not erase why the
+    // click walk stopped before the player has time to read the message.
+    view.rerender(<PlayerAvatar {...props} groundPos={{xM:reached.x-0.000001,zM:reached.z,yM:reached.y}} />);
+    act(()=>harness.frame!({clock:{elapsedTime:2.1},camera:{position:new THREE.Vector3()}},.1));
+    expect(view.getByTestId('ground-movement-blocked').textContent).toContain('That direction was blocked');
     view.rerender(<PlayerAvatar {...props} groundPos={{ xM: -2, zM: 0 }} />);
     act(() => harness.frame!({ clock: { elapsedTime: 3 }, camera: { position: new THREE.Vector3() } }, .1));
     expect(position.x).toBeLessThan(reached.x);
@@ -260,6 +311,29 @@ describe('player avatar movement', () => {
     expect(space.get('player')).toHaveProperty('footprint.minXM');expect(space.get('player')).toHaveProperty('footprint.maxZM');
   });
 
+  it('uses the fully posed measured width for solids without a nearby-person ledger',()=>{
+    harness.wideOnUpdate=true;
+    const oriented=vi.fn((p:{xM:number},f:{minXM:number;maxXM:number})=>f.maxXM-f.minXM>1&&p.xM>100.01);
+    const props={ground,sceneOrigin:{x:100,z:200},startSurfaceY:1,character,
+      walkingSurfaces:{surfaceHeightsAt:()=>[],intersectsBody:()=>false,intersectsOrientedBody:oriented}};
+    const view=render(<PlayerAvatar {...props} groundPos={{xM:105,zM:200,yM:1}}/>);
+    const position=new THREE.Vector3(0,1,0);Object.assign(view.getByTestId('player-avatar'),{position});
+    act(()=>harness.frame!({clock:{elapsedTime:1},camera:{position:new THREE.Vector3()}},.1));
+    expect(position.toArray()).toEqual([0,1,0]);
+    expect(oriented.mock.calls.some(([,f])=>f.maxXM-f.minXM>1)).toBe(true);
+  });
+  it('sidesteps when a structural obstacle prevents the full measured turn',()=>{
+    harness.wideOnUpdate=true;const space=new Map();
+    const oriented=vi.fn((_p:unknown,f:{yawRad:number})=>Math.abs(f.yawRad)>.01);
+    const view=render(<ActorPersonalSpaceContext.Provider value={space}><PlayerAvatar ground={ground} sceneOrigin={{x:100,z:200}}
+      startSurfaceY={1} character={character} groundPos={{xM:105,zM:200,yM:1}}
+      walkingSurfaces={{surfaceHeightsAt:()=>[],intersectsBody:()=>false,intersectsOrientedBody:oriented}}/></ActorPersonalSpaceContext.Provider>);
+    const position=new THREE.Vector3(0,1,0);Object.assign(view.getByTestId('player-avatar'),{position});
+    act(()=>harness.frame!({clock:{elapsedTime:1},camera:{position:new THREE.Vector3()}},.1));
+    expect(position.x).toBeGreaterThan(0);expect(space.get('player').footprint.yawRad).toBe(0);
+    expect(oriented.mock.calls.some(([,f])=>Math.abs(f.yawRad)>.01)).toBe(true);
+  });
+
 });
 
 describe('GG-537 load step for saved feet that lost their support', () => {
@@ -284,7 +358,7 @@ describe('GG-537 load step for saved feet that lost their support', () => {
     ready = true;
     act(() => harness.frame!({ clock: { elapsedTime: 2 }, camera: { position: camera }, controls }, .1));
     expect(position.x).toBeCloseTo(0); expect(position.z).toBeCloseTo(0); expect(position.y).toBeCloseTo(1);
-    expect(stopped).toHaveBeenCalledWith({ xM: 100, zM: 200, yM: expect.closeTo(1, 6) });
+    expect(stopped).toHaveBeenCalledWith({ xM: 100, zM: 200, yM: expect.closeTo(1, 6), yawRad: harness.groups[0].rotation.y });
     // The view moves down with the body, as it does for a climb.
     expect(camera.y).toBeCloseTo(10 - 7.45); expect(controls.target.y).toBeCloseTo(1 - 7.45);
     // 8.45 - 1 is 7.4499... in floating point, so the notice rounds to 7.4.

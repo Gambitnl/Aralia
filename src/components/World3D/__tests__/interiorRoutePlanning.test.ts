@@ -73,19 +73,23 @@ describe('shared resident frame allowance',()=>{
   const budget=createResidentPlanningFrameBudget(Infinity,128,()=>0);let ticksA=0,ticksB=0;
   const a=createInteriorRouteTask(units(2000,()=>{ticksA++;}),new Set()),b=createInteriorRouteTask(units(2000,()=>{ticksB++;}),new Set());
   budget.advance('a',0,a);budget.advance('b',0,b);const aBefore=ticksA;
-  // b is oldest but has not validated this frame, so a cannot run b yet.
-  expect(budget.advance('a',1,a).work).toBe(0);expect(ticksA).toBe(aBefore);expect(ticksB).toBe(0);
-  expect(budget.advance('b',1,b).work).toBe(128);expect(ticksB).toBe(128);
-  // Both are now ready at equal work. A later callback may finish the frame's
-  // allowance across both, rather than wasting it after their one call each.
-  expect(budget.advance('a',2,a).work).toBe(16);expect(budget.advance('b',2,b).work).toBe(112);
+  // A may take its fair cohort turn, but B cannot run before its own callback
+  // validates it. Admission order must not change this authority boundary.
+  const first=budget.advance('a',1,a);expect(ticksA-aBefore).toBe(first.work);expect(ticksB).toBe(0);
+  expect(first.work+budget.advance('b',1,b).work).toBe(128);expect(ticksB).toBeGreaterThan(0);
+  // A later validated callback must use the remaining shared allowance across
+  // both jobs; do not prescribe which job receives the first sixteen units.
+  const beforeA=ticksA,beforeB=ticksB;
+  expect(budget.advance('a',2,a).work+budget.advance('b',2,b).work).toBe(128);
+  expect(ticksA).toBeGreaterThan(beforeA);expect(ticksB).toBeGreaterThan(beforeB);
   expect(ticksA+ticksB).toBe(384);
  });
 
  it('delivers a peer-completed result on its own next validated call',()=>{
-  const budget=createResidentPlanningFrameBudget(Infinity,128,()=>0),a=createInteriorRouteTask(units(200),new Set()),b=createInteriorRouteTask(units(1),new Set());
+  let ticksB=0;
+  const budget=createResidentPlanningFrameBudget(Infinity,128,()=>0),a=createInteriorRouteTask(units(200),new Set()),b=createInteriorRouteTask(units(1,()=>{ticksB++;}),new Set());
   expect(budget.advance('a',0,a).kind).toBe('pending');expect(budget.advance('b',0,b).kind).toBe('pending');
-  expect(budget.advance('a',1,a).work).toBe(0);expect(budget.advance('b',1,b).kind).toBe('done');
+  budget.advance('a',1,a);expect(ticksB).toBe(0);expect(budget.advance('b',1,b).kind).toBe('done');
   expect(budget.advance('a',2,a)).toMatchObject({kind:'done',work:0,result:{expanded:200}});
  });
  it('does not let stale cleanup cancel a replacement job',()=>{
@@ -100,17 +104,25 @@ describe('resident pending job authority',()=>{
   return {...f,context,state:{} as ResidentInteriorRouteState};}
  // Moving bystanders no longer erase a frozen candidate; separate tests below
  // require fresh swept-body refusal before any newly occupied step.
- for(const change of ['source','door','destination','own-facing','dimensions','accepted-feet','proposal'] as const)it('holds feet and cancels pending work on '+change+' change',()=>{
+ for(const change of ['source','destination','own-facing','dimensions','accepted-feet','proposal'] as const)it('holds feet and cancels pending work on '+change+' change',()=>{
   const f=actor(),first=advanceResidentInteriorRoute(f.from,f.goal,.1,f.context,f.state);expect(first).toMatchObject({position:f.from,moving:false,status:'planning'});
   const old=f.state.pending!.search;
-  if(change==='source')f.context.policyToken={};if(change==='door')f.query.doors=new Set(['changed']);
+  if(change==='source')f.context.policyToken={};
   if(change==='destination')f.goal={...f.goal,zM:101};
   if(change==='own-facing')f.context.body.footprint={minXM:-.1,maxXM:.1,minZM:-.1,maxZM:.1,yawRad:1};
   if(change==='dimensions')f.context.body.heightM=1.8;
   if(change==='proposal')f.query.coarseSearch={stepMultiplier:4,maxNodes:128};
   if(change==='accepted-feet')f.from={...f.from,zM:100.1};
   f.context.planningFrame!.id++;expect(advanceResidentInteriorRoute(f.from,f.goal,.1,f.context,f.state).position).toEqual(f.from);
-  expect(drain(old).result).toMatchObject({reason:'cancelled'});expect(f.context.query.doors.size).toBe(change==='door'?1:0);
+  expect(drain(old).result).toMatchObject({reason:'cancelled'});expect(f.context.query.doors.size).toBe(0);
+ });
+ it('retains a pending proposal when an unrelated door changes while holding accepted feet',()=>{
+  const f=actor();advanceResidentInteriorRoute(f.from,f.goal,.1,f.context,f.state);
+  const old=f.state.pending!.search,cancel=vi.spyOn(old,'cancel');
+  f.query.doors=new Set(['unrelated-door']);f.context.planningFrame!.id++;
+  expect(advanceResidentInteriorRoute(f.from,f.goal,.1,f.context,f.state).position).toEqual(f.from);
+  expect(f.state.pending?.search).toBe(old);expect(cancel).not.toHaveBeenCalled();
+  expect(drain(old).result.kind).toBe('route');expect(f.query.doors.has('unrelated-door')).toBe(true);
  });
  it('cancels on loss of authority and preserves accepted feet',()=>{
   const f=actor();advanceResidentInteriorRoute(f.from,f.goal,.1,f.context,f.state);const old=f.state.pending!.search;
