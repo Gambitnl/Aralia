@@ -56,7 +56,10 @@ function ignoredHome(root){
     // what a symlinked or junctioned snapshot home is. Naming the escape beats
     // blaming the ignore rules: containment is the reason recovery is refused, and
     // this check runs before the components() walk would say the same thing (GG-664).
-    if(/outside (the )?(repository|work tree)/i.test(String((error&&error.stderr)||'')))throw new Error('snapshot home resolves outside the checkout; symlinks/junctions are unsupported');
+    // Git's phrasings for the same refusal: "is beyond a symbolic link" when a
+    // leading path component escapes, and "is outside repository" when the path
+    // itself does. Both mean containment failed, not that the ignore rules are wrong.
+    if(/beyond a symbolic link|outside (the )?(repository|work tree)/i.test(String((error&&error.stderr)||'')))throw new Error('snapshot home resolves outside the checkout; symlinks/junctions are unsupported');
     throw new Error('snapshot home must already be gitignored; do not change ignore rules silently');
   }
 }
