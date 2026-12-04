@@ -8,8 +8,16 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createAgoraServer } from './server.mjs';
+import { RELEASE_FILES } from './client-release.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// The isolated copies must mirror the runtime's own file set. Enumerating it by
+// hand drifted: a new client import (retraceReport.mjs) landed and both copies
+// kept the old list, so CI failed with ERR_MODULE_NOT_FOUND while a full
+// checkout passed, because the real directory has every module (GG-664).
+// taskLint.mjs is excluded: each test supplies its own stand-in for the lazy
+// lint helper, which is the point of the isolation.
+const CLIENT_COPY = RELEASE_FILES.filter((name) => name !== 'taskLint.mjs');
 
 test('WF-G217: board commands survive an invalid taskLint module', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-lazy-lint-'));
@@ -21,7 +29,7 @@ test('WF-G217: board commands survive an invalid taskLint module', async () => {
   // proves release protection; this test still covers lazy helper failure.
   // WF-G260: preserve the runtime's recovery dependency in this isolated copy;
   // task-lint failure must still be lazy, not masked by a missing core helper.
-  for (const name of ['client-runtime.mjs', 'client-root.mjs', 'client-usage.txt', 'identity-policy.mjs', 'gapIndex.mjs', 'gapAppend.mjs', 'taskFreshness.mjs', 'lockSnapshots.mjs']) {
+  for (const name of CLIENT_COPY) {
     fs.copyFileSync(path.join(here, name), path.join(copyDir, name));
   }
   fs.writeFileSync(path.join(copyDir, 'taskLint.mjs'), 'export const broken = ;\n');
@@ -61,7 +69,7 @@ test('WF-G219: raw backticks in help prose cannot break client commands', async 
   const copyDir = path.join(root, 'client');
   fs.mkdirSync(copyDir);
   try {
-    for (const name of ['client-runtime.mjs', 'client-root.mjs', 'client-usage.txt', 'identity-policy.mjs', 'gapIndex.mjs', 'gapAppend.mjs', 'lockSnapshots.mjs']) {
+    for (const name of CLIENT_COPY) {
       fs.copyFileSync(path.join(here, name), path.join(copyDir, name));
     }
     const helpFile = path.join(copyDir, 'client-usage.txt');
