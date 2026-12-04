@@ -1057,6 +1057,7 @@
     <button id="docs-btn" title="Coordination reference docs — protocol & orchestrator playbook">📚 Docs</button>
     <nav class="view-tabs" aria-label="Dashboard views">
       <button class="view-tab active" id="board-tab" type="button" data-view-tab="board">Board</button>
+      <a class="view-tab" href="/dashboard/environments.html" style="text-decoration:none">Environments</a>
       <a class="view-tab" href="/dashboard/decisions.html" style="text-decoration:none">Decisions <span class="view-tab-count" id="decisions-tab-count">...</span></a>
       <a class="view-tab" href="/dashboard/wildkin.html" style="text-decoration:none" aria-label="Wildkin repo board">Wildkin</a>
       <button class="view-tab" id="pets-tab" type="button" data-view-tab="pets">Pets <span class="view-tab-count" id="pets-tab-count">0</span></button>
@@ -3236,6 +3237,12 @@ import {
 
   async function fullRefresh() {
     await Promise.all([refreshHealth(), refreshAgents(), refreshLocks(), refreshReservations(), refreshTasks(), refreshCampaigns(), refreshMessages()]);
+    // Environment links wait for the joined Presence data, rather than racing
+    // the task request against the agent request on initial navigation.
+    if (pendingAgentLink) {
+      openEntryInspector("agent", pendingAgentLink);
+      pendingAgentLink = null;
+    }
     renderHeader();
   }
 
@@ -3506,6 +3513,7 @@ import {
   // ----------------------------- boot -----------------------------
   const launchParams = new URLSearchParams(window.location.search);
   let pendingTaskLink = launchParams.get("task");
+  let pendingAgentLink = launchParams.get("agent");
   setDashboardView(launchParams.get("view") === "pets" ? "pets" : "board");
   if (launchParams.get("docs") === "1") toggleDocs(true);
   fullRefresh();   // REST seed on load (also a fallback if SSE is slow)

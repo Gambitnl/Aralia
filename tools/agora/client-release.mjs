@@ -15,6 +15,7 @@ export const RELEASE_FILES = Object.freeze([
   'client-runtime.mjs', 'client-root.mjs', 'identity-policy.mjs',
   'gapIndex.mjs', 'gapAppend.mjs', 'taskLint.mjs', 'client-usage.txt', 'testBaseline.mjs', 'taskFreshness.mjs', 'dataValueProvenance.mjs', 'recordSourceProvenance.mjs',
   'lockSnapshots.mjs',
+  'retraceReport.mjs',
 ]);
 export const CLIENT_EXPORTS = Object.freeze([
   'run', 'isMainModule', 'renameTargetOf', 'everTracked', 'fileFacts',
@@ -48,11 +49,12 @@ function checkRelease(dir, id, root) {
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'release.json'), 'utf8'));
   const names = [...RELEASE_FILES, 'client-origin.json'];
   // WF-G284/WF-G285: new helpers cannot invalidate selected older complete
-  // seven/eight/nine/ten/eleven-source releases. Accept only exact inventories;
+  // seven/eight/nine/ten/eleven/twelve-source releases. Accept only exact inventories;
   // still hash every declared byte and refuse any other missing/extra file.
   const declared = Object.keys(manifest.files).sort().join('\n');
-  const previousNames=names.filter(name=>name!=='lockSnapshots.mjs');
-  const knownLegacy = [previousNames,previousNames.filter(name=>name!=='recordSourceProvenance.mjs'),
+  const twelveNames=names.filter(name=>name!=='retraceReport.mjs');
+  const previousNames=twelveNames.filter(name=>name!=='lockSnapshots.mjs');
+  const knownLegacy = [twelveNames,previousNames,previousNames.filter(name=>name!=='recordSourceProvenance.mjs'),
     previousNames.filter(name=>!['recordSourceProvenance.mjs','dataValueProvenance.mjs'].includes(name)),
     previousNames.filter(name => !['recordSourceProvenance.mjs','dataValueProvenance.mjs','taskFreshness.mjs'].includes(name)),
     previousNames.filter(name => !['recordSourceProvenance.mjs','dataValueProvenance.mjs','taskFreshness.mjs','testBaseline.mjs'].includes(name))]

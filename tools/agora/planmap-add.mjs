@@ -22,8 +22,9 @@
  * Every mutation stamps the touched topic with updated: <today> (YYYY-MM-DD).
  *
  * Deliberately dumb: exact ids, no fuzzy matching, errors out loudly.
- * Multi-agent note: acquire the Agora file lock on public/planmap/topics.json first
- * (node tools/agora/client.mjs lock public/planmap/topics.json) when other agents are live.
+ * Acquire and inspect an exact Agora file lease before invoking this writer.
+ * The same scoped agent and current session must authenticate at commit/retry.
+ * Offline reads, public lock IDs and force flags cannot authorize writes.
  *
  * WF-G117 (2026-09-09) changed two things that used to make this command unusable
  * on a busy map: validation is now scoped to the topic being edited (unrelated
@@ -42,7 +43,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { guardWriteOrDie } from './lockGuard.mjs';
+import { guardWriteOrDie, createGuardedStage } from './lockGuard.mjs';
 import { featureSlugs } from './planmap-reconcile-lib.mjs';
 
 /**
@@ -175,7 +176,10 @@ const today = new Date().toISOString().slice(0, 10);
 // file or creating a duplicate feature on retry.
 // ============================================================================
 
-const raw = fs.readFileSync(file, 'utf8');
+const guardOptions = { toolName: 'planmap-add', force: args.includes('--force-no-lock') };
+const lease = await guardWriteOrDie(file, guardOptions);
+// Compare the observed bytes at commit, not potentially lossy decoded text.
+const rawBytes = fs.readFileSync(file), raw = rawBytes.toString('utf8');
 const data = JSON.parse(raw);
 // WF-G117: the map's existing indentation is the format of record. topics.json
 // is written one-space; a hardcoded two-space write reformatted all 7,000 lines
@@ -223,19 +227,21 @@ if (!noValidate) {
 
 // Apply the shared annotation flags to a topic or feature object. An empty
 // --status-note deletes the note (the only way to retract one from the CLI).
+const mutationMessages = [];
+const reportCommitted = message => mutationMessages.push(message);
 const applyAnnotations = (target, label) => {
   if (statusNote !== undefined) {
     if (statusNote === '') {
       delete target.status_note;
-      console.log(`${label}: status_note cleared`);
+      reportCommitted(`${label}: status_note cleared`);
     } else {
       target.status_note = statusNote;
-      console.log(`${label}: status_note set`);
+      reportCommitted(`${label}: status_note set`);
     }
   }
   if (verified !== undefined) {
     target.verified = verified;
-    console.log(`${label}: verified ${verified}`);
+    reportCommitted(`${label}: verified ${verified}`);
   }
 };
 
@@ -276,7 +282,7 @@ if (newTopicId) {
     ...(flag('link') ? { link: flag('link') } : {}),
   };
   working.topics.push(topic);
-  console.log(`added topic "${newTopicId}" (${status})`);
+  reportCommitted(`added topic "${newTopicId}" (${status})`);
   applyAnnotations(topic, `"${newTopicId}"`);
 } else if (topicId && feature) {
   // Add one feature without disturbing existing feature order. Its stable
@@ -290,8 +296,8 @@ if (newTopicId) {
   // Ask the reconciliation consumer for the newly appended feature's identity.
   // This preserves its 40-character base limit and collision suffix rules.
   const featureSlug = featureSlugs(t.features).at(-1);
-  console.log(`added feature "${feature}" to "${topicId}" (${status})`);
-  console.log(`planmap:${topicId}/${featureSlug}`);
+  reportCommitted(`added feature "${feature}" to "${topicId}" (${status})`);
+  reportCommitted(`planmap:${topicId}/${featureSlug}`);
   applyAnnotations(added, `"${topicId}" / "${feature}"`);
 } else if (topicId && (setStatus || statusNote !== undefined || verified !== undefined)) {
   // Change either one matched feature or the topic itself, retaining the
@@ -304,13 +310,13 @@ if (newTopicId) {
     if (!f) die(`no feature on "${topicId}" matching "${match}"`);
     if (setStatus) {
       f.status = setStatus;
-      console.log(`"${topicId}" / "${f.title}" → ${setStatus}`);
+      reportCommitted(`"${topicId}" / "${f.title}" → ${setStatus}`);
     }
     applyAnnotations(f, `"${topicId}" / "${f.title}"`);
   } else {
     if (setStatus) {
       t.status = setStatus;
-      console.log(`"${topicId}" → ${setStatus}`);
+      reportCommitted(`"${topicId}" → ${setStatus}`);
     }
     applyAnnotations(t, `"${topicId}"`);
   }
@@ -320,73 +326,69 @@ if (newTopicId) {
 }
 
 // ============================================================================
-// Ownership Guard and Atomic Write
+// Ownership Guard and Verified Write
 // ============================================================================
 // The command checks shared-checkout ownership immediately before disk I/O,
-// then validates a temporary candidate before replacing the requested map.
+// then validates a private candidate before replacing the requested map. The
+// Windows in-place fallback can be partial if interrupted; retain evidence and
+// require review rather than claiming rollback or automatically replaying it.
 // ============================================================================
 
-// Locks are advisory — enforce them here so a chained command cannot write a
-// file another agent holds (2026-07-14 incident). --force-no-lock overrides.
-await guardWriteOrDie(path.relative(repo, file).replace(/\\/g, '/'), {
-  toolName: 'planmap-add',
-  force: args.includes('--force-no-lock'),
-});
-
-// Write into a staging file and validate before replacing the real file,
-// so any validation failure leaves no caller-visible change. The detected
-// indent keeps the diff to the lines this command actually changed.
-const tmp = `${file}.tmp`;
-fs.writeFileSync(tmp, JSON.stringify(working, null, indent) + trailingNewline);
-
-// Remove an invalid candidate and preserve the original file when the caller's
-// mutation introduces a validation failure IN THE TOPIC IT TOUCHED. Unrelated
-// problems elsewhere in the map are printed and then stepped over.
-if (!noValidate) {
-  const mutated = runValidation(tmp);
-  const scoped = scopeValidation(mutated, touchedId);
-  for (const w of scoped.warnings) {
-    // stdout, not stderr: on a successful run these are informational output the
-    // caller is meant to read (and execFileSync drops a child's stderr on success).
-    console.log(`planmap-add: warning (elsewhere in the map, not "${touchedId}"): ${w}`);
-  }
-  if (scoped.blocking.length) {
-    try {
-      fs.unlinkSync(tmp);
-    } catch {}
-    console.error(`plan-map validation: ${scoped.blocking.length} problem(s) naming "${touchedId}"`);
-    for (const p of scoped.blocking) {
-      console.error(`  - ${p}${baselineBlocking.includes(p) ? ' (pre-existing)' : ''}`);
+// A grant observed before validation may expire or change hands while it runs.
+// Keep an ignored unique candidate and original, then recheck the same grant
+// and source bytes at every write boundary. No refusal releases any lease.
+const text = JSON.stringify(working, null, indent) + trailingNewline;
+const stage = createGuardedStage(file, rawBytes, text);
+let attempted = false, committed = false;
+try {
+  if (!noValidate) {
+    const mutated = runValidation(stage.file), scoped = scopeValidation(mutated, touchedId);
+    for (const w of scoped.warnings) console.log(`planmap-add: warning (elsewhere in the map, not "${touchedId}"): ${w}`);
+    if (scoped.blocking.length) {
+      console.error(`plan-map validation: ${scoped.blocking.length} problem(s) naming "${touchedId}"`);
+      for (const p of scoped.blocking) console.error(`  - ${p}${baselineBlocking.includes(p) ? ' (pre-existing)' : ''}`);
+      throw new Error('caller-scoped validation failed; refusing to write.');
     }
-    console.error('planmap-add: caller-scoped validation failed; refusing to write.');
-    process.exit(1);
+    if (mutated.ok) console.log(mutated.output.trim());
+    else console.log(`plan-map validation: clean for "${touchedId}" (${scoped.warnings.length} unrelated problem(s) left in the map)`);
   }
-  if (mutated.ok) console.log(mutated.output.trim());
-  else console.log(`plan-map validation: clean for "${touchedId}" (${scoped.warnings.length} unrelated problem(s) left in the map)`);
-}
-// PM-G2 (2026-09-13): on Windows a dev server SERVING topics.json blocks the
-// rename with EPERM (see sync-surfaces.mjs atomicWrite for the measured case).
-// Retry the rename briefly, then fall back to a verified in-place write.
-{
-  const text = fs.readFileSync(tmp, 'utf8');
-  const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  let renamed = false;
-  let lastError;
+  const recheck = async () => {
+    await guardWriteOrDie(file, { ...guardOptions, expectedLease: lease, exitOnRefusal: false });
+    if (!fs.readFileSync(file).equals(rawBytes)) throw Object.assign(new Error('source bytes changed during review; preserve them and re-read before editing'), { code: 'AGORA_OWNED_LEASE_REQUIRED' });
+  };
+  const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  let renamed = false, lastError;
   for (let attempt = 1; attempt <= 6 && !renamed; attempt++) {
-    try { fs.renameSync(tmp, file); renamed = true; }
-    catch (e) { lastError = e; if (attempt < 6) sleep(150 * attempt); }
+    await recheck(); attempted = true;
+    try { fs.renameSync(stage.file, file); renamed = true; }
+    catch (error) {
+      lastError = error;
+      if (!['EPERM', 'EBUSY'].includes(error.code)) throw error;
+      if (attempt < 6) sleep(150 * attempt);
+    }
   }
   if (!renamed) {
-    try { fs.rmSync(tmp, { force: true }); } catch {}
-    if (lastError && (lastError.code === 'EPERM' || lastError.code === 'EBUSY')) {
-      fs.writeFileSync(file, text);
-      if (fs.readFileSync(file, 'utf8') !== text) {
-        console.error(`planmap-add: in-place write of ${file} did not read back identical; re-run.`);
-        process.exit(1);
-      }
-      console.error('planmap-add: note — rename was blocked (EPERM: a server is serving the file); wrote in place after verifying the content.');
-    } else {
-      throw lastError;
-    }
+    if (!lastError) throw new Error('no verified write outcome');
+    await recheck();
+    const fd = fs.openSync(file, fs.constants.O_RDWR | (fs.constants.O_NOFOLLOW || 0));
+    try {
+      const stat = fs.fstatSync(fd), named = fs.lstatSync(file);
+      if (!stat.isFile() || stat.nlink !== 1 || named.isSymbolicLink() || stat.ino !== named.ino || stat.dev !== named.dev
+        || !fs.readFileSync(fd).equals(rawBytes)) throw new Error('target identity or bytes changed before in-place fallback');
+      const bytes = Buffer.from(text); let offset = 0;
+      while (offset < bytes.length) { const written = fs.writeSync(fd, bytes, offset, bytes.length - offset, offset); if (!written) throw new Error('in-place write made no progress'); offset += written; }
+      fs.ftruncateSync(fd, bytes.length);
+    } finally { fs.closeSync(fd); }
+    console.error('planmap-add: rename was blocked; wrote in place under the freshly rechecked lease.');
   }
+  if (!fs.readFileSync(file).equals(Buffer.from(text))) throw new Error('write did not read back identically; inspect retained evidence before any retry');
+  committed = true;
+  for (const message of mutationMessages) console.log(message);
+} catch (error) {
+  if (attempted) { stage.retain(); console.error(`planmap-add: write outcome needs review; original and candidate retained at ${stage.directory}. Do not retry automatically.`); }
+  console.error(`planmap-add: ${error.message}`);
+  process.exitCode = error.code === 'AGORA_OWNED_LEASE_REQUIRED' ? 2 : 1;
+} finally {
+  try { stage.cleanup(); }
+  catch (error) { console.error(`planmap-add: ${committed ? 'commit verified, but ' : ''}staging cleanup failed: ${error.message}`); process.exitCode = process.exitCode || 1; }
 }

@@ -27,6 +27,12 @@ test('renders tables with header and body', () => {
   assert.match(html, /<td>y<\/td>/);
 });
 
+test('WF-G367 cards keep a desktop measure but permit narrower phone content', () => {
+  const html = renderDocPage('gaps', '# Gaps');
+  assert.ok(html.includes('minmax(min(100%, 460px), 1fr)'));
+  assert.match(html, /\.card \{ min-width:0; overflow-wrap:anywhere;/);
+});
+
 test('renders fenced code blocks literally (no inline formatting inside)', () => {
   const html = renderMarkdown('```\nnode x.mjs --flag **notbold**\n```');
   assert.match(html, /<pre><code>node x\.mjs --flag \*\*notbold\*\*\n<\/code><\/pre>/);

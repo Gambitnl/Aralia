@@ -16,12 +16,71 @@ import { publishClient, clientReleaseStatus, RELEASE_FILES, CLIENT_EXPORTS } fro
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
+test('compact helper release retains the true checkout origin and complete source identities', async () => {
+  const f = fixture();
+  try {
+    const project = path.join(f.root, 'docs', 'projects', 'gameplay-flow'); fs.mkdirSync(project, { recursive: true });
+    const file = path.join(project, 'GAPS.md');
+    fs.writeFileSync(file, '| ID | Finding | Evidence | Next action |\n|---|---|---|---|\n| GF-G21 | Full story still open | exact receipt | qualify native story |\n');
+    const release = await publishClient({ repoRoot: f.root });
+    const reader = await import(pathToFileURL(path.join(release.directory, 'gapIndex.mjs')).href);
+    const writer = await import(pathToFileURL(path.join(release.directory, 'gapAppend.mjs')).href);
+    assert.equal(writer.resolveGapsFile('gameplay-flow'), file);
+    const rows = reader.indexGaps({ root: 'docs/projects', openOnly: true });
+    assert.equal(rows.length, 1); assert.equal(rows[0].id, 'GF-G21');
+    assert.equal(rows[0].file, 'docs/projects/gameplay-flow/GAPS.md'); assert.equal(rows[0].project, 'gameplay-flow');
+    assert.equal(rows[0].status, 'untriaged');
+    fs.writeFileSync(path.join(f.source, 'gapIndex.mjs'), 'broken mutable parser');
+    fs.writeFileSync(path.join(f.source, 'gapAppend.mjs'), 'broken mutable writer');
+    const created = writer.appendGapRow(file, { gap: 'new bounded record', registeredBy: 'fixture-worker' });
+    assert.equal(created.id, 'GF-G22');
+    assert.equal(reader.indexGaps({ root: 'docs/projects', openOnly: true }).length, 2);
+    assert.equal(clientReleaseStatus(f.root).id, release.id);
+  } finally { f.cleanup(); }
+});
+
+test('WF-G366: adding the report helper preserves an exact selected twelve-source legacy release',async()=>{
+  const f=fixture();
+  try{
+    const current=await publishClient({repoRoot:f.root}),manifest=structuredClone(current.manifest);
+    delete manifest.files['retraceReport.mjs'];
+    const bytes=Buffer.from('export async function run(){return{code:0,lines:["twelve-source legacy proof"]};}\n');
+    manifest.files['client-runtime.mjs']=crypto.createHash('sha256').update(bytes).digest('hex');
+    const id=crypto.createHash('sha256').update(JSON.stringify(manifest)).digest('hex'),dir=path.join(f.root,'.agent/agora/client-releases',id);fs.mkdirSync(dir);
+    for(const name of Object.keys(manifest.files))fs.copyFileSync(path.join(current.directory,name),path.join(dir,name));
+    fs.writeFileSync(path.join(dir,'client-runtime.mjs'),bytes);fs.writeFileSync(path.join(dir,'release.json'),JSON.stringify(manifest));
+    fs.writeFileSync(path.join(f.root,'.agent/agora/client-current.json'),JSON.stringify({version:1,id}));
+    assert.equal(clientReleaseStatus(f.root).id,id);
+    const result=await execute(f.entry,['help'],{},os.tmpdir());assert.equal(result.code,0,result.stdout+result.stderr);assert.match(result.stdout,/twelve-source legacy proof/);
+  }finally{f.cleanup();}
+});
+
+test('WF-G366: immutable CLI uses the published report helper and ignores broken mutable source',async()=>{
+  const f=fixture(),task={id:'agora-native-report',title:'Published recovery',retrace:{agent:{handle:'native-prior'},files:['owned.txt'],checkpoint:{did:'keep the native intent'}}};
+  const server=http.createServer((req,res)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify({tasks:[task]}));});
+  try{
+    const git=(...args)=>execFileSync('git',['-c','core.fsmonitor=false',...args],{cwd:f.root,stdio:'ignore'});
+    git('init','-q');git('config','user.email','fixture@example.invalid');git('config','user.name','Fixture');
+    fs.writeFileSync(path.join(f.root,'.gitignore'),'.agent/\n');fs.writeFileSync(path.join(f.root,'owned.txt'),'baseline\n');git('add','.gitignore','owned.txt');git('commit','-qm','fixture');
+    fs.writeFileSync(path.join(f.root,'owned.txt'),'published selected bytes\n');
+    const release=await publishClient({repoRoot:f.root});assert.ok(release.manifest.files['retraceReport.mjs']);
+    fs.writeFileSync(path.join(f.source,'retraceReport.mjs'),'deliberately broken mutable helper');
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    const result=await execute(f.entry,['retrace',task.id,'--path','owned.txt','--full-output','.agent/report.txt','--url','http://127.0.0.1:'+server.address().port],{},os.tmpdir());
+    assert.equal(result.code,0,result.stdout+result.stderr);assert.ok(Buffer.byteLength(result.stdout)<=16384);assert.match(result.stdout,/native-prior/);
+    assert.match(fs.readFileSync(path.join(f.root,'.agent/report.txt'),'utf8'),/\+published selected bytes/);
+    assert.equal(fs.readFileSync(path.join(f.root,'owned.txt'),'utf8'),'published selected bytes\n');
+    assert.equal(clientReleaseStatus(f.root).id,release.id);
+  }finally{await new Promise(resolve=>server.close(resolve));f.cleanup();}
+});
+
 test('WF260: stable entry refuses recovery flags before an accepted legacy release can release any lock',async()=>{
   const f=fixture(),calls=[];
   const server=http.createServer((req,res)=>{calls.push([req.method,req.url]);res.setHeader('Content-Type','application/json');res.end(JSON.stringify({locks:[{id:'owned'},{id:'sibling'}]}));});
   try{
     const current=await publishClient({repoRoot:f.root}),manifest=structuredClone(current.manifest);
     delete manifest.files['lockSnapshots.mjs'];
+    delete manifest.files['retraceReport.mjs'];
     // Model the old no-positional unlock behavior, without adding recovery
     // support. This accepted legacy module must never receive these commands.
     const bytes=Buffer.from('export async function run(argv){const base=argv[argv.indexOf("--url")+1];const body=await(await fetch(base+"/locks")).json();for(const l of body.locks)await fetch(base+"/locks/"+l.id,{method:"DELETE"});return{code:0,lines:["legacy release-all"]};}\n');
@@ -136,7 +195,7 @@ test('WF-G285: known eight-source release is still valid, arbitrary missing help
   const f=fixture();
   try{
     const published=await publishClient({repoRoot:f.root});
-    const manifest=structuredClone(published.manifest);delete manifest.files['taskFreshness.mjs'];delete manifest.files['dataValueProvenance.mjs'];delete manifest.files['recordSourceProvenance.mjs'];delete manifest.files['lockSnapshots.mjs'];
+    const manifest=structuredClone(published.manifest);delete manifest.files['taskFreshness.mjs'];delete manifest.files['dataValueProvenance.mjs'];delete manifest.files['recordSourceProvenance.mjs'];delete manifest.files['lockSnapshots.mjs'];delete manifest.files['retraceReport.mjs'];
     const id=crypto.createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
     const dir=path.join(f.root,'.agent/agora/client-releases',id);fs.mkdirSync(dir);
     for(const name of Object.keys(manifest.files))fs.copyFileSync(path.join(published.directory,name),path.join(dir,name));
@@ -339,7 +398,7 @@ test('WF-G284: old seven-source release remains readable but incomplete or damag
   const f = fixture();
   try {
     const current = await publishClient({ repoRoot: f.root });
-    const manifest = structuredClone(current.manifest); delete manifest.files['testBaseline.mjs']; delete manifest.files['taskFreshness.mjs']; delete manifest.files['dataValueProvenance.mjs']; delete manifest.files['recordSourceProvenance.mjs']; delete manifest.files['lockSnapshots.mjs'];
+    const manifest = structuredClone(current.manifest); delete manifest.files['testBaseline.mjs']; delete manifest.files['taskFreshness.mjs']; delete manifest.files['dataValueProvenance.mjs']; delete manifest.files['recordSourceProvenance.mjs']; delete manifest.files['lockSnapshots.mjs']; delete manifest.files['retraceReport.mjs'];
     const id = crypto.createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
     const dir = path.join(f.root, '.agent/agora/client-releases', id); fs.mkdirSync(dir);
     for (const name of Object.keys(manifest.files)) fs.copyFileSync(path.join(current.directory, name), path.join(dir, name));

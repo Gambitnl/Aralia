@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { appendGapRow, resolveGapsFile, detectEol, nextGapId, findRegistryTable, allGapIds, updateGapRow } from './gapAppend.mjs';
-import { parseGapsMarkdown } from './gapIndex.mjs';
+import { parseGapsMarkdown, updateGapRow as updateIndexedGapRow, OPEN_STATUSES, CLOSED_STATUSES } from './gapIndex.mjs';
 
 // A registry shaped like WORKFLOW_GAPS.md: YAML header with id_prefix /
 // next_free_id, newest row LAST.
@@ -65,6 +65,123 @@ function writeFixture(lines, eol) {
   fs.writeFileSync(file, lines.join(eol) , 'utf8');
   return { dir, file };
 }
+
+const COMPACT_LIKE = [
+  '# Gameplay findings', '',
+  '| ID | Finding | Evidence | Next action |', '|---|---|---|---|',
+  '| GF-G22 | Resolved: bounded rest defect | original \\| evidence | retain wider goal |',
+  '| GF-G21 | Full story remains open | original \\| exact bytes | qualify native story |',
+  '', '## Resolved archive', '',
+  '| ID | Finding | Evidence | Next action |', '|---|---|---|---|',
+  '| GF-G99 | RESOLVED: historical defect | archive | retained |', '',
+];
+
+test('WF-G371 compact append preserves all prior bytes, EOL, metadata and archive IDs', () => {
+  for (const eol of ['\n', '\r\n']) {
+    const { dir, file } = writeFixture(COMPACT_LIKE, eol);
+    try {
+      const before = fs.readFileSync(file, 'utf8');
+      const result = appendGapRow(file, { gap: 'Actual missing behavior', evidence: 'observed source', nextAction: 'implement safely', whyItMatters: 'blocks normal play', nextProof: 'native replay', registeredBy: 'worker.exact', registrantAgentId: 'uuid-exact', registrantTaskId: 'thread-exact', suggestedAgent: 'codex', classification: 'workflow', severity: 'medium', date: '2026-11-17' });
+      assert.equal(result.id, 'GF-G100');
+      const after = fs.readFileSync(file, 'utf8');
+      assert.equal(after.replace(result.row + eol, ''), before);
+      const row = parseGapsMarkdown(after).find(r => r.id === result.id);
+      assert.equal(row.status, 'open'); assert.equal(row.gap, 'OPEN: Actual missing behavior');
+      for (const value of ['observed source', 'blocks normal play', 'worker.exact', 'uuid-exact', 'thread-exact', 'codex', 'workflow', 'medium', '2026-11-17']) assert.ok(row.evidence.includes(value), value);
+      assert.ok(row.nextAction.includes('implement safely')); assert.ok(row.nextAction.includes('native replay'));
+      if (eol === '\r\n') assert.equal(/[^\r]\n/.test(after), false);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('WF-G371 compact status/note edits keep original escaped cells and all other lines', () => {
+  const { dir, file } = writeFixture(COMPACT_LIKE, '\r\n');
+  try {
+    const before = fs.readFileSync(file, 'utf8');
+    updateGapRow(file, 'GF-G21', { status: 'resolved', note: 'qualified receipt' });
+    const after = fs.readFileSync(file, 'utf8');
+    const expected = before.replace('| GF-G21 | Full story remains open | original \\| exact bytes | qualify native story |', '| GF-G21 | RESOLVED: Full story remains open | original \\| exact bytes | qualify native story; qualified receipt |');
+    assert.equal(after, expected);
+    assert.equal(parseGapsMarkdown(after).find(r => r.id === 'GF-G21').status, 'resolved');
+    updateGapRow(file, 'GF-G22', { status: 'open' });
+    assert.ok(fs.readFileSync(file, 'utf8').includes('| GF-G22 | OPEN: bounded rest defect | original \\| evidence |'));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('WF-G371 compact evidence and next updates retain packed provenance and prior proof', () => {
+  const { dir, file } = writeFixture(COMPACT_LIKE, '\n');
+  try {
+    const { id } = appendGapRow(file, { gap: 'Missing behavior', evidence: 'prior exact receipt', nextAction: 'prior next action', nextProof: 'original proof gate', registeredBy: 'original-worker', registrantAgentId: 'original-agent', registrantTaskId: 'original-thread' });
+    updateGapRow(file, id, { evidence: 'new corrected receipt', nextAction: 'new current action' });
+    const row = parseGapsMarkdown(fs.readFileSync(file, 'utf8')).find(r => r.id === id);
+    for (const value of ['prior exact receipt', 'original-worker', 'original-agent', 'original-thread', 'new corrected receipt']) assert.ok(row.evidence.includes(value), value);
+    for (const value of ['prior next action', 'original proof gate', 'new current action']) assert.ok(row.nextAction.includes(value), value);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('WF-G371 compact malformed, ambiguous, unsupported and contradictory edits refuse before writing', () => {
+  const cases = [
+    { error: /no "severity" column/, lines: COMPACT_LIKE, invoke: file => updateGapRow(file, 'GF-G21', { status: 'resolved', severity: 'high' }) },
+    { error: /ambiguous duplicate/, lines: COMPACT_LIKE.map(l => l.replace('GF-G99', 'GF-G21')), invoke: file => updateGapRow(file, 'GF-G21', { status: 'resolved' }) },
+    { error: /malformed compact/, lines: COMPACT_LIKE.map(l => l.startsWith('| GF-G21') ? l + ' extra |' : l), invoke: file => appendGapRow(file, { gap: 'must not write' }) },
+    { error: /contradicts/, lines: COMPACT_LIKE, invoke: file => appendGapRow(file, { gap: 'Resolved: contradictory creation state' }) },
+    { error: /unsupported field/, lines: COMPACT_LIKE, invoke: file => appendGapRow(file, { gap: 'must not drop unknown field', madeUp: 'retained?' }) },
+    { error: /unsupported compact finding status/, lines: COMPACT_LIKE, invoke: file => updateGapRow(file, 'GF-G21', { status: 'invented' }) },
+    { error: /divider/, lines: COMPACT_LIKE.filter(l => l !== '|---|---|---|---|'), invoke: file => updateGapRow(file, 'GF-G21', { status: 'resolved' }) },
+  ];
+  for (const { lines, invoke, error } of cases) {
+    const { dir, file } = writeFixture(lines, '\n');
+    try { const before = fs.readFileSync(file); assert.throws(() => invoke(file), error); assert.deepEqual(fs.readFileSync(file), before); }
+    finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('WF-G371 append skips a leading archive and refuses mixed EOL without repairing it', () => {
+  const archive = COMPACT_LIKE.slice(2, 6).map(line => line.replace('GF-G22', 'GF-G80').replace('GF-G21', 'GF-G81'));
+  const lines = ['# Findings', '## Resolved archive', ...archive, '', '## Current', ...COMPACT_LIKE.slice(2, 6), ''];
+  const { dir, file } = writeFixture(lines, '\n');
+  try {
+    const before = fs.readFileSync(file, 'utf8');
+    const result = appendGapRow(file, { gap: 'fresh active finding' });
+    const after = fs.readFileSync(file, 'utf8');
+    assert.equal(result.id, 'GF-G82');
+    assert.ok(after.indexOf(result.row) > after.indexOf('## Current'));
+    assert.equal(after.replace(result.row + '\n', ''), before);
+    const mixed = after.replace('\n', '\r\n'); fs.writeFileSync(file, mixed);
+    assert.throws(() => appendGapRow(file, { gap: 'no normalization' }), /mixed compact/);
+    assert.equal(fs.readFileSync(file, 'utf8'), mixed);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('WF-G371 every supported status round-trips as an explicit compact marker', () => {
+  const { dir, file } = writeFixture(COMPACT_LIKE, '\n');
+  try {
+    for (const status of [...OPEN_STATUSES, ...CLOSED_STATUSES]) {
+      const result = appendGapRow(file, { gap: 'bounded status roundtrip', status });
+      assert.equal(parseGapsMarkdown(fs.readFileSync(file, 'utf8')).find(r => r.id === result.id).status, status);
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('WF-G371 existing reconcile helper updates compact rows without changing EOL or escaped evidence', () => {
+  const { dir, file } = writeFixture(COMPACT_LIKE, '\r\n');
+  try {
+    const before = fs.readFileSync(file, 'utf8');
+    assert.equal(updateIndexedGapRow(file, 'GF-G21', { status: 'resolved', appendEvidence: 'proof' }), true);
+    const expected = before.replace('| GF-G21 | Full story remains open | original \\| exact bytes | qualify native story |', '| GF-G21 | RESOLVED: Full story remains open | original \\| exact bytes; proof | qualify native story |');
+    assert.equal(fs.readFileSync(file, 'utf8'), expected);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('WF-G371 both update routes reject malformed archived rows before writing', () => {
+  for (const archived of ['| GF-G99 | Historical finding | retained evidence |', '| GF-G99 | Historical finding | retained evidence | next | unexpected |']) {
+    for (const update of [file => updateGapRow(file, 'GF-G99', { status: 'open' }), file => updateIndexedGapRow(file, 'GF-G99', { status: 'open' })]) {
+      const { dir, file } = writeFixture(COMPACT_LIKE.map(line => line.startsWith('| GF-G99 ') ? archived : line), '\n');
+      try { const before = fs.readFileSync(file); assert.throws(() => update(file), /malformed compact/); assert.deepEqual(fs.readFileSync(file), before); }
+      finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }
+  }
+});
 
 test('appendGapRow allocates the header next_free_id and files the row last', () => {
   const { dir, file } = writeFixture(WORKFLOW_LIKE, '\n');

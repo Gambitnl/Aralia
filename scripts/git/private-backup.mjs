@@ -72,6 +72,24 @@ export function prepare(config) {
   return { files: copied.size, bytes, target };
 }
 
+// A crashed or killed git client can leave an empty `.git/index.lock` in this copy,
+// which failed every later save (2026-11-04 -> 2026-12-04) with no diagnosis.
+// Only that shape is recovered: this job is a single-runner (its state-dir
+// private-cloud.lock guards it), and a live index write never stays empty for an
+// hour. Any other lock is reported for inspection instead of being deleted.
+const staleIndexLockAgeMs = 60 * 60 * 1000;
+
+export function clearOrphanedIndexLock(target, now = Date.now()) {
+  const lock = path.join(target, '.git', 'index.lock');
+  if (!fs.existsSync(lock)) return null;
+  const info = fs.statSync(lock);
+  if (info.size !== 0 || now - info.mtimeMs < staleIndexLockAgeMs) {
+    throw new Error(`Private copy has a ${info.size}-byte .git/index.lock written ${info.mtime.toISOString()}; inspect ${lock} instead of removing it.`);
+  }
+  fs.rmSync(lock);
+  return { path: lock, writtenAt: info.mtime.toISOString(), recoveredAt: new Date(now).toISOString() };
+}
+
 export function publishPrivate(config) {
   const visibility = JSON.parse(command('gh', ['api', `repos/${config.privateRepo}`, '--jq', '{private,full_name}']));
   if (!visibility.private || visibility.full_name.toLowerCase() !== config.privateRepo.toLowerCase()) throw new Error('Private backup repository visibility/identity check failed.');
@@ -84,6 +102,9 @@ export function publishPrivate(config) {
     git(['remote', 'add', 'origin', `https://github.com/${config.privateRepo}.git`]);
   }
   if (git(['remote', 'get-url', '--push', 'origin']).trim() !== `https://github.com/${config.privateRepo}.git`) throw new Error('Private backup remote changed.');
+  // Clear an orphaned index lock before the first index write, so the receipt
+  // records what was recovered rather than a silent deletion.
+  const staleIndexLock = clearOrphanedIndexLock(target);
   git(['config', 'core.longpaths', 'true']);
   git(['config', 'core.autocrlf', 'false']);
   // Initial copies contain many loose objects. Do not let automatic repacking
@@ -124,7 +145,7 @@ export function publishPrivate(config) {
   git(['push', '-u', 'origin', 'master']);
   const head = git(['rev-parse', 'HEAD']).trim();
   if (!git(['ls-remote', 'origin', 'refs/heads/master']).startsWith(head)) throw new Error('Private push did not verify.');
-  return { commit: head, repo: config.privateRepo };
+  return { commit: head, repo: config.privateRepo, staleIndexLock };
 }
 
 export function redactCopy(target, findings) {

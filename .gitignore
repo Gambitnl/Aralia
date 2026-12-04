@@ -145,6 +145,7 @@ scripts/verification/*
 !scripts/verification/sourceCut.test.mjs
 !scripts/verification/clothClearance.mjs
 !scripts/verification/wildkinClothClearance.mjs
+!scripts/verification/fixedClock.mjs
 
 # Generated documentation output
 docs/api/

@@ -23,6 +23,76 @@ import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { buildPrompt } from './orchestrate.mjs';
 
+// Sending a message is not proof that intervening peer messages were read.
+test('WF-G385: peer handoffs between inbox reads and own sends remain visible from the acknowledged cursor',async()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'agora-inbox-interleaving-'));
+  const app=createAgoraServer({dir,seatRosterPath:null});
+  try{
+    await new Promise(resolve=>app.listen(0,resolve));
+    const owner=app.store.registerAgent({handle:'cursor-owner',model:'fixture',petSlug:'dream-girl',role:'orchestrator',sessionId:'cursor-owner-session'});
+    const peer=app.store.registerAgent({handle:'cursor-peer',model:'fixture',petSlug:'cyberman'});
+    const options={baseUrl:'http://127.0.0.1:'+app.server.address().port,env:{}};
+    const call=(args,token=owner.token)=>runCandidate([...args,'--token',token],options);
+    const first=await call(['inbox','--mine','--since','0']);assert.equal(first.code,0);
+    const cursor=first.maxSeq;
+    const incoming=await call(['say','--to',owner.handle,'Peer handoff between polls'],peer.token);
+    const outgoing=await call(['say','--to',peer.handle,'Own response']);
+    const command=await call(['say','--channel','command','Separate command stream']);
+    assert.ok(incoming.message.seq>cursor&&outgoing.message.seq>incoming.message.seq);
+    const wrong=await call(['inbox','--mine','--since',String(outgoing.message.seq)]);
+    assert.equal(wrong.messages.length,0,'an outgoing sequence would skip the earlier unseen handoff');
+    const next=await call(['inbox','--mine','--since',String(cursor)]);
+    assert.deepEqual(next.messages.map(m=>m.id),[incoming.message.id,outgoing.message.id]);
+    assert.equal(next.maxSeq,outgoing.message.seq,'own sent messages may advance only after this read includes them');
+    assert.ok(command.message.seq>next.maxSeq,'a different channel keeps a separate cursor');
+    const commandRead=await call(['inbox','--mine','--channel','command','--since','0']);
+    assert.deepEqual(commandRead.messages.map(m=>m.id),[command.message.id]);
+    assert.equal((await call(['inbox','--mine','--since',String(next.maxSeq)])).messages.length,0);
+    assert.match(outgoing.lines.join('\n'),/not an inbox acknowledgement/);
+    assert.match(next.lines.join('\n'),/successful inbox read/);
+  }finally{await app.close();assert.equal(path.dirname(dir),path.resolve(os.tmpdir()));fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('WF-G385: failed or malformed inbox reads cannot certify a new acknowledgement',async()=>{
+  for(const response of [{status:401,body:{error:'invalid fixture token'}},{status:503,body:{error:'fixture unavailable'}},{status:200,body:{messages:{}}}]){
+    let calls=0;
+    const server=createServer((req,res)=>{calls++;res.writeHead(response.status,{'Content-Type':'application/json'});res.end(JSON.stringify(response.body));});
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    try{
+      const result=await runCandidate(['inbox','--since','11'],{env:{},baseUrl:'http://127.0.0.1:'+server.address().port});
+      assert.equal(result.code,1);assert.equal(result.maxSeq,undefined);
+      assert.match(result.lines.join('\n'),/inbox failed/);assert.equal(calls,1,'failed read is not automatically repeated');
+    }finally{await new Promise(resolve=>server.close(resolve));}
+  }
+});
+
+test('WF-G376: dirty granted lock advice never contains a false conflict while actual overlaps still refuse',async t=>{
+  const f=trackingTextFixture(t,{'.gitignore':'.agent/\n','owned.ts':'baseline\n','held.ts':'peer baseline\n'});f.put('owned.ts','preserve inherited dirty bytes\n');
+  const app=createAgoraServer({dir:path.join(f.root,'.agent/state'),seatRosterPath:null});
+  try{
+    await new Promise(resolve=>app.listen(0,resolve));
+    const owner=app.store.registerAgent({handle:'grant-owner',model:'fixture',petSlug:'dream-girl'});
+    const peer=app.store.registerAgent({handle:'grant-peer',model:'fixture',petSlug:'cyberman'});
+    const options={env:{},repoRoot:f.root,baseUrl:'http://127.0.0.1:'+app.server.address().port};
+    const before=fs.readFileSync(path.join(f.root,'owned.ts'));
+    const grant=await runCandidate(['lock','owned.ts','--token',owner.token],options);
+    assert.equal(grant.code,0);assert.match(grant.lines.join('\n'),/Lock acquired/);
+    assert.doesNotMatch(grant.lines.join('\n'),/conflict/i);
+    assert.match(grant.lines.join('\n'),/Git cannot identify who made the change/);
+    const refused=await runCandidate(['lock','owned.ts','--token',peer.token],options);
+    assert.equal(refused.code,1);assert.match(refused.lines.join('\n'),/^CONFLICT:/m);
+    assert.deepEqual(fs.readFileSync(path.join(f.root,'owned.ts')),before);
+    assert.equal(app.store.listLocks().length,1);
+    assert.equal((await runCandidate(['unlock',grant.lock.id,'--token',owner.token],options)).code,0);
+    const held=app.store.acquireLock({agentId:peer.id,paths:['held.ts']}).lock;
+    const partial=await runCandidate(['lock','owned.ts','held.ts','--partial','--token',owner.token],options);
+    assert.equal(partial.code,1);assert.deepEqual(partial.results.map(r=>r.status),['acquired','conflict']);
+    assert.doesNotMatch(partial.lines.join('\n').split('NOT ACQUIRED')[0],/conflict/i);
+    assert.match(partial.lines.join('\n'),/^CONFLICT:/m);
+    assert.ok(app.store.listLocks().some(lock=>lock.id===held.id));
+  }finally{await app.close();}
+});
+
 // WF-G260: the recoverable baseline must be current dirty bytes, not Git HEAD.
 // All corruption and restoration in this test stay in a disposable repository.
 test('WF-G260: a granted file lock records current bytes and restores only its reviewed target',async()=>{
@@ -1387,7 +1457,7 @@ test('WF-G212: lock advice identifies only added tracking text and states its ev
   const hint = dirtyInWorktree(['tracked.ts'], f.root, { lockGranted: true })[0];
   assert.match(hint, /added sweep-format tracking-marker text only versus HEAD after line-ending normalization/);
   assert.match(hint, /2 line\(s\), task citation\(s\) agora-3098, agora-4fa0\.62/);
-  assert.match(hint, /granted this lock without a conflicting active lock, but Git cannot identify who made the change/);
+  assert.match(hint, /granted this lock\. Git cannot identify who made the change/);
   assert.match(hint, /Text comparison does not prove unchanged behavior/);
   assert.doesNotMatch(hint, /sibling's in-flight work|run git diff/);
   assert.deepEqual(fs.readFileSync(path.join(f.root, 'tracked.ts')), before);
@@ -1513,7 +1583,8 @@ test('WF-G129: dirtyInWorktree names files that already differ from HEAD and sta
     assert.ok(hints.every((h) => /Git cannot identify who made the change/.test(h)), hints.join('\n'));
     assert.ok(hints.every((h) => !/sibling's in-flight work/.test(h)), hints.join('\n'));
     const granted = dirtyInWorktree(['dirty.ts'], root, { lockGranted: true });
-    assert.match(granted[0], /granted this lock without a conflicting active lock/);
+    assert.match(granted[0], /granted this lock\./);
+    assert.doesNotMatch(granted[0], /conflict/i);
     assert.doesNotMatch(granted[0], /sibling's in-flight work/);
     // WF-G238: age is evidence, not an authorship claim. A days-old deferral
     // should not read as if a live sibling were editing the file right now.

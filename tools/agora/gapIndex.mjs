@@ -20,9 +20,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CLIENT_REPO_ROOT } from './client-root.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
-const REPO_ROOT = path.resolve(path.dirname(__filename), '..', '..');
+// Immutable copies retain the publisher-recorded checkout, not their cache path.
+const REPO_ROOT = CLIENT_REPO_ROOT;
 
 /** Statuses that mean "this gap still needs work" per the tracker convention
  *  (PROJECT_TRACKER.md status vocabulary + GAPS.md allowed_statuses). */
@@ -196,6 +198,52 @@ export function isDividerRow(cells) {
   return cells.every((c) => /^:?-{1,}:?$/.test(c) || c === '');
 }
 
+// WF-G367: this existing living-project format has no status column. Keep
+// its full finding as evidence and expose where the derived status came from.
+// Unknown prose needs review; words such as "verified" never imply closure.
+export function registryColumns(cells) {
+  if (cells.map(normHeader).join('|') === 'id|finding|evidence|nextaction') {
+    return { id: 0, gap: 1, evidence: 2, nextAction: 3, compactFinding: true };
+  }
+  return mapColumns(cells);
+}
+
+const COMPACT_STATUSES = new Set([...OPEN_STATUSES, ...CLOSED_STATUSES]);
+const FINDING_PREFIX = new RegExp('^(bounded\\s+resolved|partial|in[_ -]progress|needs[_ -]validation|'
+  + [...COMPACT_STATUSES].map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
+  + ')(?=:|\\s+-\\s|$|\\s+for\\s)', 'i');
+
+export function findingStatus(finding) {
+  const match = FINDING_PREFIX.exec(finding.trim());
+  if (!match) return { status: 'untriaged', statusSource: { kind: 'unspecified-finding', marker: '' } };
+  const marker = match[1];
+  const status = /^(?:bounded\s+)?resolved$/i.test(marker) ? 'resolved'
+    : /^partial$/i.test(marker) ? 'in_progress'
+    : COMPACT_STATUSES.has(marker.toLowerCase()) ? marker.toLowerCase() : marker.toLowerCase().replace(/[ -]/g, '_');
+  return { status, statusSource: { kind: 'finding-prefix', marker } };
+}
+
+// A compact status is a visible prefix, never a hidden second status store.
+// Replace only that prefix; the rest of the authored finding stays intact.
+export function withFindingStatus(finding, status) {
+  if (typeof status !== 'string' || !COMPACT_STATUSES.has(status.toLowerCase())) throw new Error('unsupported compact finding status');
+  const value = String(finding).trim(), marker = findingStatus(value).statusSource.marker;
+  return marker ? status.toUpperCase() + value.slice(marker.length) : `${status.toUpperCase()}: ${value}`;
+}
+
+export function registryCellText(value, fallback = '—') {
+  const text = String(value ?? '').replace(/\r?\n+/g, ' ').replace(/\|/g, '&#124;').trim();
+  return text || fallback;
+}
+
+// Unchanged cells must retain their raw escaped pipes and spacing. Rejoining
+// parsed cells would turn a historical escaped pipe into an extra column.
+export function replaceRegistryCells(line, replacements) {
+  const parts = line.split(/(?<!\\)\|/), offset = /^\s*\|/.test(line) ? 1 : 0;
+  for (const [index, value] of Object.entries(replacements)) parts[Number(index) + offset] = ` ${value} `;
+  return parts.join('|');
+}
+
 /** Parse one GAPS.md's registry table into row objects. */
 export function parseGapsMarkdown(md) {
   return parseGapsMarkdownWithWarnings(md).rows;
@@ -259,8 +307,8 @@ export function parseGapsMarkdownWithWarnings(md) {
         const nextIsRow = /^\s*\|/.test(next) && next.includes('|');
         if (j > i && nextIsRow) {
           const nextCells = splitRow(next);
-          const nextHeader = mapColumns(nextCells);
-          const looksLikeHeader = nextHeader.id !== undefined && nextHeader.status !== undefined;
+          const nextHeader = registryColumns(nextCells);
+          const looksLikeHeader = nextHeader.id !== undefined && (nextHeader.status !== undefined || nextHeader.compactFinding);
           if (!looksLikeHeader && !isDividerRow(nextCells) && nextCells.length === colCount) {
             warnings.push(`registry table split by ${j - i} blank line(s); rows resume at line ${j + 1}`);
             i = j - 1; // the for-loop increment lands on the resumed row
@@ -276,8 +324,8 @@ export function parseGapsMarkdownWithWarnings(md) {
     const cells = splitRow(line);
     if (!cols) {
       // Looking for the header row of a registry table.
-      const candidate = mapColumns(cells);
-      if (candidate.id !== undefined && candidate.status !== undefined) {
+      const candidate = registryColumns(cells);
+      if (candidate.id !== undefined && (candidate.status !== undefined || candidate.compactFinding)) {
         cols = candidate;
         colCount = cells.length;
         lastValidCols = { ...candidate, colCount };
@@ -291,7 +339,8 @@ export function parseGapsMarkdownWithWarnings(md) {
       const looksLikeGapId = /^[A-Z]{2,}(?:-[A-Za-z0-9_-]+|\b)/.test(firstCell);
       const isKnownStatus = OPEN_STATUSES.has(secondCell) || CLOSED_STATUSES.has(secondCell);
 
-      if (lastValidCols && cells.length === lastValidCols.colCount && looksLikeGapId && isKnownStatus) {
+      if (lastValidCols && cells.length === lastValidCols.colCount && looksLikeGapId
+          && (isKnownStatus || (lastValidCols.compactFinding && /^[A-Z]{2,}-[A-Za-z0-9_-]+$/.test(firstCell)))) {
         cols = lastValidCols;
         colCount = lastValidCols.colCount;
         inTable = true;
@@ -309,6 +358,10 @@ export function parseGapsMarkdownWithWarnings(md) {
     }
 
     if (isDividerRow(cells)) continue;
+    if (cols.compactFinding && (cells.length !== colCount || !/^[A-Z]{2,}-[A-Za-z0-9_-]+$/.test(cells[cols.id] || ''))) {
+      parseFailures.push({ line: i + 1, raw: line.trim(), id: cells[cols.id] || '', reason: 'malformed compact finding row; expected ID / Finding / Evidence / Next action' });
+      continue;
+    }
     const get = (key) => (cols[key] !== undefined ? cells[cols[key]] || '' : '');
     const id = get('id');
     if (!id || normHeader(id) === 'gapid') continue;
@@ -326,6 +379,7 @@ export function parseGapsMarkdownWithWarnings(md) {
       gap: get('gap'),
       evidence: get('evidence'),
       nextAction: get('nextAction'),
+      ...(cols.compactFinding ? findingStatus(get('gap')) : {}),
     });
   }
   return { rows, warnings, parseFailures };
@@ -395,6 +449,37 @@ export function indexGaps({ root, openOnly = false, onError, onWarning, onParseF
 export function updateGapRow(file, gapId, { status, appendEvidence } = {}) {
   const raw = fs.readFileSync(file, 'utf8');
   const lines = raw.split(/\r?\n/);
+  // The original reconcile API remains boolean-returning. Its compact path
+  // shares the visible marker rules and preserves every untouched raw cell.
+  let scan = null;
+  const matches = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!/^\s*\|/.test(line)) { if (line.trim()) scan = null; continue; }
+    const cells = splitRow(line), header = registryColumns(cells);
+    if (header.id !== undefined && (header.status !== undefined || header.compactFinding)) { scan = header; continue; }
+    if (scan && !isDividerRow(cells) && cells[scan.id] === gapId) matches.push({ index: i, cols: scan });
+  }
+  const compact = matches.find(match => match.cols.compactFinding);
+  if (compact) {
+    if (matches.length !== 1) throw new Error('ambiguous duplicate compact gap ID');
+    if (parseGapsMarkdownWithWarnings(raw).parseFailures.length) throw new Error('malformed compact registry; no write was performed');
+    if (raw.includes('\r\n') && raw.replaceAll('\r\n', '').includes('\n')) throw new Error('mixed compact registry line endings require owner review');
+    for (let i = 0; i < lines.length; i++) {
+      if (/^\s*\|/.test(lines[i]) && registryColumns(splitRow(lines[i])).compactFinding
+        && (!/^\s*\|/.test(lines[i + 1] || '') || !isDividerRow(splitRow(lines[i + 1])))) throw new Error('compact registry header needs its divider before writing');
+    }
+    const { index, cols } = compact, parts = lines[index].split(/(?<!\\)\|/), replacements = {};
+    if (splitRow(lines[index]).length !== 4) throw new Error('malformed compact target row; no write was performed');
+    if (status) replacements[cols.gap] = withFindingStatus(parts[cols.gap + 1].trim(), status);
+    if (appendEvidence) {
+      const prior = parts[cols.evidence + 1].trim(), proof = registryCellText(appendEvidence);
+      replacements[cols.evidence] = prior && prior !== '—' ? `${prior}; ${proof}` : proof;
+    }
+    lines[index] = replaceRegistryCells(lines[index], replacements);
+    fs.writeFileSync(file, lines.join(raw.includes('\r\n') ? '\r\n' : '\n'));
+    return true;
+  }
   let cols = null;
   let changed = false;
   for (let i = 0; i < lines.length; i++) {

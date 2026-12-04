@@ -43,6 +43,7 @@ export function createEmptyState() {
   return {
     aliases: new Map(),
     agents: new Map(),
+    environments: new Map(),
     locks: new Map(),
     reservations: new Map(),
     reservationSeq: 0,
@@ -145,6 +146,9 @@ export function createStateHelpers(state) {
 /** The reducers, keyed by event type, over one state object. */
 export function createReducers(state, { canonicalId, getTask, getCampaign, touchCampaign, mergeRetraceFiles, lockTokensForAgent }) {
   const reducers = {
+    'environment.put'(p) {
+      state.environments.set(p.environment.id, structuredClone(p.environment));
+    },
     'agent.register'(p) {
       state.agents.set(p.agent.id, { ...p.agent });
     },
@@ -558,6 +562,7 @@ export function loadSnapshotInto(state, snap) {
     state.seq = snap.lastSeq || 0;
     state.messageSeq = snap.messageSeq || 0;
     for (const a of snap.agents || []) state.agents.set(a.id, a);
+    for (const environment of snap.environments || []) state.environments.set(environment.id, environment);
     for (const l of snap.locks || []) state.locks.set(l.id, l);
     for (const r of snap.reservations || []) state.reservations.set(r.id, r);
     state.reservationSeq = snap.reservationSeq || Math.max(0, ...[...state.reservations.values()].map((r) => r.queueSeq || 0));

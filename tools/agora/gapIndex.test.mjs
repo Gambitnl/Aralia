@@ -39,6 +39,68 @@ Some prose the parser must ignore.
 | x | y | z | w |
 `;
 
+const COMPACT = `| ID | Finding | Evidence | Next action |
+| --- | --- | --- | --- |
+| GF-G21 | Household facts verified; full stories open | exact source \\| retained | qualify normal play |
+| GF-G22 | Resolved: completed rest no longer reopens | native receipt | preserve wider goal |
+| GF-G23 | OPEN: routines remain incomplete | source | finish |
+| GF-G24 | PARTIAL: preparation retained | source | finish replay |
+| GF-G25 | Bounded resolved: a narrow defect | receipt | retain broader work |
+`;
+
+test('WF-G367 indexes compact findings without guessing legacy completion', () => {
+  const parsed = parseGapsMarkdownWithWarnings(COMPACT);
+  assert.deepEqual(parsed.parseFailures, []);
+  assert.equal(parsed.rows.length, 5);
+  assert.deepEqual(parsed.rows.map(r => r.status), ['untriaged', 'resolved', 'open', 'in_progress', 'resolved']);
+  assert.equal(parsed.rows[0].gap, 'Household facts verified; full stories open');
+  assert.equal(parsed.rows[0].evidence, 'exact source | retained');
+  assert.equal(parsed.rows[0].nextAction, 'qualify normal play');
+  assert.deepEqual(parsed.rows[0].statusSource, { kind: 'unspecified-finding', marker: '' });
+  assert.deepEqual(parsed.rows[1].statusSource, { kind: 'finding-prefix', marker: 'Resolved' });
+  assert.equal(OPEN_STATUSES.has(parsed.rows[0].status), true);
+});
+
+test('WF-G367 ordinary words and hyphenated prose are not explicit status markers', () => {
+  const findings = ['Resolved-looking output still lacks native proof', 'Resolved labels do not prove delivery', 'Open the door before testing', 'Partially verified in tests'];
+  const md = '| ID | Finding | Evidence | Next action |\n|---|---|---|---|\n'
+    + findings.map((finding, i) => `| GF-G${i + 1} | ${finding} | fixture only | qualify native behavior |`).join('\n');
+  assert.deepEqual(parseGapsMarkdown(md).map(r => r.status), findings.map(() => 'untriaged'));
+  const explicit = md.replace(findings[0], 'Resolved - bounded observed defect').replace(findings[1], 'RESOLVED for one observed emission; wider goal open');
+  assert.deepEqual(parseGapsMarkdown(explicit).slice(0, 2).map(r => r.status), ['resolved', 'resolved']);
+});
+
+test('WF-G367 compact tables retain archive boundaries and malformed-row diagnostics', () => {
+  const parsed = parseGapsMarkdownWithWarnings(COMPACT + `
+| GF-G26 | OPEN: missing cells | evidence |
+
+## Resolved (archive)
+${COMPACT.replaceAll('GF-G', 'OLD-G')}
+## Current
+${COMPACT.replaceAll('GF-G', 'NEW-G')}`);
+  assert.equal(parsed.rows.length, 10);
+  assert.equal(parsed.rows.some(r => r.id.startsWith('OLD-G')), false);
+  assert.equal(parsed.parseFailures.length, 1);
+  assert.equal(parsed.parseFailures[0].id, 'GF-G26');
+});
+
+test('WF-G367 current gameplay compact registry preserves every ID and cell without changing source', () => {
+  const file = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs', 'projects', 'gameplay-flow', 'GAPS.md');
+  const raw = fs.readFileSync(file);
+  const expected = raw.toString('utf8').split(/\r?\n/).filter(l => /^\s*\|/.test(l)).map(splitRow)
+    .filter(c => c.length === 4 && /^GF-G\d+$/.test(c[0]));
+  assert.ok(expected.length >= 90);
+  const parsed = parseGapsMarkdownWithWarnings(raw.toString('utf8'));
+  assert.deepEqual(parsed.parseFailures, []);
+  for (const [id, finding, evidence, next] of expected) {
+    const row = parsed.rows.find(r => r.id === id);
+    assert.ok(row, id);
+    assert.equal(row.gap, finding); assert.equal(row.evidence, evidence); assert.equal(row.nextAction, next);
+  }
+  assert.equal(new Set(parsed.rows.map(r => r.id)).size, parsed.rows.length);
+  assert.deepEqual(fs.readFileSync(file), raw);
+});
+
 test('WF-G259 pending_restart is an open, declared workflow status', () => {
   assert.equal(OPEN_STATUSES.has('pending_restart'), true);
   const workflowFile = path.join(path.dirname(fileURLToPath(import.meta.url)), 'WORKFLOW_GAPS.md');

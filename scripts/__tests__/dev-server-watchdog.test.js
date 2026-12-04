@@ -28,6 +28,7 @@ const {
   STATUS_HEALTHY,
   STATUS_LIVENESS_FAILURE,
   appendEvidence,
+  decodeViteRawModule,
   launchOwnedViteChild,
   probeDevServer,
   restartOwnedViteChild,
@@ -36,6 +37,21 @@ const {
 const repoRoot = path.resolve(import.meta.dirname, '../..');
 const modulePath = 'scripts/__tests__/dev-server-watchdog.test.js';
 const openServers = [];
+
+describe('Vite raw literal decoding',()=>{
+  it('decodes the static template format actually served for CRLF source',()=>{
+    const body='export default `first\\r\nsecond\\`third\\${kept}`;';
+    expect(decodeViteRawModule(body)).toBe('first\r\nsecond`third${kept}');
+  });
+  it('refuses template interpolation rather than evaluating an expression',()=>{
+    expect(()=>decodeViteRawModule('export default `before${(()=>{throw Error("must not execute")})()}after`;'))
+      .toThrow(/interpolation/);
+    expect(()=>decodeViteRawModule('export default `before\\\\${expression}after`;')).toThrow(/interpolation/);
+  });
+  it('does not mistake an escaped final backtick for a terminated literal',()=>{
+    expect(()=>decodeViteRawModule('export default `unterminated\\`;')).toThrow(/did not terminate/);
+  });
+});
 
 async function listen(server) {
   openServers.push(server);
@@ -115,6 +131,19 @@ describe('probeDevServer', () => {
 
     expect(result.ok).toBe(true);
     expect(result.status).toBe(STATUS_HEALTHY);
+    expect(result.freshness.actualHash).toBe(result.freshness.expectedHash);
+  });
+
+  it('matches fresh source when Vite emits a static template wrapper', async () => {
+    const source=readFileSync(path.join(repoRoot,modulePath),'utf8');
+    const encoded=source.replaceAll('\\','\\\\').replaceAll('`','\\`').replaceAll('${','\\${').replaceAll('\r','\\r');
+    const server=createServer((request,response)=>{
+      response.writeHead(200,{'Content-Type':'application/javascript'});
+      response.end(request.url.includes('raw')?'export default `'+encoded+'`;':'<title>Mock Vite</title>');
+    });
+    const port=await listen(server);
+    const result=await probeDevServer({baseUrl:`http://127.0.0.1:${port}/Aralia/`,modulePath,repoRoot,timeoutMs:500});
+    expect(result.ok).toBe(true);expect(result.status).toBe(STATUS_HEALTHY);
     expect(result.freshness.actualHash).toBe(result.freshness.expectedHash);
   });
 

@@ -8,13 +8,14 @@
 // Node's built-in runner launches the real CLI and uses disposable filesystem
 // fixtures, so no project test framework or shared Plan Map is involved.
 // ============================================================================
-import { test } from 'node:test';
+import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 
 /**
  * This file proves that the Plan Map capture command changes only the requested
@@ -36,6 +37,24 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tool = path.join(here, 'planmap-add.mjs');
+let guardWorker, guardEnv, guardControl, guardHome;
+
+// Synchronous CLI children need an independent fixture HTTP loop. This is a
+// real authenticated lease response, not an environment switch that skips it.
+before(async () => {
+  guardHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pmadd-guard-'));
+  guardControl = path.join(guardHome, 'control.json'); fs.writeFileSync(guardControl, '{}');
+  guardWorker = new Worker(`const {parentPort,workerData}=require('node:worker_threads');const fs=require('node:fs');const http=require('node:http');
+    const owner='11111111-1111-4111-8111-111111111111';
+    const server=http.createServer((req,res)=>{res.setHeader('Content-Type','application/json');if(req.headers.authorization!=='Bearer fixture-guard'){res.writeHead(401);return res.end('{}');}
+      const data=JSON.parse(fs.readFileSync(workerData.control,'utf8'));const value=req.url==='/agents/me'?{agent:{id:owner,sessionId:'fixture-session'}}:{locks:[{id:'33333333-3333-4333-8333-333333333333',agentId:owner,paths:[data.file],globs:[],createdAt:1,expiresAt:Date.now()+60000}]};res.end(JSON.stringify(value));});
+    server.listen(0,'127.0.0.1',()=>parentPort.postMessage(server.address().port));`, { eval: true, workerData: { control: guardControl } });
+  const port = await new Promise((resolve, reject) => { guardWorker.once('message', resolve); guardWorker.once('error', reject); });
+  const base = `http://127.0.0.1:${port}`;
+  fs.writeFileSync(path.join(guardHome, 'client-identity.fixture.json'), JSON.stringify({ [base]: { agentId: '11111111-1111-4111-8111-111111111111', token: 'fixture-guard', sessionId: 'fixture-session' } }));
+  guardEnv = { ...process.env, AGORA_DIR: guardHome, AGORA_AGENT_ID: 'fixture', AGORA_SESSION_ID: 'fixture-session', AGORA_URL: base };
+});
+after(async () => { if (guardWorker) await guardWorker.terminate(); if (guardHome) fs.rmSync(guardHome, { recursive: true, force: true }); });
 
 // Build the smallest valid map that supports topic, feature, and status edits.
 // `indent` is the JSON.stringify indent this fixture is WRITTEN with, so a test
@@ -63,11 +82,13 @@ const mkMap = (indent = 2) => {
 // Launch the production command against a fixture. Validation is skipped by
 // default unless a test is specifically proving the validator boundary.
 const run = (file, extra, opts = {}) => {
+  fs.writeFileSync(guardControl, JSON.stringify({ file }));
   const args = ['--file', file, ...(opts.validate ? [] : ['--no-validate']), ...extra];
   try {
     const output = execFileSync(process.execPath, [tool, ...args], {
       encoding: 'utf8',
       stdio: 'pipe',
+      env: guardEnv,
     });
     return { code: 0, output };
   } catch (err) {

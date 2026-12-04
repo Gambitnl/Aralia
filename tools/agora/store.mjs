@@ -14,6 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { createEnvironmentRegistry } from './environment-registry.mjs';
 import {fileURLToPath} from 'node:url';
 import {taskReferenceFreshness} from './taskFreshness.mjs';
 
@@ -698,6 +699,7 @@ export function createStore({
     // has to keep resolving, or that record silently becomes wrong.
     aliases: new Map(), // formerId -> canonical id
     agents: new Map(), // id -> Agent (raw stored fields)
+    environments: new Map(), // durable declarations, shared use and evidence
     locks: new Map(), // id -> Lock
     reservations: new Map(), // id -> Reservation, FIFO dibs for future lock access
     reservationSeq: 0, // last assigned reservation queue number
@@ -925,6 +927,7 @@ export function createStore({
       lastSeq: state.seq,
       messageSeq: state.messageSeq,
       agents: [...state.agents.values()],
+      environments: [...state.environments.values()],
       locks: [...state.locks.values()],
       reservations: [...state.reservations.values()],
       reservationSeq: state.reservationSeq,
@@ -3580,7 +3583,10 @@ export function createStore({
     subscribers.clear();
   }
 
+  const environments = createEnvironmentRegistry({ state, emit, now, randomId: () => crypto.randomUUID() });
   return {
+    listEnvironments: environments.list,
+    mutateEnvironment: environments.mutate,
     // presence
     registerAgent,
     retireAgent,

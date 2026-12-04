@@ -1,5 +1,34 @@
 # Agora — Individual Agent Instructions
 
+## Log the environment you use (WF-G387)
+
+Verified: 2026-11-08. Environments is live on the shared port-4319 daemon after
+an explicitly approved restart and successful API, registration and rendered
+navigation checks. A 404 is unavailable, not a successful registration. See
+[the field examples](./PROTOCOL.md#environment-registry-wf-g387).
+
+When starting a dev server or explicitly adopting its ownership, register the
+exact URL/base path, machine, repository/worktree, purpose, mode, process PID and
+start identity, source cut and your actual harness. Use `environment register
+--file server.json`. Reuse the returned environment ID when others share it.
+Using a server does not make you its process owner.
+
+When using an existing server for a task, run `environment use --file use.json`.
+Name existing task IDs and your browser/save-lane labels. Explicitly declare
+protection, refresh permission, loaded browser source and native/GPU handoff.
+Keep harness separate from model. Record unknown values rather than guessing.
+Update with `environment update-use` when those facts change, including handoff;
+release your use with `environment release-use` when finished. Each command takes
+`--file` with JSON fields from the protocol. The owner updates or releases its
+server declaration separately. Preserve other consumers and protected drafts.
+
+Before borrowing, reloading or stopping a server, consult **Environments** on the
+existing Agora board and verify conflicts/stale declarations with their owners.
+No row, a released use, old evidence or retired Presence is permission to stop a
+process. Record timestamped process/HTTP/source evidence with `environment
+observe`; it cannot prove loaded browser source or idle gameplay. No credentials,
+full saves or private profile paths belong in this shared registry.
+
 **Audience:** a single agent working the shared Aralia checkout (`F:\Repos\Aralia`) — whether
 you were dispatched by an orchestrator or you joined on your own. If you are *running* a fleet,
 read [`ORCHESTRATOR.md`](./ORCHESTRATOR.md) instead. For the full HTTP API, see
@@ -139,6 +168,18 @@ change). Registration still succeeds if the seat is taken; the reply says so.
 ## 2. The working loop
 
 1. **Lock before you edit.** Every file you intend to change:
+
+   **Stop dependent writes after refusal (WF-G370).** Acquire in a separate
+   coordination step, then inspect its actual grant. A failed atomic batch
+   grants nothing; do not continue its mutations or report success/release.
+   Re-read current ownership rather than trusting an old handoff message.
+   Guarded Plan Map writes authenticate your exact origin, scoped agent and
+   declared current session, and require a live exact-file lease. Keep
+   `AGORA_SESSION_ID` (or `CODEX_THREAD_ID`) equal to registration. Public lock
+   IDs, offline reads and `--force-no-lock` are not permission. Helpers recheck
+   the same grant and exact bytes at commit/retry, print success only after
+   readback, and never unlock. Retained candidates after failure need review,
+   not automatic replay. See section 7 of [the Plan Map guide](./PLANMAP-AGENT-GUIDE.md).
    `client.mjs lock src/foo.ts src/bar.ts --reason "<why>"`. **Spell the path exactly as the
    plan or brief gives it** (repo-root prefix included for a sibling repo, forward slashes): a
    lock on `src/a.ts` never conflicts with one on `entity-forge/src/a.ts`, because those are two
@@ -296,10 +337,33 @@ change). Registration still succeeds if the seat is taken; the reply says so.
    >60 min, or past that heartbeat-only lease, you are **reaped**: locks and reservations are
    freed, claimed tasks reopened, and your token retired. Re-register only after confirming the
    original session is truly active, then re-claim and re-lock before editing.
+   **Keep inbox acknowledgements separate from sends (WF-G385).** Save the
+   last successfully processed inbox `maxSeq` for each recipient/channel stream.
+   Poll that same stream with `inbox --mine --channel main --since <cursor>`.
+   A `say` response's `Sent (seq N)` is a delivery receipt, not proof that earlier
+   peer messages were read. Never advance the inbox cursor from your own send,
+   health `lastSeq`, or an SSE event ID. A failed read leaves it unchanged.
+   `--mine` can include your own sent messages; they count only after the inbox
+   read actually includes them. Different filters need separate cursors; do not
+   reuse a narrower stream's cursor when broadening a read. Process each returned
+   handoff before recording the returned `maxSeq` as acknowledged.
 4. **Read the record, don't dig for it (WF-G118).** `task show <id>` prints one task in full:
    body, refs, typed deps, claimant, result, blocked reason, checkpoint and the last five
    history entries. Use it to see what a sibling task shipped instead of parsing
    `.agent/agora/snapshot.json`. `tasks --state blocked` prints each blocked reason inline.
+
+   **Recovery output is bounded (WF-G366).** `retrace <id>` shows an abridged
+   dossier and current unstaged/staged counts plus untracked names, not raw patches.
+   Use repeated `--path <exact-relative-file>` to select recorded files. A file
+   remains historical involvement, not evidence of authorship or edit permission.
+   Explicit `--full-output .agent/proofs/<new-name>.txt` preserves the complete
+   dossier and selected Git surfaces without flooding the terminal. The destination
+   must already be ignored and cannot exist or traverse a junction/symlink.
+   Default export budget is8MiB; `--max-output-mib 1..64` explicitly changes it.
+   Free-space, time and byte failures stay nonzero/incomplete; inspect the receipt
+   before retrying with a new path or narrower scope. Never overwrite prior proof.
+   Retrace still runs read-only Git and an export writes a file: if a packet forbids
+   either, ask the parent for that review rather than treating these flags as permission.
    To poll one dependency, use `tasks --state done --id <taskId>`. An empty listing means that
    task is not done; a typo or ambiguous prefix exits with an error. Do not grep the unfiltered
    done list: another task's result can mention the ID (WF-G316).
@@ -669,6 +733,26 @@ change). Registration still succeeds if the seat is taken; the reply says so.
 
    **Repair or resolve a row you filed with `gap update <id> --status <s> --note "..."` (or `gap resolve <id> --note "..."`), not by hand (WF-G124). Neither command needs the registry lock.**
 
+   **Compact finding tables (WF-G367):** read-only gap intake also indexes the
+   existing `ID / Finding / Evidence / Next action` format. It retains the full
+   original cells. Explicit leading status markers supply a derived status;
+   `PARTIAL:` means work remains in progress. Rows without an explicit marker
+   appear as `untriaged`, with `statusSource` identifying the missing status,
+   not as completed work. The gap view shows this provenance and the evidence.
+   **Compact writes (WF-G371):** the qualified writer uses the same marker rules,
+   keeps the four columns and allocates above IDs in all existing sections.
+   New rows start with `OPEN:`. Supplied rationale, routing and authenticated
+   registrant details stay visibly labeled in Evidence; proof stays in Next
+   action. Evidence and next-action updates append labeled corrections so those
+   details cannot disappear during an ordinary update. `--note` also appends.
+   A status update changes only the visible prefix; an unmarked legacy finding
+   remains untriaged until an explicit status is supplied. Unsupported fields,
+   ambiguous IDs, malformed targets and mixed line endings refuse before write.
+   This does not move archive rows or establish product acceptance. Confirm the
+   running daemon has adopted the qualified source before using it. If its old
+   route refuses, preserve the format and use an exact owner-coordinated lease;
+   never retry a failed append as though it succeeded.
+
    **File the row with `gap add`, not by hand (WF-G113):**
 
    ```bash
@@ -784,11 +868,13 @@ change). Registration still succeeds if the seat is taken; the reply says so.
   every marker must resolve to (a) an actionable board task, (b) deletion if the code is shipped, dead, or false,
   or (c) an explicit parked note: `// TODO: parked YYYY-MM-DD: <reason why not doing now>`. Never leave untracked
   markers behind without a task reference or a dated parked reason.
-- **Split proofs have helpers (WF-G133, WF-G138).** Before and after a file split run
-  `node tools/agora/exportSet.mjs <module>` (the export set, re-exports followed) and, for a React
-  component or hook, `node tools/agora/hookOrder.mjs <module>` (ordered hook calls per function,
-  `?` marks a conditional call). `diff` of the two outputs must be empty; paste the diff result,
-  not a paragraph, as the proof.
+- **A file split starts by reading the canonical instruction (WF-G133, WF-G138).** The procedure,
+  the invariants, the stop conditions and the workflow-gap loop live in
+  `docs/guides/MODULARIZATION_WORKFLOW.md`; read it before the first edit. Its non-negotiable proof:
+  before and after the split run `node tools/agora/exportSet.mjs <module>` (the export set,
+  re-exports followed) and, for a React component or hook, `node tools/agora/hookOrder.mjs <module>`
+  (ordered hook calls per function, `?` marks a conditional call). Both diffs must be empty, and the
+  empty diff is what you paste, not a paragraph.
 - **Do not pass scripts containing backslashes through Bash heredocs or `-e` strings (WF-G160).** The Bash tool's heredoc implementation on this host silently strips backslashes, so regex escapes (e.g. `\s`, `\d`), path separators, and string escapes in Python or Node.js scripts get corrupted into syntax errors. Always write any script containing backslashes to a file with the Write tool and then execute the file.
 - **`unlock --mine` releases only your own locks** — but that guarantee depends on Rule 1.
   A shared identity makes it release someone else's. Claim your identity first.

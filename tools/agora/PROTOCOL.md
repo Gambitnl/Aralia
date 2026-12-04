@@ -1,5 +1,111 @@
 # Agora — Peer-Agent Coordination Protocol
 
+## Environment registry (WF-G387)
+
+Verified: 2026-11-08. Source/API proof uses a disposable `createAgoraServer`.
+Deployment status: **live on port 4319**, after the user's explicit restart
+approval. The same snapshot/journal and agent identities survived adoption;
+live CLI register/use and the rendered board navigation were verified. A static
+dashboard page alone does not prove API availability. New daemon process:
+PID 28268, creation identity 2026-11-08T12:27:16.4341326Z (historical receipt;
+recheck process identity before any later action). No game server was restarted.
+
+The **Environments** link on the existing board opens
+`/dashboard/environments.html`. The daemon journal owns these records; the view
+does not scrape chat, inspect saves or create another task store.
+
+`GET /environments` returns `{environments, observedAt}`. Each row has an ID,
+exact machine/origin/base path, server owner, process-start identity, source cut,
+mode, consumers, observations and history. Agent identity is copied without
+tokens so records remain readable after retirement. Task titles, campaign and
+state are derived from the current canonical task records. Actual harness is an
+explicit declaration, separate from the model. Unknown is a valid answer.
+
+Authenticated `POST /environments` accepts an `action` and its declaration.
+Supported actions are `register`, `use`, `update-use`, `release-use`,
+`update-server`, `release-server` and `observe`. The CLI uses the same API:
+
+```powershell
+node tools/agora/client.mjs environment register --file server.json
+node tools/agora/client.mjs environment use --file use.json
+node tools/agora/client.mjs environment list
+```
+
+Example **server.json**, supplied by the actual process owner:
+
+```json
+{
+  "machine": "workstation-name",
+  "url": "http://127.0.0.1:5192/Aralia/",
+  "repo": "F:/Repos/Aralia",
+  "purpose": "Tracker verification",
+  "ownership": "owner",
+  "pid": 12345,
+  "processStartedAt": "exact observed process creation identity",
+  "mode": "no-watch",
+  "sourceCut": "reviewed source identity or unknown",
+  "harness": "Codex Desktop"
+}
+```
+
+Use `ownership: "unverified"` for an observed listener whose owner is unknown.
+That never grants ownership to its reporter. If PID/start identity is unavailable,
+leave **both** null. Harness values: `Codex Desktop`, `Codex CLI`, `Claude`,
+`Gemini`, `other`, `unknown`. Mode: `HMR`, `no-watch`, `other`, `unknown`.
+An environment URL has no credentials, query or fragment. Localhost aliases and
+different base paths remain distinct declarations. Same-machine/port records are
+flagged as possible conflicts, including hostname aliases; verify actual socket
+bindings before deciding whether they compete.
+
+Example **use.json**, supplied by each consuming agent (including an owner who
+also uses a browser). Replace the ID and task with actual canonical records:
+
+```json
+{
+  "id": "environment-id-returned-by-register",
+  "taskIds": ["agora-b983"],
+  "harness": "Codex Desktop",
+  "browserLabel": "iab / tab 1",
+  "saveLane": "start selection",
+  "protection": "protected",
+  "refreshPermission": "ask",
+  "handoff": "released",
+  "loadedSource": "unknown",
+  "note": "No native gameplay is active"
+}
+```
+
+`use` creates a consumer; `update-use` changes only the authenticated consumer's
+active declaration. `release-use` accepts `{"id":"environment-id"}` and retains
+its history. Protection: `protected`, `disposable`, `unknown`. Refresh permission:
+`ask`, `allowed`, `forbidden`, `unknown`. Native/GPU handoff: `pending`, `held`,
+`released`, `unknown`. This is a declaration, not an exclusive-lock grant.
+Omitted fields remain unknown; an update preserves existing omitted fields.
+Use non-sensitive labels, never credentials, full saves or private profile paths.
+
+Only the declared owner may `update-server` or `release-server` (same ID and
+changed server fields). Releasing ownership **does not stop the process**. A
+replacement PID/start or source cut advances the revision; older observations
+remain visible as old evidence. A released owner registers a new declaration
+rather than silently taking ownership again.
+
+`observe` records timestamped, reporter-attributed evidence, not a daemon probe:
+`{"id":"environment-id","kind":"process","result":"present","evidence":"PID/start checked with bounded local process inspection"}`.
+Kinds: `process`, `HTTP`, `source`; results: `present`, `absent`, `matching`,
+`different`, `unknown`. Record actual probe details. A response is not proof of
+loaded browser source, idle gameplay or permission to reload.
+
+Declarations older than 30 minutes, or belonging to retired/unavailable agents,
+are stale. Presence activity alone cannot refresh an environment declaration.
+Another consumer cannot refresh the server owner's confirmation. Refresh the
+appropriate declaration during a real handoff or ownership check. Stale,
+released, unregistered and unknown records **never mean stopped or safe to kill**.
+There are no automatic stop, restart, source-refresh, save-cleanup or GPU actions.
+
+Proof: `node --test tools/agora/environment-registry.test.mjs` covers shared use,
+owner authorization, PID reuse, conflicts, protection, freshness, persistence,
+journal replay, HTTP auth, CLI/API behavior and an unavailable older daemon.
+
 **Reference for any agent (or human) sharing the `F:\Repos\Aralia` checkout.**
 Design spec (source of truth): [`docs/superpowers/specs/2026-06-27-agora-agent-coordination-design.md`](../../docs/superpowers/specs/2026-06-27-agora-agent-coordination-design.md)
 **Orchestrating a multi-agent campaign?** Read [`ORCHESTRATOR.md`](./ORCHESTRATOR.md) — the
@@ -181,6 +287,32 @@ file. Public `GET /agents`, SSE payloads, `whoami`, dashboards, and task logs mu
 | DELETE | `/locks/:id` | Bearer | — (query `?force=1`) | `200 { ok: true, waiters[] }` | `404` if not found; `403` if you are not the holder (non-force); `409` if `force=1` but the holder is still online; `401` |
 
 - A lock is `{ id, paths[], globs[], agentId, repo, reason, createdAt, expiresAt, ttlMs }`.
+- **WF-G370: guarded writes need owned authority, not lock-ID possession.**
+  `planmap-add.mjs` and applying `planmap-reconcile.mjs` use GET-only
+  `/agents/me` and `/locks` checks. They authenticate the scoped stored bearer
+  at the exact configured origin and match its saved/declared/live session.
+  One exact named-file grant, at least 10 seconds of headroom, and no live peer
+  overlap are required; unavailable, malformed, ambiguous, expired, directory
+  or glob-only ownership refuses. Public `AGORA_HELD_LOCK` and
+  `--force-no-lock` cannot grant writes. `AGORA_SESSION_ID` or `CODEX_THREAD_ID`
+  declares the current session; no session is guessed from another origin.
+  Each commit/retry rechecks that grant and the original bytes. Refusal exits
+  nonzero, with no mutation-success output or automatic unlock. Unique bounded
+  ignored stages preserve original/candidate evidence on uncertain writes;
+  interrupted in-place fallback may be partial, not rolled back. This is an
+  invariant of these helpers, not stronger daemon exclusion or a universal
+  filesystem transaction. Legacy `checkAgoraLock` remains an advisory query
+  and is explicitly not write authority. Separate acquisition from dependent
+  mutations and inspect the grant before continuing any orchestration batch.
+- **WF-G376: distinguish acquisition from preservation advice.** A successful
+  normal CLI acquisition exits zero and prints `Lock acquired:`; partial mode
+  labels each `ACQUIRED` target and returns nonzero when any target was not
+  acquired. Actual overlap refusals retain `CONFLICT:` and nonzero exit status.
+  Dirty-file advice on a grant says the lock was granted while Git cannot prove
+  authorship; it never describes that grant as conflicting. Consumers must use
+  the exit code and structured per-target status, not grep arbitrary filenames,
+  reasons or warning prose for the substring `conflict`. A mixed partial batch
+  can hold granted targets while still reporting a real refused target.
 - **Creation intent (WF-G279):** the CLI warns on every missing exact target unless
   a never-tracked target is explicitly declared with repeated `--creates <path>`.
   Each declaration must already be a positional lock target. It is local advice,
@@ -1001,6 +1133,31 @@ and it must not be `done`. The task id does not change, because finished
 results and gap rows quote task ids. After the move, `task show` and
 `campaign show` report the same membership.
 
+### Bounded local retrace (WF-G366)
+
+The CLI reads the existing task's recovery dossier without changing board state.
+`retrace <taskId> [--path <exact-relative-file>...]` prints at most16KiB:
+abridged identity/scope/checkpoint/breadcrumbs, unstaged and staged Git counts,
+and untracked names. The structured result retains the original task/dossier.
+Exact file filters must be covered by recorded paths/globs; directory/glob
+coverage uses Git's current indexed/untracked pathspec matching, capped at1MiB.
+An ignored or absent file not named exactly in the dossier may be unverifiable.
+This reports prior
+involvement and never grants editing permission. No raw patch is printed by default.
+
+Optional `--full-output <new ignored checkout file>` writes the complete dossier
+and selected Git patch surfaces, not untracked file contents. Paths outside the
+checkout, junction/symlink parents, nonignored outputs, existing files, protected
+runtime destinations, known Git-tracked/history paths and recorded-file replacement
+are refused, including staged deletions. Default budget
+is8MiB, with an explicit integer `--max-output-mib 1..64`; checked free space must
+cover twice that budget plus16MiB. Git runs without optional index writes,
+external diff/textconv or pager and is limited to5seconds per command; summary
+reads have a64KiB cap. A failed read is unavailable, not clean. Interrupted or
+over-budget exports return nonzero and retain `INCOMPLETE` evidence, never a
+false complete receipt. Local filesystem races/power durability and concurrent
+source changes are not certified by this export.
+
 ### Messaging
 
 | Method | Path | Auth | Body | Success | Errors |
@@ -1012,6 +1169,14 @@ results and gap rows quote task ids. After the move, `task show` and
   `channel` to `"main"` (pre-channel messages count as main).
 - `seq` is a **monotonic per-message cursor**; poll with `?since=<lastSeq>` to get only new
   messages.
+- **WF-G385: acknowledge reads, not sends.** A POST receipt confirms delivery of
+  that one message, not consumption of earlier peer messages. Retain the previous
+  inbox cursor until the same recipient/channel stream returns a successful read
+  and its messages have been processed. Then use that read's `maxSeq`. The mine
+  filter includes own sent messages, but does not acknowledge them before a read.
+  Keep separate cursors when filters differ; health/SSE sequence IDs do not replace
+  a message-read cursor. Failed or malformed CLI inbox responses exit nonzero and
+  supply no next cursor; no automatic retry or hidden acknowledgement is performed.
 - **The command channel is a role-gated control plane.** Only agents registered with
   `role` `orchestrator`, `master`, or `human` may POST with `channel: "command"`; the
   default `worker` role gets `403`. Register a role via `POST /agents/register`
@@ -1458,6 +1623,67 @@ Agora cross-links with the external-agent **cockpit** (`misc/agent_matrix.html` 
 
 Note: the cockpit lives in the **separate** `Aralia-operator-dashboard` repo, so its
 `🏛️ Agora` link edit is committed there, not via Aralia's snapshot.
+
+### Read-only compact finding registries (WF-G367)
+
+`GET /gaps` and `/gaps/view?project=<project>` also read the exact four-column
+`ID / Finding / Evidence / Next action` table used by Gameplay Flow. Every ID
+and full parsed cell remains intact. Existing archive exclusions and explicit
+status-column formats are unchanged. Malformed compact rows produce parser
+diagnostics instead of silently disappearing.
+
+The compact format has no authored status cell. A distinct leading marker such
+as `OPEN:`, `Resolved:`, `Bounded resolved:`, `Resolved - ...` or the existing
+`RESOLVED for ...` supplies the derived status. `PARTIAL:` maps to `in_progress`.
+The API includes `statusSource: { kind: "finding-prefix", marker: "..." }`.
+Unmarked legacy prose is `untriaged` with
+`statusSource: { kind: "unspecified-finding", marker: "" }`; open-only queries
+retain it. Words such as "verified" and "resolved-looking" are not delivery
+proof. The human-readable view shows provenance, evidence and next action.
+This is row-level source interpretation, not semantic acceptance of its claims.
+
+The reader does not rewrite the gameplay registry, change its source statuses
+or add another progress store. A running daemon must adopt the reviewed source
+through its normal owner-controlled publication before it can be called live.
+
+### Compact finding writes (WF-G371)
+
+The qualified `POST /gaps` writer recognizes that same four-column header. It
+appends to the first active registry, not an archive, while allocating beyond
+every existing table ID, including archive IDs. Existing rows and their order
+remain intact. New rows have an explicit `OPEN:` finding. A contradictory
+leading status marker is refused, not silently reinterpreted.
+
+Four columns cannot hold separate routing and provenance cells. The writer
+retains supplied rationale, severity, classification, routing, notes and the
+authenticated registrant handle, UUID, task/thread and date as labeled text in
+Evidence. Next proof is labeled in Next action. These are the owning record's
+existing cells, not another status database. The daemon still supplies creator
+identity from authentication rather than trusting a caller's claimed identity.
+
+For `POST /gaps/:id`, compact Evidence and Next action are append-only: a new
+value becomes a labeled correction after the retained content. `note` also
+appends to Next action. This preserves creator details, earlier receipts and
+proof obligations without trying to infer or delete them from arbitrary prose.
+Finding text and its explicit status can be updated together; a contradictory
+new prefix requires an explicit matching status. A status-only change replaces
+only the marker, preserving the authored remainder and raw escaped cells.
+All existing open/closed status values round-trip; legacy `PARTIAL:` remains an
+alias for `in_progress`. The existing reconcile helper uses these same rules.
+
+Unsupported compact request fields or nonexistent separate columns refuse
+before writing. Duplicate IDs, missing dividers, malformed target rows and
+mixed line endings also require owner review; the writer does not repair them
+implicitly. Successful append/update keeps uniform LF or CRLF. An explicitly
+addressed archive update stays in its archive; it does not move or reactivate a
+record in the live index. The current status-column writer remains unchanged.
+
+The daemon serializes its own gap requests, not external hand edits or writes
+from another process. This is not physical file exclusion, a cross-process
+transaction or semantic certification of the supplied evidence. Unsupported or
+old loaded routes still need an exact coordinated file lease. Shared-service
+adoption and actual product proof remain separate from source/private-fixture
+qualification; no real gameplay record should be created just to test a route.
 
 ### Gap intake — what a row must carry (WF-G205, WF-G200)
 

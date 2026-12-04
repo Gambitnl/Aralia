@@ -134,9 +134,33 @@ node tools/agora/validate-planmap.mjs   # must exit 0
 ```
 It checks required fields/enums, unique ids, every `deps[].id` resolves, every `link` file exists, campaigns resolve, and slug references resolve.
 
-**Identity on every guarded write (WF-G120):** `planmap-add.mjs` checks the Agora lock through `lockGuard.mjs`, which reads the SAME per-agent identity file as `client.mjs`. Prefix it exactly like a client call: `AGORA_AGENT_ID=<your-handle> node tools/agora/planmap-add.mjs ...`. Without the prefix the guard reads no identity and refuses your own lock; the self-service fallback is `AGORA_HELD_LOCK=<lockId>`.
+**Identity on every guarded write (WF-G120, WF-G370):** both `planmap-add.mjs`
+and `planmap-reconcile.mjs --apply` authenticate the same scoped identity file as
+`client.mjs`, against the exact configured Agora origin. Keep `AGORA_AGENT_ID`
+and `AGORA_SESSION_ID` (or `CODEX_THREAD_ID`) equal to your actual registration.
+They require one live exact-file lease owned by that agent/session, with at
+least 10 seconds remaining and no peer overlap. A directory or glob grant is
+not an exact-file grant. Missing identity, an unavailable board, malformed
+ownership, `AGORA_HELD_LOCK` and `--force-no-lock` cannot authorize writes.
 
-**Multi-agent safety:** when other agents are live in the tree, acquire the Agora file lock first — `node tools/agora/client.mjs lock public/planmap/topics.json` — because `topics.json` is a single hot file and concurrent writes clobber (last-write-wins). If you can't lock, prefer the CLI (atomic read-mutate-write) over a raw editor, and re-read immediately before editing.
+**Multi-agent safety:** acquire `public/planmap/topics.json` in a separate
+coordination step and inspect the actual grant before running dependent writes.
+If acquisition fails, stop those writes and any success or release reports;
+coordinate with the holder or reserve the file. Never continue a batch merely
+because its next command can run. These helpers recheck the same grant and
+exact observed bytes before commit and each retry/fallback. Success messages
+and copy-ready refs appear only after readback succeeds. They never unlock.
+
+Candidates use unique ignored staging, not a shared adjacent `.tmp`. Staging
+allows at most 8 MiB per original/candidate file and checks disk headroom for
+the original, candidate and rename payload plus 16 MiB. On an uncertain write,
+the diagnostic names the retained original and candidate directory: inspect
+both and current bytes before any retry. An interrupted in-place Windows
+fallback can be partial; retention is not automatic rollback. Dry reconciliation
+still writes nothing. Locks remain advisory, not physical file exclusion or a
+transaction with arbitrary editors. Other manual scripts must make the same
+fresh ownership and byte checks; this guard does not enforce every filesystem
+write in the checkout.
 
 ---
 

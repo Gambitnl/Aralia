@@ -2,6 +2,18 @@ Agora client — drive the peer-agent coordination daemon.
 
 Usage: node tools/agora/client.mjs <command> [args] [--flags]
 
+Environments (declared server ownership and shared use):
+  environment list
+  environment register --file <declaration.json>
+  environment use --file <use.json>
+  environment update-use --file <use.json>
+  environment release-use --file <id.json>
+  environment update-server --file <server.json>
+  environment release-server --file <id.json>
+  environment observe --file <observation.json>
+  See PROTOCOL.md for exact fields. These commands never start/stop servers,
+  reload browsers, grant GPU access, or discard saves. Release is not stop.
+
 This stable entry uses a published release, never in-progress client source.
 Tooling owners edit client-runtime.mjs, test, then publish with:
   node tools/agora/client-release.mjs publish
@@ -195,9 +207,15 @@ Commands:
                                           tasks --state done --id <taskId> is a safe dependency poll;
                                           --state blocked also prints each blocked reason (WF-G118);
                                           --group-by-category shows optional visual sections by category
-  retrace <taskId>                        recover a reaped worker's trail: prints its dossier
-                                          (identity, durable files, checkpoint, say-tail) plus
-                                          unstaged, staged, and untracked/new Git evidence
+  retrace <taskId> [--path <exact-file>...] [--full-output <new ignored file>]
+          [--max-output-mib <1..64>]       bounded recovery dossier + unstaged/staged counts and
+                                          untracked names; terminal capped at16KiB (WF-G366)
+                                          --path narrows to recorded relative files, not globs;
+                                          full patches require an ignored, new, contained file
+                                          (no junctions). Default export8MiB; checked disk/time
+                                          limits fail explicitly, keeping incomplete evidence.
+                                          Read-only Git and artifact writes need existing permission;
+                                          no automatic restore, task mutation or ownership grant.
 
   gap add --project <p> --gap "..." --evidence "..." --why "..." --next "..." --proof "..."
           --suggested-agent <agents.json key|human-operator>

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Environments | Agora</title>
+  <style>
+    :root { color-scheme:dark; --bg:#0e1117; --surface:#161b22; --border:#3a4456; --text:#e6edf3; --dim:#9aa7b4; --accent:#58a6ff; --amber:#efbc54; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font:14px/1.5 system-ui,sans-serif; }
+    a { color:var(--accent); overflow-wrap:anywhere; }
+    header { padding:16px 24px; border-bottom:1px solid var(--border); display:flex; align-items:center; gap:28px; flex-wrap:wrap; }
+    .brand { color:var(--text); font-size:20px; font-weight:700; text-decoration:none; }
+    nav { display:flex; gap:20px; flex-wrap:wrap; } nav a { text-decoration:none; } nav [aria-current] { border-bottom:2px solid var(--accent); color:var(--text); }
+    main { max-width:1500px; margin:auto; padding:24px; }
+    h1 { font-size:24px; margin:0; } h2 { font-size:18px; margin:0; } h3 { font-size:14px; margin:0 0 8px; }
+    p { margin:8px 0; } .dim, dt { color:var(--dim); } .warning, [data-error] { color:var(--amber); }
+    .toolbar { display:flex; align-items:center; gap:14px; margin:20px 0; flex-wrap:wrap; }
+    input,button { color:inherit; background:var(--surface); border:1px solid var(--border); border-radius:6px; padding:8px 12px; font:inherit; }
+    input { min-width:260px; } button { cursor:pointer; } :focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+    article { border:1px solid var(--border); border-radius:8px; background:var(--surface); padding:16px; margin:14px 0; }
+    article.conflict { border-left:4px solid var(--amber); }
+    .heading { display:flex; gap:14px; align-items:baseline; flex-wrap:wrap; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr)); gap:16px; margin-top:16px; }
+    dl { display:grid; grid-template-columns:110px minmax(0,1fr); gap:4px 12px; margin:8px 0; }
+    dd { margin:0; overflow-wrap:anywhere; } .use { border-top:1px solid var(--border); padding:12px 0; }
+    code { overflow-wrap:anywhere; font-size:12px; } details { border-top:1px solid var(--border); margin-top:10px; padding-top:10px; } summary { cursor:pointer; }
+    pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; } .badge { font-size:12px; padding:3px 7px; border:1px solid var(--border); border-radius:5px; }
+  </style>
+</head>
+<body>
+  <header><a class="brand" href="/">Agora</a><nav aria-label="Dashboard views"><a href="/">Board</a><a href="/dashboard/environments.html" aria-current="page">Environments</a><a href="/dashboard/decisions.html">Decisions</a><a href="/dashboard/wildkin.html">Wildkin</a></nav></header>
+  <main>
+    <h1>Environments</h1>
+    <p class="dim">Which server, which task, which agent and harness. Server ownership and browser use are separate declarations.</p>
+    <p class="warning">A live process is not proof of loaded browser source or permission to reload. Stale and released records never mean safe to stop.</p>
+    <div class="toolbar"><label>Find <input id="filter" type="search" placeholder="Port, task, agent, harness or save lane"></label><label><input id="history" type="checkbox" style="min-width:0"> Show released servers</label><button id="refresh" type="button">Refresh registry</button></div>
+    <p id="status" role="status">Loading registry…</p>
+    <div id="environments"></div>
+    <details><summary>How agents log an environment</summary><p>Use <code>node tools/agora/client.mjs environment register --file server.json</code> when starting or adopting ownership. Use <code>environment use --file use.json</code> when consuming an existing server. Update protection and source declarations as they change; release use when finished.</p><p><a href="/docs/PROTOCOL.md">Field examples and API</a> · <a href="/docs/AGENT.md">Agent lifecycle</a></p><p>No credentials, full saves or profile paths. This view never starts, stops or reloads anything.</p></details>
+  </main>
+  <script type="module" src="/dashboard/environments.mjs"></script>
+</body>
+</html>

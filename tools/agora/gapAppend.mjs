@@ -21,6 +21,8 @@
 // writer and a reader can never drift apart. Columns gapIndex does not name
 // (Why it matters, Next proof, Date, Notes, and GLOBAL_GAPS.md's routing
 // columns) are matched here by the same loose header rule.
+// Compact finding registries reuse their existing four cells: new metadata is
+// visibly labeled, updates retain history, and explicit status stays in Finding.
 //
 // Serialization is the CALLER's job: server.mjs holds a single in-process
 // promise chain around this module so two concurrent POST /gaps requests
@@ -30,10 +32,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { splitRow, isDividerRow, mapColumns, normHeader } from './gapIndex.mjs';
+import { CLIENT_REPO_ROOT } from './client-root.mjs';
+import { splitRow, isDividerRow, registryColumns, normHeader, findingStatus, withFindingStatus,
+  registryCellText as cellText, replaceRegistryCells, parseGapsMarkdownWithWarnings } from './gapIndex.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
-const REPO_ROOT = path.resolve(path.dirname(__filename), '..', '..');
+// Default lookup and source identities must stay in the recorded checkout even
+// when this writer is loaded from an immutable client release directory.
+const REPO_ROOT = CLIENT_REPO_ROOT;
 
 // ---------------------------------------------------------------------------
 // WF-G206 / WF-G180: transient open failures on Windows.
@@ -114,7 +120,7 @@ const EXTRA_COLUMN_KEYS = [
  * any cell gapIndex left unclaimed.
  */
 export function mapAllColumns(headerCells) {
-  const cols = mapColumns(headerCells);
+  const cols = registryColumns(headerCells);
   const taken = new Set(Object.values(cols));
   headerCells.forEach((cell, i) => {
     if (taken.has(i)) return;
@@ -167,8 +173,13 @@ export function findRegistryTable(lines) {
   let colCount = 0;
   let dividerIndex = -1;
   const rowIndexes = [];
+  let archive = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (!cols && /^##\s+/.test(line)) {
+      archive = /^##\s+(?:resolved|legacy|archive)/i.test(line);
+    }
+    if (archive) continue;
     const isRow = /^\s*\|/.test(line) && line.includes('|');
     if (!isRow) {
       if (!cols) continue;
@@ -180,8 +191,8 @@ export function findRegistryTable(lines) {
       const nextIsRow = /^\s*\|/.test(next) && next.includes('|');
       if (j > i && nextIsRow) {
         const nextCells = splitRow(next);
-        const nextHeader = mapColumns(nextCells);
-        const looksLikeHeader = nextHeader.id !== undefined && nextHeader.status !== undefined;
+        const nextHeader = registryColumns(nextCells);
+        const looksLikeHeader = nextHeader.id !== undefined && (nextHeader.status !== undefined || nextHeader.compactFinding);
         if (!looksLikeHeader && !isDividerRow(nextCells) && nextCells.length === colCount) {
           i = j - 1;
           continue;
@@ -191,8 +202,8 @@ export function findRegistryTable(lines) {
     }
     const cells = splitRow(line);
     if (!cols) {
-      const candidate = mapColumns(cells);
-      if (candidate.id !== undefined && candidate.status !== undefined) {
+      const candidate = registryColumns(cells);
+      if (candidate.id !== undefined && (candidate.status !== undefined || candidate.compactFinding)) {
         cols = mapAllColumns(cells);
         headerIndex = i;
         colCount = cells.length;
@@ -203,6 +214,10 @@ export function findRegistryTable(lines) {
     rowIndexes.push(i);
   }
   if (!cols) return null;
+  if (cols.compactFinding && (dividerIndex < 0 || rowIndexes.some(index => {
+    const cells = splitRow(lines[index]);
+    return cells.length !== colCount || !/^[A-Z]{2,}-[A-Za-z0-9_-]+$/.test(cells[cols.id] || '');
+  }))) throw new Error('malformed compact registry; no write was performed');
   return { headerIndex, dividerIndex, cols, colCount, rowIndexes };
 }
 
@@ -268,10 +283,41 @@ export function allGapIds(lines, idColumn = 0) {
   return ids;
 }
 
-/** A cell may not contain a raw pipe or newline — either would break the table. */
-function cellText(value, fallback = '—') {
-  const s = String(value ?? '').replace(/\r?\n+/g, ' ').replace(/\|/g, '&#124;').trim();
-  return s || fallback;
+const COMPACT_EVIDENCE_LABELS = { whyItMatters: 'Why it matters', severity: 'Severity', classification: 'Classification',
+  surface: 'Surface', suggestedAgent: 'Suggested agent', detectedDuring: 'Detected during', notes: 'Notes',
+  registeredBy: 'Registered by', registrantAgentId: 'Registrant ID', registrantTaskId: 'Task/thread', date: 'Date', destination: 'Destination' };
+const COMPACT_EVIDENCE_KEYS = Object.keys(COMPACT_EVIDENCE_LABELS);
+
+function compactInputError(message) {
+  const error = new Error(message); error.code = 'COMPACT_INPUT'; return error;
+}
+
+function checkCompactRegistry(raw) {
+  if (raw.includes('\r\n') && raw.replaceAll('\r\n', '').includes('\n')) throw new Error('mixed compact registry line endings require owner review');
+  if (parseGapsMarkdownWithWarnings(raw).parseFailures.length) throw new Error('malformed compact registry; no write was performed');
+  const lines = raw.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^\s*\|/.test(lines[i]) || !registryColumns(splitRow(lines[i])).compactFinding) continue;
+    if (!/^\s*\|/.test(lines[i + 1] || '') || !isDividerRow(splitRow(lines[i + 1]))) throw new Error('compact registry header needs its divider before writing');
+  }
+}
+
+function compactCreation(values, today) {
+  const supported = new Set(['gap', 'evidence', 'nextAction', 'nextProof', 'status', ...COMPACT_EVIDENCE_KEYS]);
+  for (const key of Object.keys(values)) if (!supported.has(key) && values[key] != null) throw compactInputError(`compact registry cannot retain unsupported field "${key}"`);
+  const status = values.status || 'open', gap = cellText(values.gap);
+  const existing = findingStatus(gap);
+  if (existing.statusSource.marker && existing.status !== status) throw compactInputError('finding prefix contradicts the requested compact status');
+  const evidence = [cellText(values.evidence, '')];
+  // The four-column format has no separate provenance/routing columns. Keep
+  // every supplied detail visibly labeled in its existing evidence cell.
+  for (const key of COMPACT_EVIDENCE_KEYS) {
+    const value = key === 'date' ? today : values[key];
+    if (value != null && String(value).trim()) evidence.push(`${COMPACT_EVIDENCE_LABELS[key]}: ${cellText(value)}`);
+  }
+  const next = [cellText(values.nextAction, '')];
+  if (values.nextProof != null && String(values.nextProof).trim()) next.push('Next proof: ' + cellText(values.nextProof));
+  return { gap: withFindingStatus(gap, status), evidence: evidence.filter(Boolean).join('; ') || '—', nextAction: next.filter(Boolean).join('; ') || '—' };
 }
 
 /**
@@ -283,8 +329,9 @@ function cellText(value, fallback = '—') {
  * registry has a column for but the caller did not supply is filled with the
  * registry convention's em dash, never left blank — a blank cell silently
  * shifts every later column when a row is re-split.
+ * Compact findings retain extra input as labeled evidence/proof in four cells.
  */
-export function appendGapRow(file, values = {}, { repoRoot = REPO_ROOT } = {}) {
+export function appendGapRow(file, values = {}, { repoRoot = REPO_ROOT, unsupportedInput = [] } = {}) {
   const raw = readRegistry(file);
   const eol = detectEol(raw);
   // Split on either EOL and re-join on the file's own, so every untouched line
@@ -301,7 +348,13 @@ export function appendGapRow(file, values = {}, { repoRoot = REPO_ROOT } = {}) {
   // the file now counts, so the next number is ahead of ALL rows, whichever
   // table holds them.
   const existingIds = allGapIds(lines, cols.id);
-  const { id, number } = nextGapId(raw, existingIds);
+  const { id, number, prefix } = nextGapId(raw, existingIds);
+  if (cols.compactFinding) {
+    if (unsupportedInput.length) throw compactInputError('unsupported compact request fields: ' + unsupportedInput.join(', '));
+    checkCompactRegistry(raw);
+    const ownIds = existingIds.filter(id => id.startsWith(prefix));
+    if (new Set(ownIds).size !== ownIds.length) throw new Error('ambiguous duplicate compact gap IDs require owner review');
+  }
 
   const today = values.date || new Date().toISOString().slice(0, 10);
   const byKey = {
@@ -320,9 +373,10 @@ export function appendGapRow(file, values = {}, { repoRoot = REPO_ROOT } = {}) {
   };
 
   const cells = new Array(colCount).fill('—');
+  const compact = cols.compactFinding ? compactCreation(values, today) : null;
   for (const [key, index] of Object.entries(cols)) {
-    if (index === undefined || index >= colCount) continue;
-    cells[index] = cellText(byKey[key]);
+    if (typeof index !== 'number' || index >= colCount) continue;
+    cells[index] = compact && key !== 'id' ? compact[key] : cellText(byKey[key]);
   }
   const row = `| ${cells.join(' | ')} |`;
 
@@ -360,6 +414,47 @@ const UPDATABLE_KEYS = [
   'detectedDuring', 'suspectedOwner', 'routingDecision', 'destination',
 ];
 
+function compactUpdate(raw, lines, lineIndex, cols, wanted, patch) {
+  checkCompactRegistry(raw);
+  if (allGapIds(lines, cols.id).filter(id => id === wanted).length !== 1) throw new Error('ambiguous duplicate compact gap ID; no write was performed');
+  const allowed = new Set(['status', 'gap', 'evidence', 'nextAction', 'note']);
+  for (const [key, value] of Object.entries(patch)) {
+    if (value != null && !allowed.has(key)) throw new Error(`this compact registry has no "${key}" column; update its evidence explicitly`);
+  }
+  const line = lines[lineIndex], cells = splitRow(line), rawCells = line.split(/(?<!\\)\|/);
+  if (cells.length !== 4) throw new Error('malformed compact target row; no write was performed');
+  const getRaw = key => rawCells[cols[key] + 1].trim();
+  const replacements = {}, changed = [];
+  const prior = findingStatus(cells[cols.gap]);
+  const hasGap = patch.gap != null, hasStatus = patch.status != null;
+  if (hasGap || hasStatus) {
+    let finding = hasGap ? cellText(patch.gap) : getRaw('gap');
+    const authored = findingStatus(finding);
+    const desired = hasStatus ? patch.status : prior.statusSource.marker ? prior.status : undefined;
+    if (hasGap && authored.statusSource.marker && authored.status !== desired) throw new Error('finding prefix change needs a matching explicit status');
+    if (desired !== undefined) finding = withFindingStatus(finding, desired);
+    replacements[cols.gap] = finding;
+    if (hasGap) changed.push('gap'); if (hasStatus) changed.push('status');
+  }
+  for (const key of ['evidence', 'nextAction']) {
+    if (patch[key] == null) continue;
+    // These cells also carry provenance, rationale and proof gates. A compact
+    // update adds a labeled correction rather than silently deleting history.
+    const prior = getRaw(key), revised = cellText(patch[key]);
+    const label = key === 'evidence' ? 'Evidence update' : 'Next action update';
+    replacements[cols[key]] = prior && prior !== '—' ? `${prior}; ${label}: ${revised}` : revised;
+    changed.push(key);
+  }
+  if (patch.note != null) {
+    const note = cellText(patch.note, ''); if (!note) throw new Error('compact update note must not be empty');
+    const prior = replacements[cols.nextAction] ?? getRaw('nextAction');
+    replacements[cols.nextAction] = prior && prior !== '—' ? `${prior}; ${note}` : note;
+    changed.push('note');
+  }
+  if (!changed.length) throw new Error('nothing to update: name at least one cell');
+  return { row: replaceRegistryCells(line, replacements), changed };
+}
+
 /**
  * WF-G124 (2026-09-09): rewrite the named cells of ONE existing row, in
  * whichever table of the file holds it, and leave every other byte alone.
@@ -373,7 +468,7 @@ const UPDATABLE_KEYS = [
  * `patch.note` APPENDS to the Notes cell ("; "-joined) so a repair never
  * erases the history a row carries; `patch.notes` replaces the cell outright.
  */
-export function updateGapRow(file, id, patch = {}) {
+export function updateGapRow(file, id, patch = {}, { unsupportedInput = [] } = {}) {
   const wanted = String(id || '').trim();
   if (!wanted) throw new Error('gap id is required');
   const raw = readRegistry(file);
@@ -386,14 +481,20 @@ export function updateGapRow(file, id, patch = {}) {
     if (!/^\s*\|/.test(line)) continue;
     const cells = splitRow(line);
     if (isDividerRow(cells)) continue;
-    const header = mapColumns(cells);
-    if (header.id !== undefined && header.status !== undefined) {
+    const header = registryColumns(cells);
+    if (header.id !== undefined && (header.status !== undefined || header.compactFinding)) {
       cols = mapAllColumns(cells);
       colCount = cells.length;
       continue;
     }
     if (!cols) continue;
     if ((cells[cols.id] || '').trim() !== wanted) continue;
+    if (cols.compactFinding) {
+      if (unsupportedInput.length) throw compactInputError('unsupported compact request fields: ' + unsupportedInput.join(', '));
+      const result = compactUpdate(raw, lines, i, cols, wanted, patch);
+      lines[i] = result.row; writeRegistry(file, lines.join(eol));
+      return { id: wanted, file, row: result.row, line: i + 1, changed: result.changed };
+    }
     const changed = [];
     for (const key of UPDATABLE_KEYS) {
       if (patch[key] === undefined || patch[key] === null) continue;

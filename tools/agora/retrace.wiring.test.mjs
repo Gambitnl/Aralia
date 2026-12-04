@@ -33,6 +33,60 @@ import { run } from './client.mjs';
 // coordination. Publication tests separately prove the stable fleet entry.
 import { run as runCandidate } from './client-runtime.mjs';
 
+test('WF-G366: large retrace is bounded and exact-path full output is opt-in without source changes',async()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'agora-bounded-retrace-'));
+  const git=(...args)=>execFileSync('git',['-c','core.fsmonitor=false',...args],{cwd:root,stdio:'ignore'});
+  const task={id:'agora-large',title:'Large recovery',retrace:{agent:{handle:'old-worker'},files:['a.txt','b.txt'],
+    checkpoint:{did:'preserve the selected intent',next:'review the exact file'},sayTail:[{body:'long breadcrumb '.repeat(20000)}]}};
+  const server=http.createServer((req,res)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify({tasks:[task]}));});
+  try{
+    git('init','-q');git('config','user.email','fixture@example.invalid');git('config','user.name','Fixture');
+    fs.writeFileSync(path.join(root,'.gitignore'),'.agent/\n');
+    for(const p of ['a.txt','b.txt'])fs.writeFileSync(path.join(root,p),'baseline\n');
+    git('add','.');git('commit','-qm','fixture');
+    const a='selected changed line\n'.repeat(12000),b='UNSELECTED_DIFF_SENTINEL\n'.repeat(12000);
+    fs.writeFileSync(path.join(root,'a.txt'),a);fs.writeFileSync(path.join(root,'b.txt'),b);
+    const indexBefore=fs.readFileSync(path.join(root,'.git/index'));
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    const options={repoRoot:root,env:{},baseUrl:'http://127.0.0.1:'+server.address().port};
+    const summary=await runCandidate(['retrace',task.id,'--path','a.txt'],options);
+    assert.equal(summary.code,0,summary.lines.slice(-3).join('\n'));
+    assert.ok(Buffer.byteLength(summary.lines.join('\n'))<=16384,'default terminal output has a hard byte bound');
+    assert.ok(summary.lines.some(line=>line.includes('preserve the selected intent')));
+    assert.equal(fs.existsSync(path.join(root,'.agent')),false,'no artifact is written implicitly');
+    const full=await runCandidate(['retrace',task.id,'--path','a.txt','--full-output','.agent/retrace.txt'],options);
+    assert.equal(full.code,0,full.lines.slice(-3).join('\n'));
+    assert.ok(Buffer.byteLength(full.lines.join('\n'))<=16384);
+    const artifact=fs.readFileSync(path.join(root,'.agent/retrace.txt'),'utf8');
+    assert.match(artifact,/selected changed line/);assert.doesNotMatch(artifact,/UNSELECTED_DIFF_SENTINEL/);
+    assert.match(artifact,/long breadcrumb/);assert.match(artifact,/COMPLETE/);
+    const again=await runCandidate(['retrace',task.id,'--path','a.txt','--full-output','.agent/retrace.txt'],options);
+    assert.equal(again.code,1,'an existing proof is never overwritten');assert.equal(fs.readFileSync(path.join(root,'.agent/retrace.txt'),'utf8'),artifact);
+    assert.equal(fs.readFileSync(path.join(root,'a.txt'),'utf8'),a);assert.equal(fs.readFileSync(path.join(root,'b.txt'),'utf8'),b);
+    assert.deepEqual(fs.readFileSync(path.join(root,'.git/index')),indexBefore);
+  }finally{await new Promise(resolve=>server.close(resolve));assert.equal(path.dirname(root),path.resolve(os.tmpdir()));fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('WF-G366: failed board reads, ambiguous IDs and missing flag values create no artifacts',async()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'agora-retrace-refusal-'));
+  let reply={tasks:[{id:'agora-prefix-a',retrace:{}},{id:'agora-prefix-b',retrace:{}}]},status=200,calls=0;
+  const server=http.createServer((req,res)=>{calls++;res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(reply));});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const options={env:{},repoRoot:root,baseUrl:'http://127.0.0.1:'+server.address().port};
+  try{
+    const ambiguous=await runCandidate(['retrace','agora-prefix','--full-output','.agent/out.txt'],options);
+    assert.equal(ambiguous.code,1);assert.match(ambiguous.lines.join('\n'),/ambiguous/);
+    status=503;reply={error:'fixture unavailable'};
+    const failed=await runCandidate(['retrace','agora-prefix-a','--full-output','.agent/out.txt'],options);
+    assert.equal(failed.code,1);assert.match(failed.lines.join('\n'),/board unavailable/);
+    const before=calls;
+    for(const flags of [['--path'],['--full-output'],['--max-output-mib','8']]){
+      const missing=await runCandidate(['retrace','agora-prefix-a',...flags],options);assert.equal(missing.code,1);
+    }
+    assert.equal(calls,before,'invalid flag shapes fail before the board read');assert.equal(fs.existsSync(path.join(root,'.agent')),false);
+  }finally{await new Promise(resolve=>server.close(resolve));assert.equal(path.dirname(root),path.resolve(os.tmpdir()));fs.rmSync(root,{recursive:true,force:true});}
+});
+
 // ---------------------------------------------------------------------------
 // Test harness: a real server with a controllable clock
 // ---------------------------------------------------------------------------
@@ -101,7 +155,7 @@ function request(method, pathname, { token, body } = {}) {
 // Run a CLI command with a per-agent identity file (so two agents in one
 // checkout do not share a token — the same scoping the real fleet uses).
 function cli(argv, agentId, extra = {}) {
-  return run(argv, {
+  return (argv[0]==='retrace'?runCandidate:run)(argv, {
     env: { AGORA_DIR: clientDir, AGORA_AGENT_ID: agentId, AGORA_PET: 'gf-sd', AGORA_MODEL: 'test-model' },
     baseUrl,
     ...extra,
@@ -269,7 +323,7 @@ test('claiming a reaped task shows the successor flag and retrace prints the dos
   assert.match(claimText, /reaped from doomed/);
   assert.match(claimText, /retrace/);
 
-  // `retrace <id>` prints the full dossier and each scoped Git surface.
+  // `retrace <id>` prints a bounded dossier and each scoped Git summary.
   const rt = await cli(['retrace', id], 'successor');
   assert.equal(rt.code, 0);
   const out = rt.lines.join('\n');
@@ -294,6 +348,7 @@ test('retrace explicitly surfaces staged changes and untracked new files in an i
     execFileSync('git', ['config', 'user.email', 'agora-test@example.invalid'], { cwd: gitDir });
     execFileSync('git', ['config', 'user.name', 'Agora Test'], { cwd: gitDir });
     execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: gitDir });
+    fs.writeFileSync(path.join(gitDir, '.gitignore'), '.agent/\n');
     fs.writeFileSync(path.join(gitDir, 'tracked.txt'), 'base\n');
     execFileSync('git', ['add', 'tracked.txt'], { cwd: gitDir });
     execFileSync('git', ['commit', '--quiet', '-m', 'base'], { cwd: gitDir });
@@ -330,9 +385,12 @@ test('retrace explicitly surfaces staged changes and untracked new files in an i
     const output = retrace.lines.join('\n');
     assert.equal(retrace.code, 0);
     assert.match(output, /staged git diff/);
-    assert.match(output, /\+staged repair/);
+    assert.match(output, /1\s+0\s+tracked\.txt/);
     assert.match(output, /untracked\/new files/);
     assert.match(output, /untracked\.txt/);
+    const exported=await cli(['retrace',id,'--full-output','.agent/staged-recovery.txt'],'staged-reader',{repoRoot:gitDir});
+    assert.equal(exported.code,0,exported.lines.join('\n'));
+    assert.match(fs.readFileSync(path.join(gitDir,'.agent/staged-recovery.txt'),'utf8'),/\+staged repair/);
   } finally {
     fs.rmSync(gitDir, { recursive: true, force: true });
   }

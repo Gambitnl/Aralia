@@ -52,6 +52,38 @@ silently mark missing historical evidence as resolved. The immutable CLI also
 computes this view for an older daemon; source/API behavior is deployed only at
 the next separately authorized daemon restart. Do not restart it for this check.
 
+### Keep inbound acknowledgements separate (WF-G385)
+
+Track the last successfully processed inbox `maxSeq` separately from outbound
+`say` receipts. A peer handoff can arrive between your last poll and your send;
+using the send's sequence as `--since` would skip that unread handoff.
+Health/SSE sequences are not inbox acknowledgements either. Keep one cursor per
+recipient/channel filter. On a failed read keep the previous cursor; after a
+successful read, process the complete response before acknowledging its `maxSeq`.
+The mine filter includes messages you sent as well as received, but only an
+actual read can acknowledge them. Start a separate baseline when changing filters
+instead of silently borrowing a narrower stream's watermark.
+
+### Keep recovery review bounded (WF-G366)
+
+`retrace <task>` defaults to an abridged dossier and Git summaries with at most
+16KiB of terminal text. Use `--path <exact-relative-file>` for one or more files
+covered by the recorded recovery scope. Ambiguous task prefixes and unavailable
+board/Git reads are not evidence that a file is clean. Preserve the existing
+record and actual current bytes before deciding what work to keep.
+
+When full evidence is needed, explicitly request
+`--full-output .agent/proofs/<new-name>.txt`. This includes the full dossier,
+selected staged/unstaged patches and untracked filenames. It does not read the
+contents of untracked files or restore anything. Output must be a new ignored
+checkout file with real parents, not a junction or protected runtime path.
+Exports check free disk space, default to8MiB and allow an explicit
+`--max-output-mib 1..64`; each Git command is limited to5seconds. Summary Git
+reads are limited to64KiB. An exceeded or failed export returns nonzero and
+retains an explicitly incomplete artifact, rather than silently calling it full.
+These are bounded local observations, not an atomic source snapshot or command,
+ownership or restoration permission. Keep a packet's existing limits.
+
 ### Publish client repairs safely
 
 `client.mjs` is the stable entry for both existing worker commands and
@@ -380,6 +412,24 @@ An observation is advisory, not a reservation or edit grant. Workers must still
 re-read locks and acquire their own. Pure `buildPrompt` calls without a supplied
 snapshot explicitly say the lock state is unknown; offline supplied data is not
 labeled live. A lease expiry is not permission to retire a holder or edit its work.
+
+### Stop After Refused Ownership (WF-G370)
+
+Run lock acquisition separately from dependent writes and inspect the actual
+per-target grant. An atomic refusal grants nothing. Stop that mutation branch
+and all success/release claims, even when a later command in the batch could
+run. Coordinate with the current holder; stale handoff messages are not grants.
+
+Existing Plan Map writing helpers authenticate the exact origin, scoped agent
+and declared current session, require one exact live file lease with 10 seconds
+of headroom, and reject peer overlaps. Keep `AGORA_AGENT_ID` and
+`AGORA_SESSION_ID` (or `CODEX_THREAD_ID`) consistent with registration. They
+recheck the same grant and observed bytes at each commit/retry, retain bounded
+original/candidate evidence on uncertain writes, and defer success until exact
+readback. They never acquire or release ownership for you. Offline boards,
+public lock IDs and force flags do not bypass this check. Arbitrary scripts
+still need equivalent checks; this is not universal filesystem enforcement or
+protection against a non-cooperating writer between check and write.
 
 ### Own Changed Union Consumers (WF-G282)
 

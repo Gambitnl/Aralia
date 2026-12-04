@@ -50,6 +50,7 @@ import { validateRegistrationThreadIdentity, validateRegistrationModel } from '.
 import { readAllowedVocabularies } from './gapIndex.mjs';
 import { resolveGapsFile } from './gapAppend.mjs';
 import { CLIENT_REPO_ROOT as REPO_ROOT } from './client-root.mjs';
+import { buildRetraceReport } from './retraceReport.mjs';
 import {captureLockSnapshot,inspectLockSnapshot,restoreLockSnapshot,recoveryLockOverlaps} from './lockSnapshots.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1367,7 +1368,7 @@ export function dirtyInWorktree(
   }
   const out = [];
   const provenanceHint = lockGranted
-    ? 'Agora granted this lock without a conflicting active lock, but Git cannot identify who made the change.'
+    ? 'Agora granted this lock. Git cannot identify who made the change.'
     : 'Git cannot identify who made the change.';
   for (const [root, entries] of groups) {
     const label = root === repoRoot ? '' : ` [${path.basename(root)}]`;
@@ -3363,15 +3364,23 @@ async function cmdTask(out, parsed, env, baseUrl) {
 // ---------------------------------------------------------------------------
 async function cmdRetrace(out, parsed, _env, baseUrl, repoRoot = REPO_ROOT) {
   const wanted = parsed._[0];
-  if (!wanted) {
-    out.log('Usage: retrace <taskId>');
+  const paths=parsed.flags.path===undefined?[]:asArray(parsed.flags.path);
+  const fullOutput=parsed.flags['full-output'];
+  if (!wanted||wanted.length>128||parsed._.length!==1||paths.some(p=>typeof p!=='string')
+    ||(fullOutput!==undefined&&(typeof fullOutput!=='string'||!fullOutput))
+    ||(parsed.flags['max-output-mib']!==undefined&&!fullOutput)) {
+    out.log('Usage: retrace <taskId> [--path <exact-file>...] [--full-output <new ignored file>] [--max-output-mib 1..64]');
     return { code: 1 };
   }
   // Pull the whole board and find the task by full id or short-id prefix — the
   // same forgiving id matching the rest of the CLI uses.
   const r = await api(baseUrl, 'GET', '/tasks');
+  if(r.status!==200||!Array.isArray(r.json?.tasks)){out.log('retrace: task board unavailable; no recovery evidence or output file created');return {code:1};}
   const tasks = (r.json && r.json.tasks) || [];
-  const task = tasks.find((t) => t.id === wanted) || tasks.find((t) => t.id.startsWith(wanted));
+  const matches=tasks.filter(t=>t.id===wanted);
+  if(!matches.length)matches.push(...tasks.filter(t=>t.id.startsWith(wanted)));
+  if(matches.length>1){out.log('retrace: ambiguous task prefix; use an exact task id');return {code:1};}
+  const task = matches[0];
   if (!task) {
     out.log(`retrace: no task matching "${wanted}"`);
     return { code: 1 };
@@ -3384,107 +3393,13 @@ async function cmdRetrace(out, parsed, _env, baseUrl, repoRoot = REPO_ROOT) {
     return { code: 0, task };
   }
 
-  // --- The dossier: who died and what they were doing ---
-  out.log(`retrace ${shortId(task.id)}  "${task.title}"`);
-  const a = rt.agent || {};
-  const reapedWhen = rt.reapedAt ? new Date(rt.reapedAt).toISOString() : 'unknown';
-  out.log(`  reaped:   ${a.handle || 'unknown'}${a.model ? ` (${a.model})` : ''} at ${reapedWhen}`);
-  if (a.role || a.type || a.spawnedBy) {
-    out.log(`  identity: role=${a.role || '-'} type=${a.type || '-'} spawnedBy=${a.spawnedBy || '-'}`);
-  }
-  if (task.reapCount) out.log(`  reapCount: ${task.reapCount}`);
-
-  // Recover both the locks still live at death and the longer-lived task scope.
-  const filesHeld = Array.isArray(rt.filesHeld) ? rt.filesHeld : [];
-  const heldPaths = [];
-  // `filesHeld` is the structured live-lock snapshot at reap. `files` is the
-  // durable union of every lock token and checkpoint file seen during the task,
-  // which remains complete when the shorter lock TTL elapsed before reap.
-  const durableFiles = Array.isArray(rt.files)
-    ? rt.files.filter((file) => typeof file === 'string' && file)
-    : [];
-  const heldPathspecs = [...durableFiles];
-  for (const held of filesHeld) {
-    for (const p of held.paths || []) { heldPaths.push(p); heldPathspecs.push(p); }
-    for (const g of held.globs || []) heldPathspecs.push(g);
-  }
-  if (heldPathspecs.length) {
-    out.log(`  files:     ${[...new Set(heldPathspecs)].join(', ')}`);
-  } else {
-    out.log('  files:     (none recorded)');
-  }
-  const liveHeldPathspecs = filesHeld.flatMap((held) => [...(held.paths || []), ...(held.globs || [])]);
-  if (liveHeldPathspecs.length) {
-    out.log(`  filesHeld: ${liveHeldPathspecs.join(', ')}`);
-  } else {
-    out.log('  filesHeld: (none live at reap; durable files above may come from expired locks or checkpoints)');
-  }
-
-  // Its last checkpoint, if it left one — the clearest signal of intent.
-  if (rt.checkpoint) {
-    const cp = rt.checkpoint;
-    out.log('  checkpoint:');
-    if (cp.did) out.log(`    did:   ${cp.did}`);
-    if (cp.next) out.log(`    next:  ${cp.next}`);
-    if ((cp.files || []).length) out.log(`    files: ${cp.files.join(', ')}`);
-  } else {
-    out.log('  checkpoint: (none left)');
-  }
-
-  // Its `say` breadcrumbs since it claimed the task.
-  const sayTail = Array.isArray(rt.sayTail) ? rt.sayTail : [];
-  if (sayTail.length) {
-    out.log('  sayTail:');
-    for (const m of sayTail) {
-      const when = m.at ? new Date(m.at).toISOString() : '';
-      out.log(`    [${when}] ${m.body || ''}`);
-    }
-  }
-
-  // --- The partial work itself: three live Git views over recovered files ---
-  // Unstaged, staged, and untracked/new work live in different Git surfaces.
-  // Printing each explicitly prevents a clean unstaged diff from hiding a
-  // staged repair or a brand-new file that a successor must preserve.
-  if (heldPathspecs.length) {
-    const pathspecs = [...new Set(heldPathspecs)];
-    const sections = [
-      {
-        title: 'unstaged git diff',
-        args: ['diff', '--', ...pathspecs],
-        empty: 'no unstaged changes in the recovered files',
-      },
-      {
-        title: 'staged git diff',
-        args: ['diff', '--cached', '--', ...pathspecs],
-        empty: 'no staged changes in the recovered files',
-      },
-      {
-        title: 'untracked/new files',
-        args: ['ls-files', '--others', '--exclude-standard', '--', ...pathspecs],
-        empty: 'no untracked/new files in the recovered scope',
-      },
-    ];
-    for (const section of sections) {
-      out.log('');
-      out.log(`  --- ${section.title} -- ${pathspecs.join(' ')} ---`);
-      try {
-        const text = execFileSync('git', section.args, {
-          cwd: repoRoot,
-          encoding: 'utf8',
-          maxBuffer: 32 * 1024 * 1024,
-        });
-        out.log(text.trim() ? text.trimEnd() : `  (${section.empty})`);
-      } catch (e) {
-        // Report each Git surface independently so one failure cannot masquerade
-        // as an entirely clean recovered scope.
-        out.log(`  (${section.title} failed: ${e.message.split('\n')[0]})`);
-      }
-    }
-  }
-
-  out.log('');
-  out.log(`  → decide keep / extend / revert, then: say "resuming ${shortId(task.id)} from ${a.handle || 'prev'}: keeping X, redoing Y"`);
-  return { code: 0, task, retrace: rt, heldPaths };
+  // Preserve the structured dossier/API while replacing unbounded printing.
+  // Artifact failures stay explicit and never trigger a recovery mutation.
+  try{
+    const report=await buildRetraceReport({task,repoRoot,paths,fullOutput,maxOutputMiB:parsed.flags['max-output-mib']===undefined?8:Number(parsed.flags['max-output-mib'])});
+    for(const line of report.lines)out.log(line);
+    return {...report,task,retrace:rt,heldPaths:(rt.filesHeld||[]).flatMap(h=>h.paths||[])};
+  }catch(error){out.log('retrace failed: '+String(error.message).slice(0,1000));return {code:1,task,retrace:rt};}
 }
 
 const STATE_ORDER = ['open', 'claimed', 'in_progress', 'blocked', 'done'];
@@ -4075,6 +3990,7 @@ async function cmdSay(out, parsed, env, baseUrl) {
     const map = await buildAgentMap(baseUrl);
     const chan = r.json.message.channel === 'command' ? ' [command]' : '';
     out.log(`Sent (seq ${r.json.message.seq}) to ${handleFor(map, r.json.message.to)}${chan}`);
+    out.log('Delivery receipt only, not an inbox acknowledgement. Keep your last successful inbox cursor until the next inbox read.');
     return { code: 0, message: r.json.message };
   }
   out.log(`say failed (${r.status}): ${r.json ? r.json.error : r.text}`);
@@ -4094,6 +4010,13 @@ async function cmdInbox(out, parsed, env, baseUrl) {
   }
   const qs = params.length ? `?${params.join('&')}` : '';
   const r = await api(baseUrl, 'GET', `/messages${qs}`, { token });
+  // A rejected/unavailable read has acknowledged nothing. Do not turn an
+  // error-shaped body into a successful empty poll or invent a next cursor.
+  if (r.status !== 200 || !Array.isArray(r.json?.messages)) {
+    const detail = r.status === 200 ? 'invalid message response' : r.json?.error || r.text || 'unavailable';
+    out.log(`inbox failed (${r.status}): ${detail}. Keep the last successfully read cursor; no acknowledgement was made.`);
+    return { code: 1, messages: [] };
+  }
   const messages = (r.json && r.json.messages) || [];
   if (messages.length === 0) {
     out.log('no messages');
@@ -4106,7 +4029,8 @@ async function cmdInbox(out, parsed, env, baseUrl) {
     const toLabel = m.to === 'all' ? 'all' : handleFor(map, m.to);
     out.log(`[${m.seq}] ${clockTime(m.createdAt)}  ${handleFor(map, m.from)} -> ${toLabel}: ${m.body}`);
   }
-  out.log(`(max seq ${maxSeq} — pass --since ${maxSeq} next time)`);
+  out.log(`(max seq ${maxSeq} — pass --since ${maxSeq} next time for this same recipient/channel stream)`);
+  out.log('Advance the cursor only after processing this successful inbox read, never from a Sent receipt or health/SSE sequence.');
   return { code: 0, messages, maxSeq };
 }
 
@@ -4247,6 +4171,31 @@ async function cmdWatch(out, parsed, env, baseUrl, opts = {}) {
     // Expose a stopper for the real CLI's SIGINT handler.
     if (opts.onReady) opts.onReady(() => finish(0));
   });
+}
+
+async function cmdEnvironment(out, parsed, env, baseUrl) {
+  const action = parsed._[0] || 'list';
+  let result;
+  if (action === 'list') result = await api(baseUrl, 'GET', '/environments');
+  else {
+    const token = needToken(out, parsed, env, baseUrl);
+    if (!token) return { code: 1 };
+    let body;
+    try {
+      // A JSON file keeps paths, source identities and protection declarations
+      // literal; no shell-built payload or inferred ownership is necessary.
+      if (!parsed.flags.file) throw new Error('--file <declaration.json> is required');
+      body = JSON.parse(fs.readFileSync(parsed.flags.file, 'utf8'));
+      if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('declaration must be a JSON object');
+    } catch (error) { out.log(error.message); return { code: 1 }; }
+    result = await api(baseUrl, 'POST', '/environments', { token, body: { ...body, action } });
+  }
+  if (result.status !== 200) {
+    out.log(`environment ${action} unavailable (${result.status}): ${result.json?.error || 'daemon may need the Environments upgrade; no declaration confirmed'}`);
+    return { code: 1 };
+  }
+  out.log(JSON.stringify(result.json, null, 2));
+  return { code: 0, ...result.json };
 }
 
 async function cmdHealth(out, parsed, env, baseUrl) {
@@ -4614,6 +4563,9 @@ export async function run(argv, {
         break;
       case 'watch':
         res = await cmdWatch(out, parsed, env, baseUrl, watchOpts || {});
+        break;
+      case 'environment':
+        res = await cmdEnvironment(out, parsed, env, baseUrl);
         break;
       case 'health':
         res = await cmdHealth(out, parsed, env, baseUrl);

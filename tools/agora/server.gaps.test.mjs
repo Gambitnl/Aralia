@@ -50,6 +50,10 @@ const GLOBAL_FIXTURE = [
   '',
 ].join('\r\n');
 
+const COMPACT_FIXTURE = '| ID | Finding | Evidence | Next action |\n|---|---|---|---|\n'
+  + '| GF-G21 | Full stories remain open | exact current evidence | play normal story |\n'
+  + '| GF-G22 | Resolved: bounded rest defect | bounded native receipt | preserve wider goal |\n';
+
 before(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-gaps-server-'));
   repoRoot = path.join(tmpDir, 'repo');
@@ -57,6 +61,11 @@ before(async () => {
   fs.mkdirSync(path.join(repoRoot, 'docs', 'projects'), { recursive: true });
   fs.writeFileSync(path.join(repoRoot, 'tools', 'agora', 'WORKFLOW_GAPS.md'), WORKFLOW_FIXTURE);
   fs.writeFileSync(path.join(repoRoot, 'docs', 'projects', 'GLOBAL_GAPS.md'), GLOBAL_FIXTURE);
+  fs.mkdirSync(path.join(repoRoot, 'docs', 'projects', 'gameplay-flow'), { recursive: true });
+  fs.writeFileSync(path.join(repoRoot, 'docs', 'projects', 'gameplay-flow', 'GAPS.md'), COMPACT_FIXTURE);
+  fs.mkdirSync(path.join(repoRoot, 'docs', 'projects', 'compact-write'), { recursive: true });
+  fs.writeFileSync(path.join(repoRoot, 'docs', 'projects', 'compact-write', 'GAPS.md'), COMPACT_FIXTURE
+    + '\n## Resolved archive\n' + COMPACT_FIXTURE.replaceAll('GF-G21', 'GF-G90').replaceAll('GF-G22', 'GF-G91'));
   app = createAgoraServer({ dir: path.join(tmpDir, 'state'), gapsRepoRoot: repoRoot, seatRosterPath: null });
   await new Promise((resolve) => app.listen(0, resolve));
   port = app.server.address().port;
@@ -105,6 +114,54 @@ async function registerAgent(handle) {
 
 const readWorkflow = () => fs.readFileSync(path.join(repoRoot, 'tools', 'agora', 'WORKFLOW_GAPS.md'), 'utf8');
 const readGlobal = () => fs.readFileSync(path.join(repoRoot, 'docs', 'projects', 'GLOBAL_GAPS.md'), 'utf8');
+
+test('WF-G367 read-only API and view expose compact evidence and explicit status provenance', async () => {
+  const file = path.join(repoRoot, 'docs', 'projects', 'gameplay-flow', 'GAPS.md');
+  const before = fs.readFileSync(file);
+  const all = await request('GET', '/gaps?project=gameplay-flow');
+  assert.equal(all.status, 200); assert.equal(all.json.count, 2);
+  assert.deepEqual(all.json.gaps.map(r => r.id), ['GF-G21', 'GF-G22']);
+  assert.deepEqual(all.json.gaps.map(r => r.status), ['untriaged', 'resolved']);
+  assert.equal(all.json.gaps[0].statusSource.kind, 'unspecified-finding');
+  const open = await request('GET', '/gaps?project=gameplay-flow&open=1');
+  assert.deepEqual(open.json.gaps.map(r => r.id), ['GF-G21']);
+  const view = await request('GET', '/gaps/view?project=gameplay-flow');
+  assert.equal(view.status, 200);
+  for (const text of ['GF-G21', 'exact current evidence', 'play normal story', 'status not explicit', 'finding prefix', 'bounded native receipt']) assert.ok(view.raw.includes(text), text);
+  assert.deepEqual(fs.readFileSync(file), before);
+});
+
+test('WF-G371 serialized compact HTTP intake retains inputs, allocates unique IDs and safely updates one row', async () => {
+  const agent = await registerAgent('compact-writer-fixture');
+  const file = path.join(repoRoot, 'docs', 'projects', 'compact-write', 'GAPS.md');
+  const before = fs.readFileSync(file, 'utf8');
+  const [a, b] = await Promise.all(['alpha', 'beta'].map(name => request('POST', '/gaps', { token: agent.token, body: {
+    project: 'compact-write', gap: 'Unique ' + name, evidence: 'actual input ' + name, why: 'source evidence matters', next: 'verify native behavior', proof: 'exact receipt', suggestedAgent: 'codex',
+  } })));
+  assert.equal(a.status, 201, a.raw); assert.equal(b.status, 201, b.raw);
+  assert.deepEqual(new Set([a.json.id, b.json.id]), new Set(['GF-G92', 'GF-G93']));
+  let after = fs.readFileSync(file, 'utf8');
+  assert.equal(after.replace(a.json.row + '\n', '').replace(b.json.row + '\n', ''), before);
+  const all = (await request('GET', '/gaps?project=compact-write')).json;
+  for (const id of [a.json.id, b.json.id]) {
+    const row = all.gaps.find(r => r.id === id); assert.equal(row.status, 'open');
+    for (const text of ['source evidence matters', 'compact-writer-fixture', agent.id, 'session-compact-writer-fixture', 'codex']) assert.ok(row.evidence.includes(text), text);
+    assert.ok(row.nextAction.includes('exact receipt'));
+  }
+  const updated = await request('POST', '/gaps/' + a.json.id, { token: agent.token, body: { project: 'compact-write', status: 'resolved', note: 'verified bounded fixture' } });
+  assert.equal(updated.status, 200, updated.raw);
+  assert.equal(parseGapsMarkdown(fs.readFileSync(file, 'utf8')).find(r => r.id === a.json.id).status, 'resolved');
+  assert.ok(fs.readFileSync(file, 'utf8').includes(b.json.row));
+  after = fs.readFileSync(file, 'utf8');
+  const refused = await request('POST', '/gaps/' + b.json.id, { token: agent.token, body: { project: 'compact-write', status: 'resolved', severity: 'high' } });
+  assert.equal(refused.status, 400, refused.raw); assert.match(refused.json.error, /no "severity" column/);
+  assert.equal(fs.readFileSync(file, 'utf8'), after);
+  const unknownCreate = await request('POST', '/gaps', { token: agent.token, body: { project: 'compact-write', gap: 'do not lose a supplied field', unsupportedReceipt: 'must survive or refuse' } });
+  assert.equal(unknownCreate.status, 400, unknownCreate.raw);
+  const unknownUpdate = await request('POST', '/gaps/' + b.json.id, { token: agent.token, body: { project: 'compact-write', status: 'resolved', unsupportedReceipt: 'must survive or refuse' } });
+  assert.equal(unknownUpdate.status, 400, unknownUpdate.raw);
+  assert.equal(fs.readFileSync(file, 'utf8'), after);
+});
 
 test('POST /gaps requires a token', async () => {
   const r = await request('POST', '/gaps', { body: { project: 'workflow', gap: 'x' } });

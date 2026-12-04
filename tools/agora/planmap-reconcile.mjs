@@ -23,6 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { reconcileBoardToPlanmap } from './planmap-reconcile-lib.mjs';
+import { guardWriteOrDie, createGuardedStage } from './lockGuard.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..', '..');
@@ -41,7 +42,9 @@ if (!Array.isArray(tasks)) {
   process.exit(1);
 }
 
-const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+// Keep the original bytes: distinct invalid UTF-8 sequences can decode alike.
+const rawBytes = fs.readFileSync(file), raw = rawBytes.toString('utf8');
+const data = JSON.parse(raw);
 
 // WF-G150: the campaigns carry each charter's primary reference, which caps a
 // feature at active until the campaign that exists to deliver it is done.
@@ -77,27 +80,33 @@ if (!changes.length) {
   reportDisconnected();
   process.exit(0);
 }
-console.log(`${apply ? 'applying' : 'DRY RUN —'} ${changes.length} change(s):`);
-for (const c of changes) console.log(`  ${c}`);
 if (apply) {
-  // Locks are advisory — enforce them before the write (2026-07-14 incident).
-  const { guardWriteOrDie } = await import('./lockGuard.mjs');
-  await guardWriteOrDie(path.relative(repo, file).replace(/\\/g, '/'), {
-    toolName: 'planmap-reconcile',
-    force: process.argv.includes('--force-no-lock'),
-  });
-  // Write through a temp file and rename, never straight onto topics.json.
-  // Something keeps a read handle on it (the dev server's watcher over public/
-  // is the prime suspect): opening the target for WRITE fails for seconds at a
-  // time with libuv's UNKNOWN (-4094), while a rename over it succeeds
-  // immediately, because the holder permits delete but not write. Verified
-  // 2026-07-28 — four direct writes in a row failed, one rename went straight
-  // through. planmap-add.mjs has always done it this way; this was the outlier.
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n');
-  fs.renameSync(tmp, file);
-  console.log('written. Re-run validate-planmap.mjs if you also hand-edited.');
+  const options = { toolName: 'planmap-reconcile', force: process.argv.includes('--force-no-lock') };
+  const lease = await guardWriteOrDie(file, options);
+  const text = JSON.stringify(data, null, 2) + '\n';
+  const stage = createGuardedStage(file, rawBytes, text);
+  let attempted = false, committed = false;
+  try {
+    // Reconciliation can run after a refused parent lock or a slow board read.
+    // Neither is permission: authenticate the same current grant at commit.
+    await guardWriteOrDie(file, { ...options, expectedLease: lease, exitOnRefusal: false });
+    if (!fs.readFileSync(file).equals(rawBytes)) throw Object.assign(new Error('source bytes changed; re-read before reconciling'), { code: 'AGORA_OWNED_LEASE_REQUIRED' });
+    attempted = true; fs.renameSync(stage.file, file);
+    if (!fs.readFileSync(file).equals(Buffer.from(text))) throw new Error('write did not read back identically');
+    committed = true;
+    console.log(`applied ${changes.length} change(s):`);
+    for (const c of changes) console.log(`  ${c}`);
+    console.log('written. Re-run validate-planmap.mjs if you also hand-edited.');
+  } catch (error) {
+    if (attempted) { stage.retain(); console.error(`planmap-reconcile: uncertain write; original and candidate retained at ${stage.directory}. Do not retry automatically.`); }
+    console.error(`planmap-reconcile: ${error.message}`); process.exitCode = error.code === 'AGORA_OWNED_LEASE_REQUIRED' ? 2 : 1;
+  } finally {
+    try { stage.cleanup(); }
+    catch (error) { console.error(`planmap-reconcile: ${committed ? 'commit verified, but ' : ''}staging cleanup failed: ${error.message}`); process.exitCode = process.exitCode || 1; }
+  }
 } else {
+  console.log(`DRY RUN — ${changes.length} change(s):`);
+  for (const c of changes) console.log(`  ${c}`);
   console.log('re-run with --apply to write');
 }
 reportDisconnected();

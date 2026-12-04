@@ -271,6 +271,19 @@ export function createAgoraServer({ dir = DEFAULT_DIR, dashboardDir = DASHBOARD_
     };
   }
 
+  // The registry shares the daemon's journal and auth. GET never probes or
+  // touches a game; mutation records the caller's declaration/evidence only.
+  router.get('/environments', async (_req, res) => {
+    sendJson(res, 200, { environments: store.listEnvironments(), observedAt: Date.now() });
+  });
+  router.post('/environments', withAuth(async (req, res, ctx) => {
+    let body;
+    try { body = await readJsonBody(req); }
+    catch (error) { return sendJson(res, 400, { error: error.message }); }
+    const result = store.mutateEnvironment(ctx.agent.id, body.action, body);
+    return sendJson(res, result.ok ? 200 : result.status || 400, result);
+  }));
+
   // ============================== Presence ==============================
   // Pet discovery is open because registration itself is open and now refuses
   // any identity that does not name one of these catalog entries.
@@ -1498,7 +1511,12 @@ export function createAgoraServer({ dir = DEFAULT_DIR, dashboardDir = DASHBOARD_
         registrantTaskId: ctx.agent.sessionId || '',
       };
       try {
-        const result = await serializeGapWrite(() => appendGapRow(file, values, { repoRoot: gapsRepoRoot }));
+        // The compact format packs its supported detail into four cells. Do
+        // not silently discard an extra requested field while claiming success.
+        const accepted = new Set(['project', 'gap', 'evidence', 'why', 'whyItMatters', 'next', 'nextAction', 'proof', 'nextProof',
+          'severity', 'classification', 'surface', 'suggestedAgent', 'detectedDuring', 'notes']);
+        const unsupportedInput = Object.keys(body).filter(key => !accepted.has(key));
+        const result = await serializeGapWrite(() => appendGapRow(file, values, { repoRoot: gapsRepoRoot, unsupportedInput }));
         gapsCache = null; // the index just went stale by our own hand
         return sendJson(res, 201, {
           id: result.id,
@@ -1514,7 +1532,7 @@ export function createAgoraServer({ dir = DEFAULT_DIR, dashboardDir = DASHBOARD_
         if (e && e.transient) {
           return sendJson(res, 503, { error: `gap append could not open the registry: ${e.message}`, retryable: true });
         }
-        return sendJson(res, 500, { error: `gap append failed: ${e.message}` });
+        return sendJson(res, e.code === 'COMPACT_INPUT' ? 400 : 500, { error: `gap append failed: ${e.message}` });
       }
     }),
   );
@@ -1556,7 +1574,9 @@ export function createAgoraServer({ dir = DEFAULT_DIR, dashboardDir = DASHBOARD_
         destination: body.destination,
       };
       try {
-        const result = await serializeGapWrite(() => updateGapRow(file, ctx.params.id, patch));
+        const accepted = new Set(['project', 'why', 'next', 'proof', ...Object.keys(patch)]);
+        const unsupportedInput = Object.keys(body).filter(key => !accepted.has(key));
+        const result = await serializeGapWrite(() => updateGapRow(file, ctx.params.id, patch, { unsupportedInput }));
         gapsCache = null;
         return sendJson(res, 200, {
           id: result.id,
@@ -1597,10 +1617,14 @@ export function createAgoraServer({ dir = DEFAULT_DIR, dashboardDir = DASHBOARD_
     // Build markdown and reuse the doc-page renderer for a consistent look.
     let md = `# Tracker gaps${project ? ` — ${project}` : ''}\n\n${gaps.length} gap(s)${project ? '' : ` across ${byProject.size} project(s)`}. Source: GAPS.md registries on disk.\n`;
     for (const [proj, rows] of [...byProject.entries()].sort()) {
-      md += `\n## ${proj} (${rows.length})\n\n| Gap ID | Status | Severity | Gap | Next action |\n|---|---|---|---|---|\n`;
+      md += `\n## ${proj} (${rows.length})\n\n| Gap ID | Status | Status source | Severity | Gap | Evidence | Next action | Source record |\n|---|---|---|---|---|---|---|---|\n`;
       for (const r of rows) {
         const clean = (s) => String(s || '').replace(/\|/g, '/');
-        md += `| ${clean(r.id)} | ${clean(r.status)} | ${clean(r.severity)} | ${clean(r.gap)} | ${clean(r.nextAction)} |\n`;
+        // Compact finding tables preserve their original prose. Make inferred
+        // status provenance visible instead of presenting it as an authored cell.
+        const provenance = r.statusSource?.kind === 'unspecified-finding' ? 'status not explicit; review needed'
+          : r.statusSource?.kind === 'finding-prefix' ? `finding prefix: ${clean(r.statusSource.marker)}` : 'authored status column';
+        md += `| ${clean(r.id)} | ${clean(r.status)} | ${provenance} | ${clean(r.severity)} | ${clean(r.gap)} | ${clean(r.evidence)} | ${clean(r.nextAction)} | ${clean(r.file)} |\n`;
       }
     }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
