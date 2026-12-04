@@ -4,8 +4,11 @@
 //   node --test "tools/agora/*.test.mjs"
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { validatePlan, loadRegistry, staleConstraints, launchSpec } from './orchestrate.mjs';
-import { diffMatrix, hasDispatchWiring, isWorkerDispatchable, loadOfferings, runMatrixCheck } from './syncAgents.mjs';
+import { diffMatrix, hasDispatchWiring, isWorkerDispatchable, loadOfferings, runMatrixCheck, WORKER_READY } from './syncAgents.mjs';
 
 function planWith(agent) {
   return {
@@ -108,22 +111,45 @@ test('WF-G226: validatePlan rejects a cline packet that owns more than 1 file', 
 });
 
 test('WF-G182: loadOfferings file fallback merges seeded codex and gemini defaults and runMatrixCheck passes', async () => {
-  const loaded = await loadOfferings({
-    url: '',
-    fetchImpl: null,
-  });
-  assert.equal(loaded.live, false);
-  assert.ok(loaded.mtimeIso, 'reports ledger file mtimeIso on fallback');
-  assert.ok(loaded.offerings.some((o) => o.id === 'codex'), 'includes seeded codex offering');
-  assert.ok(loaded.offerings.some((o) => o.id === 'gemini'), 'includes seeded gemini offering');
+  // GG-664: prove the fallback against a disposable ledger. The default path is
+  // ../Aralia-operator-dashboard/.agent/orchestration/agent-offerings.json — a
+  // sibling checkout that only exists on the operator's machine, so CI failed
+  // with ENOENT while a workstation passed by accident.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-offerings-fallback-'));
+  const file = path.join(dir, 'agent-offerings.json');
+  const registry = loadRegistry();
+  // One offering per registered matrixId, carrying the row's own dispatchability
+  // as the dashboard status: the fallback read and the seeded codex/gemini merge
+  // are what this test proves, not the operator's current roster. Codex and
+  // gemini are omitted so the seeded rows are the only source for them.
+  const offerings = Object.entries(registry.agents)
+    .filter(([, def]) => def.matrixId && !['codex', 'gemini'].includes(def.matrixId))
+    .map(([agentId, def]) => ({ id: def.matrixId, name: agentId,
+      dispatchEligibility: { status: isWorkerDispatchable(def) ? WORKER_READY : 'benched', reason: 'GG-664 hermetic fallback fixture' } }));
+  fs.writeFileSync(file, JSON.stringify({ offerings }));
+  try {
+    const loaded = await loadOfferings({
+      url: '',
+      fetchImpl: null,
+      file,
+    });
+    assert.equal(loaded.live, false);
+    assert.equal(loaded.source, file, 'reads the supplied ledger file, not a sibling checkout');
+    assert.ok(loaded.mtimeIso, 'reports ledger file mtimeIso on fallback');
+    assert.ok(loaded.offerings.some((o) => o.id === 'codex'), 'includes seeded codex offering');
+    assert.ok(loaded.offerings.some((o) => o.id === 'gemini'), 'includes seeded gemini offering');
 
-  const logs = [];
-  const exitCode = await runMatrixCheck({
-    loader: async () => loaded,
-    log: (line) => logs.push(line),
-  });
-  assert.equal(exitCode, 0);
-  assert.ok(logs.some((line) => line.includes('FILE FALLBACK, mtime') && line.includes('not a source of truth')));
+    const logs = [];
+    const exitCode = await runMatrixCheck({
+      loader: async () => loaded,
+      log: (line) => logs.push(line),
+    });
+    assert.equal(exitCode, 0, logs.join('\n'));
+    assert.ok(logs.some((line) => line.includes('FILE FALLBACK, mtime') && line.includes('not a source of truth')));
+  } finally {
+    assert.equal(path.dirname(dir), os.tmpdir());
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('registry: freebuff is present but rejected — it is TUI-only, with no headless prompt path', () => {
