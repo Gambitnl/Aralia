@@ -88,8 +88,17 @@ test('agent inspector renders the assigned pet portrait and nine distinct still 
     const profile = page.locator('.inspector-pet-block');
     await profile.waitFor({ state: 'visible' });
     // Visibility begins while the inspector's 180 ms entrance transition is
-    // still moving. Wait for its settled frame before judging viewport fit.
-    await page.waitForTimeout(220);
+    // still moving, and a busy frame can delay that entrance by hundreds of
+    // milliseconds. A fixed 220 ms wait then measured the still-closed panel
+    // (transform 360 px) and reported a viewport overflow that does not exist
+    // once the panel settles (GG-664: 935..1295 mid-transition, 920..1280
+    // settled). Wait for the settled transform, then judge viewport fit.
+    await page.waitForFunction(() => {
+      const panel = document.querySelector('#entry-inspector');
+      if (!panel || !panel.classList.contains('open')) return false;
+      const transform = getComputedStyle(panel).transform;
+      return transform === 'none' || transform === 'matrix(1, 0, 0, 1, 0, 0)';
+    }, null, { timeout: 5000 });
     assert.match(await profile.textContent(), /SD Girlfriend/);
     assert.match(await profile.textContent(), /Canonical 8 x 9 Codex pet atlas/);
     const layout = await profile.evaluate((element) => {
