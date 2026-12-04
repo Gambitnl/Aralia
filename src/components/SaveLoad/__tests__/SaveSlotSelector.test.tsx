@@ -191,34 +191,14 @@ describe('SaveSlotSelector accessibility', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('announces an overwrite collision via a labelled confirmation dialog naming the slot', () => {
+  it('keeps an existing label by giving a new entry a unique identity', () => {
     const { onSaveSlot } = renderSelector();
-
-    // Naming a new entry after an existing slot collides on slotName, which
-    // defers the write behind a confirmation instead of silently overwriting.
-    fireEvent.change(screen.getByPlaceholderText('Name this memory...'), {
-      target: { value: 'Alpha' },
-    });
+    fireEvent.change(screen.getByPlaceholderText('Name this memory...'), { target: { value: 'Alpha' } });
     fireEvent.click(screen.getByRole('button', { name: 'Scribe Entry' }));
-
-    // The pending-overwrite dialog is the screen-reader-facing announcement of
-    // this state change: it has its own accessible name distinct from the
-    // parent "Chronicle Journey" dialog, so assistive tech reports the new
-    // dialog and its title as soon as it opens.
-    const confirmDialog = screen.getByRole('dialog', { name: 'Confirm Overwrite' });
-    expect(confirmDialog).toBeInTheDocument();
-
-    // The warning names the specific slot at risk rather than a generic
-    // message, so the announcement is actionable.
-    expect(within(confirmDialog).getByText('Alpha')).toBeInTheDocument();
-
-    // useFocusTrap moves focus into the new dialog on open, which is what
-    // actually triggers most screen readers to read out its label.
-    expect(within(confirmDialog).getByRole('button', { name: 'Keep Existing' })).toHaveFocus();
-
-    // Nothing has been saved yet: the collision blocked the write pending
-    // explicit confirmation.
-    expect(onSaveSlot).not.toHaveBeenCalled();
+    expect(onSaveSlot).toHaveBeenCalledTimes(1);
+    expect(onSaveSlot.mock.calls[0][0]).toMatch(/^aralia_rpg_slot_[0-9a-f-]+$/);
+    expect(onSaveSlot.mock.calls[0][0]).not.toBe('slot-alpha');
+    expect(onSaveSlot.mock.calls[0][1]).toBe('Alpha');
   });
 
   it('scribes a fresh entry (no name collision) and closes', () => {
@@ -253,18 +233,14 @@ describe('SaveSlotSelector accessibility', () => {
     expect(results.violations.map((violation) => violation.id)).toEqual([]);
   }, 30_000);
 
-  it('reports zero axe-core violations for the overwrite confirmation dialog', async () => {
-    const { container } = renderSelector();
-    fireEvent.change(screen.getByPlaceholderText('Name this memory...'), {
-      target: { value: 'Alpha' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Scribe Entry' }));
-    expect(screen.getByRole('dialog', { name: 'Confirm Overwrite' })).toBeInTheDocument();
-
-    const results = await axe.run(container, {
-      rules: { 'color-contrast': { enabled: false } },
-    });
-
-    expect(results.violations.map((violation) => violation.id)).toEqual([]);
+  it('reports zero axe-core violations for an explicit overwrite confirmation', async () => {
+    const { container, onSaveSlot } = renderSelector({ slots: [{ ...makeSlots()[0], slotId: 'aralia_rpg_slot_alpha' }] });
+    fireEvent.click(slotButton('Alpha'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save to Selected' }));
+    const confirmation = screen.getByRole('dialog', { name: 'Confirm Overwrite' });
+    expect(onSaveSlot).not.toHaveBeenCalled();
+    expect(within(confirmation).getByRole('button', { name: 'Keep Existing' })).toHaveFocus();
+    const results = await axe.run(container, { rules: { 'color-contrast': { enabled: false } } });
+    expect(results.violations.map(violation => violation.id)).toEqual([]);
   }, 30_000);
 });

@@ -27,6 +27,11 @@ import React, { useState, useEffect } from 'react';
 import { Race } from '../../types';
 import { CreationStepLayout } from './ui/CreationStepLayout';
 import { SubsectionTitle, BodyText, Label, Description } from '../ui/Typography';
+import {
+  getAgeDataForRace,
+  type AgeCategory,
+  type RaceAgeData,
+} from '../../systems/character/characterAssembly';
 
 interface AgeSelectionProps {
   selectedRace: Race | null;
@@ -36,249 +41,9 @@ interface AgeSelectionProps {
   onBack: () => void;
 }
 
-type AgeCategory = {
-  max: number;
-  statPenalty: number;
-  sizeModifier?: string;
-};
-
-type AgeData = {
-  min: number;
-  max: number;
-  categories: {
-    child: AgeCategory;
-    adolescent: AgeCategory;
-    adult: AgeCategory;
-    middleAged: AgeCategory;
-    elderly: AgeCategory;
-  };
-};
-
 type AgeCategoryWithName = AgeCategory & { name: string };
 
-// Age ranges and categories for different races
-const getAgeData = (raceId: string): AgeData => {
-  switch (raceId) {
-    case 'human':
-      return {
-        min: 5, max: 90,
-        categories: {
-          child: { max: 12, sizeModifier: 'Small', statPenalty: -2 },
-          adolescent: { max: 17, statPenalty: -1 },
-          adult: { max: 50, statPenalty: 0 },
-          middleAged: { max: 70, statPenalty: -1 },
-          elderly: { max: 90, statPenalty: -2 }
-        }
-      };
-    case 'elf':
-    case 'eladrin':
-      return {
-        min: 50, max: 800,
-        categories: {
-          child: { max: 80, sizeModifier: 'Small', statPenalty: -2 },
-          adolescent: { max: 99, statPenalty: -1 },
-          adult: { max: 400, statPenalty: 0 },
-          middleAged: { max: 600, statPenalty: -1 },
-          elderly: { max: 800, statPenalty: -2 }
-        }
-      };
-    case 'dwarf':
-    case 'duergar':
-      return {
-        min: 25, max: 400,
-        categories: {
-          child: { max: 35, sizeModifier: 'Small', statPenalty: -2 },
-          adolescent: { max: 49, statPenalty: -1 },
-          adult: { max: 200, statPenalty: 0 },
-          middleAged: { max: 300, statPenalty: -1 },
-          elderly: { max: 400, statPenalty: -2 }
-        }
-      };
-    case 'halfling':
-      return {
-        min: 10, max: 160,
-        categories: {
-          child: { max: 15, sizeModifier: 'Tiny', statPenalty: -2 },
-          adolescent: { max: 19, statPenalty: -1 },
-          adult: { max: 80, statPenalty: 0 },
-          middleAged: { max: 120, statPenalty: -1 },
-          elderly: { max: 160, statPenalty: -2 }
-        }
-      };
-    case 'gnome':
-      return {
-        min: 20, max: 550,
-        categories: {
-          child: { max: 30, sizeModifier: 'Tiny', statPenalty: -2 },
-          adolescent: { max: 39, statPenalty: -1 },
-          adult: { max: 275, statPenalty: 0 },
-          middleAged: { max: 400, statPenalty: -1 },
-          elderly: { max: 550, statPenalty: -2 }
-        }
-      };
-    case 'dragonborn':
-      return {
-        min: 8, max: 90,
-        categories: {
-          child: { max: 12, sizeModifier: 'Medium', statPenalty: -2 }, // Dragonborn mature quickly
-          adolescent: { max: 14, statPenalty: -1 },
-          adult: { max: 45, statPenalty: 0 },
-          middleAged: { max: 65, statPenalty: -1 },
-          elderly: { max: 90, statPenalty: -2 }
-        }
-      };
-    case 'orc':
-      return {
-        min: 6, max: 55,
-        categories: {
-          child: { max: 9, sizeModifier: 'Medium', statPenalty: -2 },
-          adolescent: { max: 11, statPenalty: -1 },
-          adult: { max: 30, statPenalty: 0 },
-          middleAged: { max: 40, statPenalty: -1 },
-          elderly: { max: 55, statPenalty: -2 }
-        }
-      };
-    case 'tiefling':
-    case 'aasimar':
-      return {
-        min: 5, max: 110,
-        categories: {
-          child: { max: 12, sizeModifier: 'Small', statPenalty: -2 },
-          adolescent: { max: 17, statPenalty: -1 },
-          adult: { max: 55, statPenalty: 0 },
-          middleAged: { max: 80, statPenalty: -1 },
-          elderly: { max: 110, statPenalty: -2 }
-        }
-      };
-    case 'air_genasi':
-    case 'earth_genasi':
-    case 'fire_genasi':
-    case 'water_genasi':
-      return {
-        min: 5, max: 130,
-        categories: {
-          child: { max: 12, sizeModifier: 'Small', statPenalty: -2 },
-          adolescent: { max: 17, statPenalty: -1 },
-          adult: { max: 65, statPenalty: 0 },
-          middleAged: { max: 95, statPenalty: -1 },
-          elderly: { max: 130, statPenalty: -2 }
-        }
-      };
-    case 'goliath':
-      return {
-        min: 8, max: 90,
-        categories: {
-          child: { max: 12, sizeModifier: 'Medium', statPenalty: -2 },
-          adolescent: { max: 14, statPenalty: -1 },
-          adult: { max: 45, statPenalty: 0 },
-          middleAged: { max: 65, statPenalty: -1 },
-          elderly: { max: 90, statPenalty: -2 }
-        }
-      };
-    case 'firbolg':
-      return {
-        min: 15, max: 550,
-        categories: {
-          child: { max: 25, sizeModifier: 'Medium', statPenalty: -2 },
-          adolescent: { max: 29, statPenalty: -1 },
-          adult: { max: 275, statPenalty: 0 },
-          middleAged: { max: 400, statPenalty: -1 },
-          elderly: { max: 550, statPenalty: -2 }
-        }
-      };
-    case 'bugbear':
-      return {
-        min: 8, max: 90,
-        categories: {
-          child: { max: 12, sizeModifier: 'Medium', statPenalty: -2 },
-          adolescent: { max: 15, statPenalty: -1 },
-          adult: { max: 45, statPenalty: 0 },
-          middleAged: { max: 65, statPenalty: -1 },
-          elderly: { max: 90, statPenalty: -2 }
-        }
-      };
-    case 'goblin':
-      return {
-        min: 4, max: 65,
-        categories: {
-          child: { max: 6, sizeModifier: 'Small', statPenalty: -2 },
-          adolescent: { max: 7, statPenalty: -1 },
-          adult: { max: 35, statPenalty: 0 },
-          middleAged: { max: 50, statPenalty: -1 },
-          elderly: { max: 65, statPenalty: -2 }
-        }
-      };
-    case 'githyanki':
-    case 'githzerai':
-      return {
-        min: 5, max: 110,
-        categories: {
-          child: { max: 12, sizeModifier: 'Small', statPenalty: -2 },
-          adolescent: { max: 17, statPenalty: -1 },
-          adult: { max: 55, statPenalty: 0 },
-          middleAged: { max: 80, statPenalty: -1 },
-          elderly: { max: 110, statPenalty: -2 }
-        }
-      };
-    case 'aarakocra':
-      return {
-        min: 8, max: 35,
-        categories: {
-          child: { max: 12, sizeModifier: 'Small', statPenalty: -2 },
-          adolescent: { max: 14, statPenalty: -1 },
-          adult: { max: 20, statPenalty: 0 },
-          middleAged: { max: 25, statPenalty: -1 },
-          elderly: { max: 35, statPenalty: -2 }
-        }
-      };
-    case 'centaur':
-      return {
-        min: 5, max: 110,
-        categories: {
-          child: { max: 12, sizeModifier: 'Large', statPenalty: -2 }, // Centaurs are large even as children
-          adolescent: { max: 17, statPenalty: -1 },
-          adult: { max: 55, statPenalty: 0 },
-          middleAged: { max: 80, statPenalty: -1 },
-          elderly: { max: 110, statPenalty: -2 }
-        }
-      };
-    case 'fairy':
-      return {
-        min: 5, max: 1100,
-        categories: {
-          child: { max: 50, sizeModifier: 'Tiny', statPenalty: -2 },
-          adolescent: { max: 99, statPenalty: -1 },
-          adult: { max: 550, statPenalty: 0 },
-          middleAged: { max: 800, statPenalty: -1 },
-          elderly: { max: 1100, statPenalty: -2 }
-        }
-      };
-    case 'changeling':
-      return {
-        min: 8, max: 90,
-        categories: {
-          child: { max: 12, sizeModifier: 'Small', statPenalty: -2 },
-          adolescent: { max: 14, statPenalty: -1 },
-          adult: { max: 45, statPenalty: 0 },
-          middleAged: { max: 65, statPenalty: -1 },
-          elderly: { max: 90, statPenalty: -2 }
-        }
-      };
-    default:
-      return {
-        min: 5, max: 110,
-        categories: {
-          child: { max: 12, statPenalty: -2 },
-          adolescent: { max: 17, statPenalty: -1 },
-          adult: { max: 55, statPenalty: 0 },
-          middleAged: { max: 80, statPenalty: -1 },
-          elderly: { max: 110, statPenalty: -2 }
-        }
-      };
-  }
-};
-
-const getAgeCategory = (age: number, ageData: AgeData): AgeCategoryWithName => {
+const getAgeCategory = (age: number, ageData: RaceAgeData): AgeCategoryWithName => {
   if (age <= ageData.categories.child.max) return { name: 'Child', ...ageData.categories.child };
   if (age <= ageData.categories.adolescent.max) return { name: 'Adolescent', ...ageData.categories.adolescent };
   if (age <= ageData.categories.adult.max) return { name: 'Adult', ...ageData.categories.adult };
@@ -295,7 +60,8 @@ const AgeSelection: React.FC<AgeSelectionProps> = ({
 }) => {
   const [ageInput, setAgeInput] = useState(currentAge.toString());
 
-  const ageData = selectedRace ? getAgeData(selectedRace.id) : getAgeData('human');
+  // Share the exact same normalized race lifespan table as character assembly.
+  const ageData = getAgeDataForRace(selectedRace?.id ?? 'human');
   const ageCategory = getAgeCategory(parseInt(ageInput) || currentAge, ageData);
 
   useEffect(() => {

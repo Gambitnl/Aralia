@@ -61,6 +61,7 @@ import { resolveOpeningThreatSceneAfterCombat } from "@/systems/combat/worldScen
 import {
   atlasGroundPositionForAddress,
   normalizeDiscoveredHiddenSite,
+  discoveredSiteIdentity,
 } from "@/systems/worldforge/leaf3d/atlasGroundContinuity";
 import {
   completeDungeonExpedition,
@@ -224,7 +225,7 @@ export function worldReducer(
       const candidate = normalizeDiscoveredHiddenSite(action.payload);
       if (!candidate) return {};
       const discovered = state.discoveredHiddenSites ?? [];
-      if (discovered.some((s) => s.id === candidate.id)) return {};
+      if (discovered.some((s) => discoveredSiteIdentity(s) === discoveredSiteIdentity(candidate))) return {};
       return { discoveredHiddenSites: [...discovered, candidate] };
     }
 
@@ -239,13 +240,15 @@ export function worldReducer(
 
     case "DUNGEON_ENTERED": {
       // The live entry boundary has already resolved this receipt to a real world site. Persist the
-      // same receipt here and advance only visit metadata; completed or collected content survives.
+      // same receipt/source here and advance only visit metadata on re-entry. The lifecycle
+      // refuses recapturing older expeditions; completed and collected content survives.
       const ledger = state.dungeonExpeditions ?? {};
       const identity = action.payload.identity;
+      if (action.payload.source && action.payload.source.worldSeed!==state.worldSeed) return {};
       return {
         dungeonExpeditions: {
           ...ledger,
-          [identity.dungeonId]: enterDungeonExpedition(identity, ledger[identity.dungeonId]),
+          [identity.dungeonId]: enterDungeonExpedition(identity, ledger[identity.dungeonId],action.payload.source),
         },
         dungeonCombatReturn: null,
       };

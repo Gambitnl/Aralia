@@ -102,6 +102,65 @@ const PersonRow: React.FC<{
   );
 };
 
+// Parse standard shop labels ("Browse Goods — Name (Trade) — Open/Closed: Hours")
+// so each store can be rendered cleanly without clipping in a narrow sidebar.
+function parseShopLabel(label: string): {
+  name: string;
+  trade?: string;
+  status?: 'Open' | 'Closed';
+  hours?: string;
+} {
+  const match = label.match(/^Browse Goods\s+[—-]\s+(.+?)\s+\(([^)]+)\)(?:\s+[—-]\s+(Open|Closed):\s+(.+))?$/);
+  if (!match) return { name: label };
+  return {
+    name: match[1],
+    trade: match[2],
+    status: match[3] as 'Open' | 'Closed' | undefined,
+    hours: match[4],
+  };
+}
+
+/**
+ * Compact scannable store card that preserves the exact underlying shop action
+ * while presenting the store name, open/closed state, and trading hours clearly.
+ */
+const ShopRow: React.FC<{
+  action: Action;
+  onAction: (action: Action) => void;
+  disabled: boolean;
+}> = ({ action, onAction, disabled }) => {
+  const parsed = parseShopLabel(action.label ?? 'Browse Goods');
+  return (
+    <button
+      type="button"
+      onClick={() => onAction(action)}
+      disabled={disabled}
+      aria-label={action.label ?? parsed.name}
+      className={`${BTN_ROW} flex w-full flex-col items-start gap-1 rounded-lg border border-slate-700 bg-slate-700/90 px-3.5 py-2.5 text-left text-gray-100 hover:bg-slate-600 disabled:opacity-40 disabled:cursor-not-allowed`}
+    >
+      <div className="flex w-full items-center justify-between gap-2">
+        <span className="min-w-0 font-semibold text-gray-100 break-words">{parsed.name}</span>
+        {parsed.status && (
+          <span
+            className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+              parsed.status === 'Open'
+                ? 'bg-emerald-900/70 text-emerald-200 border border-emerald-500/40'
+                : 'bg-slate-800 text-amber-200/90 border border-slate-600'
+            }`}
+          >
+            {parsed.status}
+          </span>
+        )}
+      </div>
+      {(parsed.trade || parsed.hours) && (
+        <span className="text-xs text-slate-300 break-words">
+          {[parsed.trade, parsed.hours].filter(Boolean).join(' · ')}
+        </span>
+      )}
+    </button>
+  );
+};
+
 interface ActionPaneProps {
   currentLocation: Location;
   npcsInLocation: NPC[];
@@ -274,12 +333,13 @@ const ActionPane: React.FC<ActionPaneProps> = ({
             </button>
             <p className="mt-1 text-xs text-slate-300">Inspect the town plan for other businesses, keepers and guest beds.</p>
           </div>}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {/* Single-column list avoids horizontal text clipping inside the sidebar. */}
+          <div className="grid grid-cols-1 gap-2">
             {shops.map((action, index) => (
-              <ActionButton
+              <ShopRow
                 key={`shop-${index}`}
                 action={action}
-                onClick={onAction}
+                onAction={onAction}
                 disabled={disabled || isOracleInputVisible}
               />
             ))}

@@ -13,6 +13,7 @@ import { useDiceBox } from '../../hooks/useDiceBox';
 import { WindowFrame } from '../ui/WindowFrame';
 import { WINDOW_KEYS } from '../../styles/uiIds';
 import { DiceScaleSlider } from './DiceScaleSlider';
+import { TrollScaleSlider } from './TrollScaleSlider';
 import { DiceSVG } from './DiceSVGs';
 // GG-378: shared button style and control roles.
 import { Button } from '../ui/Button';
@@ -44,6 +45,9 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
     const [dicePool, setDicePool] = useState<Record<DieType, number>>({ ...EMPTY_POOL });
     const [modifier, setModifier] = useState(0);
     const [diceScale, setDiceScale] = useState(10);
+    // Players can swap the classic D20 scale slider for the whimsical Troll slider
+    // without changing the default dice roller layout or scale behavior.
+    const [useTrollSlider, setUseTrollSlider] = useState(false);
 
     const { isReady, isRolling, lastResult, error, roll, clear, resize, updateScale } = useDiceBox({
         containerId: '#dice-roller-canvas',
@@ -182,14 +186,33 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
                             className="relative z-[var(--z-index-content-overlay-low)] max-h-[70%] flex-shrink-0 overflow-y-auto border-t border-gray-700 bg-gray-800/80 p-3"
                         >
                             <div className="grid gap-3 lg:grid-cols-[auto_minmax(0,1fr)_1px_minmax(220px,auto)] lg:items-center">
-                                {/* Scale Slider */}
-                                <div className="min-w-0">
-                                    <DiceScaleSlider
-                                        value={diceScale}
-                                        min={5}
-                                        max={20}
-                                        onChange={handleScaleChange}
-                                    />
+                                {/* Scale Slider: defaults to the classic D20 slider, with an opt-in
+                                    toggle for the whimsical Troll scale slider. */}
+                                <div className="min-w-0 flex flex-col gap-1">
+                                    {useTrollSlider ? (
+                                        <TrollScaleSlider
+                                            value={diceScale}
+                                            min={5}
+                                            max={20}
+                                            onChange={handleScaleChange}
+                                        />
+                                    ) : (
+                                        <DiceScaleSlider
+                                            value={diceScale}
+                                            min={5}
+                                            max={20}
+                                            onChange={handleScaleChange}
+                                        />
+                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={() => setUseTrollSlider(prev => !prev)}
+                                        aria-pressed={useTrollSlider}
+                                        className={`${BTN_FOCUS_VISIBLE} self-start rounded px-1.5 py-0.5 text-[10px] font-medium text-gray-400 hover:bg-gray-700 hover:text-amber-300 transition-colors`}
+                                        title={useTrollSlider ? 'Switch to classic D20 scale slider' : 'Switch to whimsical Troll scale slider'}
+                                    >
+                                        {useTrollSlider ? 'Classic Slider' : 'Whimsical Slider'}
+                                    </button>
                                 </div>
 
                                 {/* Dice Pool Buttons */}

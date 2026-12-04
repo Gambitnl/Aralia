@@ -4,6 +4,22 @@
  * investments, loans, speculation, and business management.
  */
 
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 07/11/2026, 04:54:01
+ * Dependents: state/appState.ts
+ * Imports: 7 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import { GameState } from '../../types';
 import { PlayerInvestment } from '../../types/economy';
 import { AppAction } from '../actionTypes';
@@ -17,6 +33,7 @@ import {
     executeFreshStart,
 } from '../../systems/economy/BusinessAcquisition';
 import { SeededRandom } from '@/utils/random';
+import {beginBusinessMarketVisit,advanceBusinessMarketVisit,replanBusinessMarketVisit} from '../../systems/economy/businessMarketVisit';
 
 export function economyReducer(state: GameState, action: AppAction): Partial<GameState> {
     switch (action.type) {
@@ -255,6 +272,41 @@ export function economyReducer(state: GameState, action: AppAction): Partial<Gam
                     [business.id]: business
                 }
             };
+        }
+
+        // Goods and the physical trip receipt commit together. A stale body
+        // publication cannot overwrite a newer trade, another owner or save.
+        // The live resident controller supplies identity/route admission; this
+        // owner never advances a trip merely because ADVANCE_TIME ran.
+        case 'BEGIN_BUSINESS_MARKET_VISIT':
+        case 'REPLAN_BUSINESS_MARKET_VISIT':
+        case 'ADVANCE_BUSINESS_MARKET_VISIT': {
+            const p=action.payload,wb=state.worldBusinesses?.[p.businessId];
+            const now=new Date(state.gameTime).getTime();
+            if(!wb||!Number.isFinite(p.observedAt)||wb.locationId!==state.currentLocationId)return {};
+            if(action.type==='BEGIN_BUSINESS_MARKET_VISIT'){
+                if(p.observedAt!==now)return {};
+                const plan=action.payload.plan;
+                if(plan.worldSeed!==state.worldSeed||plan.day!==getGameDay(state.gameTime))return {};
+                // A real civic booth has one current proprietor, including
+                // while its keeper is still loading or walking toward it.
+                if(Object.values(state.worldBusinesses??{}).some(other=>other.id!==wb.id
+                  &&other.marketVisit?.sourceId===plan.sourceId&&other.marketVisit.worldSeed===plan.worldSeed
+                  &&other.marketVisit.phase!=='complete'))return {};
+                const result=beginBusinessMarketVisit(wb,plan,now);
+                return result.ok?{worldBusinesses:{...state.worldBusinesses,[wb.id]:result.business}}:{};
+            }
+            const q=action.payload;
+            // A passive one-second clock tick may be queued just before this
+            // accepted walking publication. That does not invalidate its feet.
+            // Large rest/wait jumps, a different day and future observations
+            // still refuse; elapsed time never supplies travel distance.
+            const lag=now-q.observedAt;
+            if(lag<0||lag>1000||getGameDay(new Date(q.observedAt))!==getGameDay(state.gameTime))return {};
+            const result=action.type==='REPLAN_BUSINESS_MARKET_VISIT'
+                ?replanBusinessMarketVisit(wb,action.payload.visitId,action.payload.revision,now,action.payload.proposal)
+                :advanceBusinessMarketVisit(wb,action.payload.visitId,action.payload.revision,now,action.payload.observation);
+            return result.ok&&result.business!==wb?{worldBusinesses:{...state.worldBusinesses,[wb.id]:result.business}}:{};
         }
 
         case 'DEBIT_BUSINESS_STOCK': {

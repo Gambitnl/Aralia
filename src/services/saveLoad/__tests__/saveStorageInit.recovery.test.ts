@@ -1,3 +1,4 @@
+import {installBrowserLocksFixture} from './browserLocksFixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTO_SAVE_SLOT, EMERGENCY_SAVE_KEY, MIGRATION_FLAG_KEY } from '../saveLoadConstants';
 import { simpleHash } from '../../../utils/core';
@@ -5,6 +6,7 @@ import { simpleHash } from '../../../utils/core';
 const storage = vi.hoisted(() => ({ available: vi.fn(), get: vi.fn(), put: vi.fn() }));
 vi.mock('../../indexedDBStorageService', () => ({
   isAvailable: storage.available, getSave: storage.get, putSave: storage.put,
+  getAllKeys: async () => [],
 }));
 
 const save = (saveTimestamp: number, gold: number) => {
@@ -16,6 +18,7 @@ const save = (saveTimestamp: number, gold: number) => {
 };
 
 beforeEach(() => {
+  installBrowserLocksFixture();
   vi.resetModules(); vi.clearAllMocks(); localStorage.clear(); sessionStorage.clear();
   localStorage.setItem(MIGRATION_FLAG_KEY, 'true');
   storage.available.mockResolvedValue(true);

@@ -13,59 +13,24 @@
  */
 /**
  * @file src/components/CharacterCreator/VisualsSelection.tsx
- * ARCHITECTURAL CONTEXT:
- * This component is the 'Appearance Customization' layer. It manages
- * the visual identity of the character, handling gender, skin tone,
- * hair style, and clothing.
-
- * Recent updates focus on 'Race-Driven Sprites' and 'Modular Previews'.
- * - Introduced `RaceSpritePreview`. The engine now tries to load a
- *   high-quality, race-specific character sprite (mapped via
- *   `RaceSpriteConfig`) instead of just a generic humanoid base.
- * - Implemented `SpriteFallbackPreview`. If a specific race sprite
- *   is missing or fails to load, the system automatically falls back
- *   to the legacy `Canvas` compositing system (Skin + Hair + Clothing
- *   layers), ensuring the UI never shows a broken image.
- * - Centralized asset logic into `CharacterAssetService` and
- *   `RaceSpriteConfig`, decoupling the UI controls from the raw
- *   file paths and allowing for easier addition of new races.
- * - Added `handleRandomize` to quickly generate a complete visual
- *   identity, improving the "fast-start" user experience.
-
- *
- * RACE-DRIVEN SPRITE PREVIEW SYSTEM:
- * The preview dynamically changes based on the selected race. Every race
- * is mapped to a "visual family" via RaceSpriteConfig. Each family has
- * generated pixel art sprites that accurately represent the race.
- *
- * TWO SPRITE MODES:
- *   1. COMPOSITE — Non-humanoid races (dragonborn, goblin, dwarf, etc.)
- *      get a single complete character sprite. Skin, hair, clothing
- *      controls still set state but the visual shows the race sprite.
- *
- *   2. LAYERED — Humanoid-proportioned races (elf, tiefling, human, etc.)
- *      use the race sprite as a body base with existing clothing/hair
- *      layers composited on top via Canvas.
- *
- * FALLBACK: If no race sprite exists yet, falls back to the original
- * humanoid sprite sheet system (generic skin + clothing + hair layers).
- *
- * Depends on:
- *   - CharacterAssetService (sprite path resolution for layered/fallback)
- *   - RaceSpriteConfig (race → visual family mapping)
- *   - Race type (from character state)
- *   - CreationStepLayout (step wrapper)
- *   - lucide-react icons (ChevronLeft, ChevronRight, Shuffle)
- * Called by: CharacterCreator.tsx (step 4 of the wizard)
+ * The creator's Appearance step (race appearance customizer, 2026-11-05):
+ * the player shapes the same 3D body the game renders. Rows come from the
+ * race's appearance options; the chosen look is an EntityAppearance on the
+ * creator state. See the .tsx header for the full context.
  */
 import React from 'react';
 import { CharacterVisualConfig } from '../../services/CharacterAssetService';
-import { Race } from '../../types';
+import { Race, Class as CharClass } from '../../types';
+import type { EntityAppearance } from '../../systems/entities3d/types';
 interface VisualsSelectionProps {
     visuals: CharacterVisualConfig;
     onVisualsChange: (visuals: Partial<CharacterVisualConfig>) => void;
-    /** The race selected in Step 1. Drives which sprite family to display. */
+    appearance: EntityAppearance;
+    onAppearanceChange: (look: Partial<EntityAppearance>) => void;
+    /** The race selected in Step 1. Decides every option on this screen. */
     selectedRace: Race | null;
+    /** The class when already chosen; its kit dresses the preview. */
+    selectedClass: CharClass | null;
     onNext: () => void;
     onBack: () => void;
 }

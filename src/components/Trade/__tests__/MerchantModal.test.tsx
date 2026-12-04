@@ -6,6 +6,9 @@ import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { HAGGLE_COOLDOWN_MS, buildHaggleFactText } from '../../../utils/economy/haggleFact';
 import MerchantModal from '../MerchantModal';
 import { Item } from '../../../types';
+import {beginBusinessMarketVisit} from '../../../systems/economy/businessMarketVisit';
+import type {WorldBusiness} from '../../../types/business';
+import * as attendance from '../../../hooks/useBusinessAttendance';
 
 // Mock dependencies.
 // The game state is mutable per-test so the haggle cases below can put a real
@@ -81,6 +84,34 @@ describe('MerchantModal', () => {
     onAction: mockOnAction,
   };
 
+  it('explains unsupported and overloaded stall sales before any transaction, retaining admitted goods',()=>{
+    const now=new Date('0351-01-01T15:00:00Z'),point=(xM:number)=>({xM,yM:0,zM:0});
+    const result=beginBusinessMarketVisit({id:'shop',name:'Bright Market',locationId:'cell_1',ownerId:'keeper',ownerType:'npc',
+      burgId:5,plotId:3,businessType:'general_store',stock:[{itemId:'torch',quantity:9}],priceMultiplier:1} as WorldBusiness,
+    {expectedOwnerId:'keeper',worldSeed:123,day:1,holderMemberId:'b2:head',sourceId:'burg:5:ward:0:stall:0',sourceSignature:'actual-layout',
+      shopPosition:point(0),stallPosition:point(1),route:[point(0),point(1)],walkMetersPerSecond:1,body:{radiusM:.4,heightM:1.7},
+      capacityLb:30,personalLoadLb:5,load:[{itemId:'torch',quantity:3,shelfQuantity:9}],closesAt:now.getTime()+3600000,returnBy:now.getTime()+7200000},now.getTime());
+    expect(result.ok).toBe(true);if(!result.ok)return;
+    const visit=result.business.marketVisit!,business={...result.business,marketVisit:{...visit,phase:'trading' as const},stockLocations:{
+      ...result.business.stockLocations,[visit.stallLocationId]:{...result.business.stockLocations![visit.stallLocationId],stock:[{itemId:'torch',quantity:3}]}}};
+    mock.state={...mock.state,gameTime:now,worldSeed:123,merchantModal:{merchantId:'keeper',stockLocationId:visit.stallLocationId,marketVisitId:visit.id},
+      generatedNpcs:{keeper:{businessId:'shop'}},worldBusinesses:{shop:business}};
+    const visibleAttendance=vi.spyOn(attendance,'useBusinessAttendance').mockReturnValue({shop:{open:true,hours:'Afternoon market'}} as never);
+    const torch={id:'torch',name:'Torch',type:ItemType.Consumable,quantity:1,costInGp:.01,cost:'1 cp',weight:1,description:'Actual carried torch'};
+    try{
+      const view=render(<MerchantModal {...defaultProps} playerInventory={[mockItem,torch]}/>);
+      const unsupported=screen.getByRole('button',{name:/Sell Test Sword for/});
+      expect(unsupported).toBeDisabled();expect(unsupported).toHaveAccessibleDescription(/cannot carry that item back/);
+      fireEvent.click(unsupported);expect(mockOnAction).not.toHaveBeenCalled();
+      expect(screen.getByRole('button',{name:/Sell Torch for/})).toBeEnabled();
+      business.marketVisit.capacityLb=5;
+      view.rerender(<MerchantModal {...defaultProps} playerInventory={[mockItem,torch]}/>);
+      const overloaded=screen.getByRole('button',{name:/Sell Torch for/});
+      expect(overloaded).toBeDisabled();expect(overloaded).toHaveAccessibleDescription(/cannot carry/);
+      fireEvent.click(overloaded);expect(mockOnAction).not.toHaveBeenCalled();
+    }finally{visibleAttendance.mockRestore();}
+  });
+
   it('keeps a paid rumor receipt out of physical resale', () => {
     render(<MerchantModal {...defaultProps} playerInventory={[{id:'rumor_paid',sourceId:'gossip_paid',name:'Rumor',
       type:ItemType.Service,cost:'0',weight:0,description:'Retained knowledge'}]}/>);
@@ -110,6 +141,18 @@ describe('MerchantModal', () => {
     expect(screen.getByText('Sold out.')).toBeInTheDocument();
   });
 
+  it('shows actual current-owner receipts without treating an earlier proprietor as the recipient', () => {
+    const account={ownerId:'keeper',resident:{burgId:511,memberId:'b50:head'},receivedCopper:51,paidCopper:1,unitsSold:2,unitsBought:1,
+      lastTrade:{itemId:'torch',direction:'sale',amountCopper:1,servedById:'keeper',at:null}};
+    mock.state={...mock.state,merchantModal:{merchantId:'keeper'},generatedNpcs:{keeper:{businessId:'shop',worldforgeHousehold:{burgId:511,memberId:'b50:head'}}},
+      worldBusinesses:{shop:{ownerId:'keeper',burgId:511,businessType:'general_store',tradeAccounts:{'household:511:b50:head':account}}}};
+    const view=render(<MerchantModal {...defaultProps}/>);
+    expect(screen.getByLabelText('Recorded shop trades')).toHaveTextContent('Recorded trades with your party: received 5 SP, 1 CP, paid 1 CP.');
+    view.unmount();
+    mock.state={...mock.state,generatedNpcs:{keeper:{businessId:'shop',worldforgeHousehold:{burgId:511,memberId:'b50:heir'}}}};
+    render(<MerchantModal {...defaultProps}/>);
+    expect(screen.queryByLabelText('Recorded shop trades')).not.toBeInTheDocument();
+  });
   it('renders correctly when open', () => {
     render(<MerchantModal {...defaultProps} />);
 

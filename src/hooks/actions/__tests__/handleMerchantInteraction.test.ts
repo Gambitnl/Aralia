@@ -157,6 +157,17 @@ describe('handleMerchantAction buy', () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
+  it.each(['buy','sell'] as const)('reports a refused %s account without announcing successful settlement', async direction => {
+    const state={...baseState(),worldBusinesses:{shop:{id:'shop',ownerId:'keeper',priceMultiplier:1,stock:[{itemId:'rations',quantity:1}],
+      tradeAccounts:{'npc:keeper':{ownerId:'keeper',receivedCopper:NaN,paidCopper:0,unitsSold:0,unitsBought:0}}}},
+      inventory:[{id:'rations',name:'Rations',type:'food_drink',quantity:1}]} as unknown as GameState;
+    const dispatch=vi.fn(),addMessage=vi.fn();
+    const transaction=direction==='buy'?{buy:{item:state.inventory[0],cost:.5}}:{sell:{itemId:'rations',value:.25,inventoryIndex:0}};
+    await handleMerchantAction({gameState:state,dispatch,addMessage,action:{type:direction==='buy'?'BUY_ITEM':'SELL_ITEM',payload:{merchantId:'keeper',transaction}}} as never);
+    expect(dispatch.mock.calls.some(([action])=>action.type==='BUY_ITEM'||action.type==='SELL_ITEM')).toBe(false);
+    expect(addMessage).toHaveBeenCalledWith(expect.stringContaining('cannot settle this trade account'),'system');
+    expect(addMessage.mock.calls.some(([message])=>/You purchased|You sold/.test(message))).toBe(false);
+  });
   it('rejects a stale shelf request without charging or delivering an item', async () => {
     const state = { ...baseState(), worldBusinesses: { shop: {
       id: 'shop', ownerId: 'keeper', priceMultiplier: 1, stock: [{ itemId: 'rations', quantity: 0 }],

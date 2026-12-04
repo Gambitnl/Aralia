@@ -1,3 +1,19 @@
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 08/11/2026, 17:55:53
+ * Dependents: components/CharacterSheet/Overview/CharacterOverview.tsx
+ * Imports: 3 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import { useMemo } from 'react';
 import { PlayerCharacter } from '../types';
 import { BACKGROUNDS } from '../data/backgrounds';
@@ -26,7 +42,8 @@ export const useCharacterProficiencies = (character: PlayerCharacter | null): Ch
       ...(character.weaponProficiencies || [])
     ])).join(', ') || 'None';
 
-    const toolProfs = new Set<string>();
+    // Completed rest training lives on the character, beside other learned tools.
+    const toolProfs = new Set<string>(character.toolProficiencies ?? []);
     const langProfs = new Set<string>();
 
     // 1. Background Proficiencies

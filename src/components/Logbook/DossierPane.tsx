@@ -12,11 +12,13 @@
  */
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { GameState, NPC, SuspicionLevel, GoalStatus } from '../../types';
+import type { Companion } from '../../types/companions';
+import { RelationshipsPane } from '../Party/RelationshipsPane';
 import { WindowFrame } from '../ui/WindowFrame';
 import { WINDOW_KEYS } from '../../styles/uiIds';
 // GG-378: shared button style and control roles.
 import { Button } from '../ui/Button';
-import { BTN_ROW } from '../../styles/buttonStyles';
+import { BTN_ROW, BTN_TAB_UNDERLINE } from '../../styles/buttonStyles';
 
 interface DossierPaneProps {
   isOpen: boolean;
@@ -24,6 +26,7 @@ interface DossierPaneProps {
   metNpcIds: string[];
   npcMemory: GameState['npcMemory'];
   allNpcs: Record<string, NPC>;
+  companions?: Record<string, Companion>;
 }
 
 const DOSSIER_LIST_PAGE_SIZE = 25;
@@ -54,7 +57,9 @@ const getGoalStatusDetails = (status: GoalStatus): { label: string; colorClass: 
     }
 };
 
-const DossierPane: React.FC<DossierPaneProps> = ({ isOpen, onClose, metNpcIds, npcMemory, allNpcs }) => {
+const DossierPane: React.FC<DossierPaneProps> = ({ isOpen, onClose, metNpcIds, npcMemory, allNpcs, companions = {} }) => {
+  // Lets the player switch between NPC social dossiers and companion relationships.
+  const [activeTab, setActiveTab] = useState<'npcs' | 'companions'>('npcs');
   const [selectedNpcId, setSelectedNpcId] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -132,7 +137,34 @@ const DossierPane: React.FC<DossierPaneProps> = ({ isOpen, onClose, metNpcIds, n
       initialMaximized={false}
     >
       <div className="flex flex-col h-full p-6">
+        {/* Section Tabs: NPC Dossiers vs Companion Relationships */}
+        <div className="flex gap-2 border-b border-gray-700 mb-4 shrink-0" role="tablist" aria-label="Dossier sections">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'npcs'}
+            onClick={() => setActiveTab('npcs')}
+            className={`${BTN_TAB_UNDERLINE} ${activeTab === 'npcs' ? 'border-amber-500 text-amber-400' : 'border-transparent text-gray-400 hover:text-gray-200'}`}
+          >
+            NPC Dossiers ({metNpcs.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'companions'}
+            onClick={() => setActiveTab('companions')}
+            className={`${BTN_TAB_UNDERLINE} ${activeTab === 'companions' ? 'border-amber-500 text-amber-400' : 'border-transparent text-gray-400 hover:text-gray-200'}`}
+          >
+            Companions ({Object.keys(companions).length})
+          </button>
+        </div>
+
         {/* Main Content */}
+        {activeTab === 'companions' ? (
+          <div className="flex-grow overflow-y-auto scrollable-content min-h-0">
+            <RelationshipsPane companions={companions} />
+          </div>
+        ) : (
         <div
           ref={mainContainerRef}
           className="flex-grow flex flex-col md:flex-row gap-4 overflow-y-auto pb-28 pr-1 scrollable-content md:overflow-hidden md:pb-0 md:pr-0 min-h-0"
@@ -241,6 +273,7 @@ const DossierPane: React.FC<DossierPaneProps> = ({ isOpen, onClose, metNpcIds, n
             )}
           </div>
         </div>
+        )}
 
       </div>
     </WindowFrame>

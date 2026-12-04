@@ -1,3 +1,4 @@
+import {installBrowserLocksFixture} from './browserLocksFixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SAVE_SLOT, EMERGENCY_SAVE_KEY, MIGRATION_FLAG_KEY } from '../saveLoadConstants';
 import type { GameState } from '../../../types';
@@ -5,6 +6,7 @@ import type { GameState } from '../../../types';
 const storage = vi.hoisted(() => ({ available: vi.fn(), get: vi.fn(), put: vi.fn() }));
 vi.mock('../../indexedDBStorageService', () => ({
   isAvailable: storage.available, getSave: storage.get, putSave: storage.put,
+  getAllKeys: async () => [],
 }));
 
 const payload = (gold: number, cell: number) => JSON.stringify({ state: {
@@ -14,6 +16,7 @@ const payload = (gold: number, cell: number) => JSON.stringify({ state: {
 } });
 
 beforeEach(() => {
+  installBrowserLocksFixture();
   vi.resetModules(); vi.clearAllMocks(); localStorage.clear(); sessionStorage.clear();
   localStorage.setItem(MIGRATION_FLAG_KEY, 'true');
   localStorage.setItem(DEFAULT_SAVE_SLOT, payload(40, 1884));
@@ -73,7 +76,8 @@ describe('cold-start save backend selection', () => {
     expect(storage.put).not.toHaveBeenCalled();
     complete(true);
     expect((await saving).success).toBe(true);
-    expect(storage.put).toHaveBeenCalledWith(DEFAULT_SAVE_SLOT, expect.stringContaining('cell_1885'));
+    // Unnamed manual Save creates a fresh Chronicle; it never replaces the legacy default.
+    expect(storage.put).toHaveBeenCalledWith(expect.stringMatching(/^aralia_rpg_slot_/), expect.stringContaining('cell_1885'));
     expect(JSON.parse(localStorage.getItem(DEFAULT_SAVE_SLOT)!).state.gold).toBe(40);
   });
 

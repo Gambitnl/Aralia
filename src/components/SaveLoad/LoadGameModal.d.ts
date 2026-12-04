@@ -12,7 +12,9 @@ interface LoadGameModalProps {
     slots: SaveSlotSummary[];
     onClose: () => void;
     onLoadSlot: (slotId: string) => void;
-    onDeleteSlot: (slotId: string) => void;
+    onDeleteSlot: (slotId: string) => void | Promise<void>;
+    maintenanceMessage?: string;
+    onDownloadSlot?: (slotId: string) => Promise<void>;
 }
 /**
  * Modal for browsing and loading saves. This component focuses purely on

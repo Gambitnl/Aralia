@@ -13,9 +13,9 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 29/10/2026, 00:29:58
+ * Last Sync: 08/11/2026, 22:55:34
  * Dependents: App.tsx, components/layout/AppShell.tsx, components/screens/AppPhaseContent.tsx, hooks/app/useAppDeveloperCombatFixtures.ts, hooks/app/useAppDeveloperMenu.ts
- * Imports: 9 files
+ * Imports: 10 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -39,6 +39,7 @@ import { AddMessageFn, PlayPcmAudioFn, GetCurrentLocationFn, GetCurrentNPCsFn, G
 import { getDiegeticPlayerActionMessage } from '../utils/combat';
 import { generateGeneralActionContext } from '../utils/context';
 import { burgIdForLocation } from '../systems/worldforge/townsim/chronicleForLocation';
+import { handleToggleMap } from './actions/handleSystemAndUi';
 
 // ============================================================================
 // Hook Inputs
@@ -133,6 +134,14 @@ export function useGameActions({
       // Context and lazy registry setup can fail before any handler starts.
       // Keep them inside the same error and loading recovery boundary.
       try {
+        // Opening or closing the map is inspection, not a world action. Reuse
+        // its existing handler before narration and registry setup can delay or
+        // prevent dismissal. It still clears the old NPC interaction context.
+        if (action.type === 'toggle_map') {
+          handleToggleMap(dispatch);
+          return;
+        }
+
         // A stale or suggested action must obey the same geographic presence
         // as the visible pane. This does not relocate keepers or alter their lives.
         if (gameState.playerGroundPos || gameState.atlasGroundAddress) {

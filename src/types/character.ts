@@ -20,6 +20,7 @@ import type { AbilityScoreName, AbilityScores, CharacterStats, Skill } from './c
 import type { EquipmentSlotType, Item } from './items.js';
 import type { RaceVisualSpec } from './visuals.js';
 import type { FamilyMember } from './world.js';
+import type { EntityAppearance } from '../systems/entities3d/types.js';
 import type { Language } from './languages.js';
 import type { TerrainMovementPolicy, TerrainMovementPolicyId } from '../utils/combat/movementUtils.js';
 
@@ -213,6 +214,8 @@ export interface Race {
   modernizationStatus?: 'official_2024' | 'modified_legacy';
   languages?: Language[];
   restChoices?: any;
+  /** Authored minimum for a completed long rest; ordinary parties still wait for their slowest eligible member. */
+  longRestHours?: number;
 }
 
 
@@ -512,6 +515,8 @@ export interface RacialSelectionData {
 // features can store a selected option plus optional spell/ability/tool payloads
 // without forcing every rest-powered feature into a separate character field.
 export interface RacialRestChoiceData {
+  /** Only proficiencies actually added by this rest. Empty lists preserve pre-existing training on replacement. */
+  trainingGrants?: { skillIds: string[]; toolIds: string[]; weaponIds: string[] };
   choiceId?: string;
   optionId?: string;
   spellAbility?: AbilityScoreName;
@@ -683,6 +688,11 @@ export interface PlayerCharacter {
     pantsStyle?: string;
     bootsStyle?: string;
   };
+  /** The player's chosen 3D look (race appearance customizer, 2026-11-05):
+   * skin, eye and hair colors, height and build inside the species band, and
+   * the hair, beard and horn builds. Read by recipeFromCharacter for every
+   * 3D body of this character. Absent on older saves and on NPCs. */
+  appearance?: EntityAppearance;
   /** Rich NPC data from the NPC generator for party members with full biography details */
   richNpcData?: {
     /** Character age based on race-appropriate ranges */

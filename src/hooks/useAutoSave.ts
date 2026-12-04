@@ -3,9 +3,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 03/11/2026, 12:44:43
+ * Last Sync: 09/11/2026, 16:20:45
  * Dependents: hooks/app/useAppPreferences.ts
- * Imports: 2 files
+ * Imports: 4 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -14,8 +14,10 @@
  */
 // @dependencies-end
 
+import { isGenuinePlayInput } from '../services/saveLoad/playActivity';
 import { useEffect, useMemo, useRef } from 'react';
 import type { GameState } from '../types';
+import { ensurePlaySession, publishSaveNotice, recordGenuinePlay } from '../services/saveLoad/playSession';
 import { GamePhase } from '../types';
 import * as SaveLoadService from '../services/saveLoadService';
 
@@ -45,6 +47,13 @@ const AUTO_SAVE_THROTTLE_MS = 10_000;
 const isGameplayPhase = (phase: GamePhase) =>
   phase === GamePhase.PLAYING;
 
+// Before the player leaves the opening situation gate (skip or AI resolution),
+// the 3D town hasn't placed their footing yet; autosaving there creates a
+// snapshot that later fails town-admission safety checks on Load.
+const isOpeningGateBlocking = (state: GameState) =>
+  state.gameEntry?.status === 'generating' ||
+  state.gameEntry?.status === 'model-unavailable';
+
 const isCombatPhase = (phase: GamePhase) =>
   phase === GamePhase.COMBAT ||
   phase === GamePhase.BATTLE_MAP_DEMO;
@@ -58,14 +67,34 @@ const isCombatPhase = (phase: GamePhase) =>
  * - It writes immediately, then on a stable ten-second cadence while eligible.
  */
 export function useAutoSave(gameState: GameState, enabledOverride?: boolean) {
+  // Activity requires trusted input in visible gameplay. Menu browsing, loading,
+  // saving and background clock ticks cannot refresh a Chronicle's play date.
+  useEffect(() => {
+    const report = (error: unknown) => publishSaveNotice(error instanceof Error ? error.message : 'Save session metadata could not be stored.');
+    void ensurePlaySession().catch(report);
+    const activity = (event: Event) => {
+      if (!isGenuinePlayInput(event as KeyboardEvent) || document.visibilityState !== 'visible' || gameState.isLoading
+        || (gameState.phase !== GamePhase.PLAYING && gameState.phase !== GamePhase.COMBAT) || !gameState.party?.length) return;
+      void recordGenuinePlay().catch(report);
+    };
+    document.addEventListener('pointerdown', activity, true);
+    document.addEventListener('click', activity, true);
+    document.addEventListener('keydown', activity, true);
+    return () => {
+      document.removeEventListener('pointerdown', activity, true);
+      document.removeEventListener('click', activity, true);
+      document.removeEventListener('keydown', activity, true);
+    };
+  }, [gameState.phase, gameState.isLoading, gameState.party]);
   const enabled = enabledOverride ?? (gameState.autoSaveEnabled ?? true);
   const eligible = useMemo(() => {
     if (!enabled) return false;
     if (!isGameplayPhase(gameState.phase)) return false;
     if (gameState.isLoading) return false;
+    if (isOpeningGateBlocking(gameState)) return false;
     if (!gameState.party || gameState.party.length === 0) return false;
     return true;
-  }, [enabled, gameState.isLoading, gameState.party, gameState.phase]);
+  }, [enabled, gameState.gameEntry?.status, gameState.isLoading, gameState.party, gameState.phase]);
 
   const latestStateRef = useRef(gameState);
   latestStateRef.current = gameState;
@@ -81,7 +110,7 @@ export function useAutoSave(gameState: GameState, enabledOverride?: boolean) {
     if (isSavingRef.current) return;
     const state = latestStateRef.current;
     const isEnabled = state.autoSaveEnabled ?? true;
-    if (!isEnabled || !isGameplayPhase(state.phase) || state.isLoading) return;
+    if (!isEnabled || !isGameplayPhase(state.phase) || state.isLoading || isOpeningGateBlocking(state)) return;
     if (!state.party || state.party.length === 0) return;
 
     isSavingRef.current = true;
@@ -89,11 +118,12 @@ export function useAutoSave(gameState: GameState, enabledOverride?: boolean) {
       state,
       SaveLoadService.AUTO_SAVE_SLOT_KEY,
       undefined,
-      { displayName: 'Auto-Save', isAutoSave: true },
+      { displayName: 'Auto-Save', isAutoSave: true, captureLiveResidents: true },
     );
     activeSaveRef.current = pendingSave;
     try {
-      await pendingSave;
+      const result = await pendingSave;
+      if (!result.success) publishSaveNotice(result.message ?? 'The automatic save failed. Previous records are preserved.');
     } finally {
       isSavingRef.current = false;
       if (activeSaveRef.current === pendingSave) activeSaveRef.current = null;
@@ -131,11 +161,12 @@ export function useAutoSave(gameState: GameState, enabledOverride?: boolean) {
           state,
           SaveLoadService.AUTO_SAVE_SLOT_KEY,
           undefined,
-          { displayName: 'Pre-Combat Checkpoint', isAutoSave: true },
+          { displayName: 'Pre-Combat Checkpoint', isAutoSave: true, captureLiveResidents: true },
         );
         activeSaveRef.current = checkpointSave;
         try {
-          await checkpointSave;
+          const result = await checkpointSave;
+          if (!result.success) publishSaveNotice(result.message ?? 'The pre-combat checkpoint failed.');
         } finally {
           isSavingRef.current = false;
           if (activeSaveRef.current === checkpointSave) activeSaveRef.current = null;
@@ -183,7 +214,7 @@ export function useAutoSave(gameState: GameState, enabledOverride?: boolean) {
     const timers = SaveLoadService.CHECKPOINT_TIERS.map((tier) =>
       window.setInterval(() => {
         const state = latestStateRef.current;
-        if (!isGameplayPhase(state.phase) || state.isLoading || !state.party?.length) return;
+        if (!isGameplayPhase(state.phase) || state.isLoading || isOpeningGateBlocking(state) || !state.party?.length) return;
 
         // A slow storage write must not let the same tier overlap itself. Other
         // tiers remain independent because several recovery horizons can become
@@ -195,8 +226,10 @@ export function useAutoSave(gameState: GameState, enabledOverride?: boolean) {
           state,
           tier.slotKey,
           undefined,
-          { displayName: tier.displayLabel },
-        ).finally(() => {
+          { displayName: tier.displayLabel, captureLiveResidents: true },
+        ).then(result => {
+          if (!result.success) publishSaveNotice(result.message ?? 'The recovery checkpoint failed.');
+        }).finally(() => {
           checkpointSavingRef.current.delete(tier.id);
         });
       }, tier.intervalSeconds * 1000),

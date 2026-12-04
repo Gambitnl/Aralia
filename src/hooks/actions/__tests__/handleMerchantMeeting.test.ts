@@ -1,7 +1,8 @@
 /** A registered shopkeeper is not automatically someone the player has met.
  * These integration checks use the real NPC memory reducers and owned stock. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleOpenDynamicMerchant } from '../handleMerchantInteraction';
+import { handleOpenDynamicMerchant, handleMerchantAction } from '../handleMerchantInteraction';
+import { registerPhysicalMerchantContact } from '@/systems/economy/physicalMerchantContact';
 import { businessAttendance } from '@/systems/economy/businessAttendance';
 import { generateNPC } from '@/services/npcGenerator';
 import { generateNpcBusiness } from '@/systems/economy/NpcBusinessManager';
@@ -23,16 +24,45 @@ function fresh(){
     party:[createMockPlayerCharacter({id:'mara',name:'Mara Tanner'})],generatedNpcs:{[id]:linked},worldBusinesses:{[business.id]:business},
     metNpcIds:[],npcMemory:{[id]:{...createEmptyMemory(),disposition:40,knownFacts:[{id:'prior-price',text:'A prior pricing agreement.',strength:1,lifespan:1,source:'direct',isPublic:false,timestamp:1}]}}});
 }
-async function visit(initial:GameState,initialTab?:'gossip'){
+async function visit(initial:GameState,initialTab?:'gossip',physicalContactId?:string){
   let state=initial;
   const dispatch=vi.fn((action:AppAction)=>{state=appReducer(state,action);});
   const addMessage=vi.fn();
   await handleOpenDynamicMerchant({gameState:initial,dispatch,addMessage,addGeminiLog:vi.fn(),generalActionContext:'A normal staffed town visit',
-    action:{type:'open_dynamic_merchant',payload:{merchantType:'shop_tavern',buildingId:id,initialTab}} as unknown as Action});
+    action:{type:'open_dynamic_merchant',payload:{merchantType:'shop_tavern',buildingId:id,initialTab,physicalContactId}} as unknown as Action});
   return {state,dispatch,addMessage};
 }
 describe('merchant meetings retain personal continuity',()=>{
   beforeEach(()=>vi.mocked(businessAttendance).mockResolvedValue({open:true,hours:'08:00–18:00'}));
+  it('carries only a contact reference through the real window and settles one present-keeper purchase', async () => {
+    const before = fresh(), businessId = before.generatedNpcs[id].businessId!;
+    before.worldBusinesses[businessId].stock = [{itemId: 'torch', quantity: 2, priceOverride: 0.01}];
+    before.gold = 24;
+    const contact = registerPhysicalMerchantContact(id, () => null);
+    const opened = await visit(before, undefined, contact.id);
+    let state = opened.state;
+    expect(state.merchantModal.physicalContactId).toBe(contact.id);
+    const plainModal = JSON.parse(JSON.stringify(state.merchantModal));
+    expect(plainModal.physicalContactId).toBe(contact.id);
+    expect(Object.values(state.merchantModal).some(value => typeof value === 'function')).toBe(false);
+    const torch = state.merchantModal.merchantInventory.find(item => item.id === 'torch')!;
+    const dispatch = vi.fn((action: AppAction) => {state = appReducer(state, action);});
+    await handleMerchantAction({gameState: state, dispatch, addMessage: vi.fn(), action: {
+      type: 'BUY_ITEM', payload: {merchantId: id, transaction: {buy: {item: torch, cost: 0.01}}}}} as never);
+    expect(state.gold).toBe(23.99);
+    expect(state.worldBusinesses[businessId].stock?.find(line => line.itemId === 'torch')?.quantity).toBe(1);
+    expect(state.inventory.filter(item => item.id === 'torch').reduce((sum, item) => sum + (item.quantity ?? 1), 0)).toBe(1);
+    contact.release();
+    const closed = appReducer(state, {type: 'CLOSE_MERCHANT'});
+    expect(closed.merchantModal.physicalContactId).toBeUndefined();
+    // Rehydrated UI data cannot recreate the disposed reader or keep serving.
+    const restored = {...state, merchantModal: plainModal};
+    dispatch.mockClear();
+    await handleMerchantAction({gameState: restored, dispatch, addMessage: vi.fn(), action: {
+      type: 'BUY_ITEM', payload: {merchantId: id, transaction: {buy: {item: torch, cost: 0.01}}}}} as never);
+    expect(dispatch.mock.calls.map(([action]) => action.type)).toEqual(['ADD_NOTIFICATION']);
+    expect(state.gold).toBe(23.99);
+  });
   it('records first contact for a pre-registered keeper without inventing recognition',async()=>{
     const before=fresh(),{state,addMessage}=await visit(before);
     expect(addMessage).toHaveBeenCalledWith('You meet Tomas Ashwright.','system');

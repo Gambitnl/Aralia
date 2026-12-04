@@ -1,5 +1,7 @@
+import { installBrowserLocksFixture } from '../saveLoad/__tests__/browserLocksFixture';
+import { currentPlaySession, ensurePlaySession, releasePlaySession, sessionSaveKey } from '../saveLoad/playSession';
 /** Uses the real save codec; only IndexedDB's disposable browser backend is replaced. */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { GamePhase } from '../../types/core';
 import { createMockGameState, createMockPlayerCharacter, createMockSpellSlots } from '../../utils/core/factories';
 import * as SaveLoadService from '../saveLoadService';
@@ -38,14 +40,19 @@ function defeatedState() {
   });
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  releasePlaySession();
+  installBrowserLocksFixture();
   localStorage.clear(); sessionStorage.clear(); backend.records.clear();
   window.history.replaceState({}, '', '/Aralia/?phase=game_over');
   vi.clearAllMocks();
   vi.mocked(IDBStorage.putSave).mockReset().mockImplementation(async (id, data) => { backend.records.set(id, data); });
   setIndexedDbAvailable(true);
   SaveLoadService.refreshSaveSlotIndex();
+  await ensurePlaySession();
 });
+
+afterEach(() => releasePlaySession());
 
 describe('dedicated defeat Chronicles', () => {
   it('round-trips fate and source while leaving both manual and rolling recovery bytes untouched', async () => {
@@ -53,9 +60,10 @@ describe('dedicated defeat Chronicles', () => {
     const recovery = { ...state, phase: GamePhase.PLAYING,
       party: state.party.map(member => ({ ...member, hp: 10 })), lastCombatOutcome: undefined };
     await SaveLoadService.saveGame(recovery);
+    const manualKey = currentPlaySession()!.continueSlotId!;
     await SaveLoadService.saveGame(recovery, SaveLoadService.AUTO_SAVE_SLOT_KEY, undefined, { isAutoSave: true });
-    const manual = backend.records.get(SaveLoadService.DEFAULT_SAVE_SLOT_KEY);
-    const rolling = backend.records.get(SaveLoadService.AUTO_SAVE_SLOT_KEY);
+    const manual = backend.records.get(manualKey);
+    const rolling = backend.records.get(sessionSaveKey('autosave'));
     expect((await saveDefeatChronicle(state, slot)).success).toBe(true);
     const loaded = await loadDefeatChronicle(slot);
     expect(loaded.success).toBe(true);
@@ -66,8 +74,8 @@ describe('dedicated defeat Chronicles', () => {
     expect(loaded.data?.gold).toBe(22);
     expect(loaded.data?.party[0].spellSlots).toEqual(state.party[0].spellSlots);
     expect(loaded.data?.party[0].limitedUses).toEqual(state.party[0].limitedUses);
-    expect(backend.records.get(SaveLoadService.DEFAULT_SAVE_SLOT_KEY)).toBe(manual);
-    expect(backend.records.get(SaveLoadService.AUTO_SAVE_SLOT_KEY)).toBe(rolling);
+    expect(backend.records.get(manualKey)).toBe(manual);
+    expect(backend.records.get(sessionSaveKey('autosave'))).toBe(rolling);
     expect(localStorage.getItem(slot)).toBeNull();
   });
 

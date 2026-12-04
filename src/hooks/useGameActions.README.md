@@ -13,7 +13,9 @@ A key feature of this hook is the generation of more **diegetic (narrative) play
 
 ```mermaid
 flowchart TD
-  PlayerAction["UI submits Action"] --> LoadingGate["Set loading unless action is UI-only"]
+  PlayerAction["UI submits Action"] --> MapInspection{"Open or close map?"}
+  MapInspection -->|yes| MapHandler["Existing map toggle and NPC context reset"]
+  MapInspection -->|no| LoadingGate["Set loading unless action is UI-only"]
   LoadingGate --> Context["Build player, location, NPC, discovery, and prompt context"]
   Context --> Registry["Lazy-load action handler registry"]
   Registry --> Handler{"Handler exists?"}
@@ -27,6 +29,11 @@ flowchart TD
 
 `useGameActions` is an orchestrator. Handler modules own domain behavior; this
 hook owns action routing, shared context, error boundaries, and loading cleanup.
+Map opening/dismissal uses the existing `handleToggleMap` immediately after the
+stale-error clear, inside the same error boundary. It does not read location/NPC
+narration context or wait for the full gameplay registry. Other actions keep the
+existing context, geographic presence guards and loading lifecycle. This changes
+no travel, resources, discovery, source identity or save fields.
 
 ## Interface
 

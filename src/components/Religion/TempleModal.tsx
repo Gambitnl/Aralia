@@ -27,6 +27,7 @@ import { WindowFrame } from '../ui/WindowFrame';
 import { WINDOW_KEYS } from '../../styles/uiIds';
 // GG-378: shared button style and control roles.
 import { Button } from '../ui/Button';
+import { BTN_FOCUS_VISIBLE } from '../../styles/buttonStyles';
 
 // ============================================================================
 // Holy Symbol Glyphs
@@ -89,7 +90,7 @@ const TempleModal: React.FC<TempleModalProps> = ({
     onClose,
     onAction
 }) => {
-    const { state } = useGameState();
+    const { state, dispatch } = useGameState();
     const [lastActionMessage, setLastActionMessage] = useState<string | null>(null);
 
     const deity = useMemo(() => DEITIES.find(d => d.id === temple.deityId), [temple.deityId]);
@@ -246,6 +247,14 @@ const TempleModal: React.FC<TempleModalProps> = ({
                                         style={{ width: `${Math.min(100, Math.max(0, (favorScore + 100) / 2))}%` }}
                                     ></div>
                                 </div>
+                                {/* Lets the player inspect standing across the full pantheon without leaving the temple */}
+                                <button
+                                    type="button"
+                                    onClick={() => dispatch?.({ type: 'TOGGLE_DIVINE_FAVOR' })}
+                                    className={`${BTN_FOCUS_VISIBLE} mt-3 w-full rounded-md border border-gray-700 bg-gray-800 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:border-amber-600/60 hover:bg-gray-700 transition-colors`}
+                                >
+                                    View All Deities
+                                </button>
                             </div>
                         </div>
 

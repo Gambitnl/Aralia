@@ -84,4 +84,23 @@ describe('OpeningSituationGate', () => {
         fireEvent.click(skipBtn);
         expect(dispatch).toHaveBeenCalledWith({ type: 'SKIP_OPENING_SITUATION' });
     });
+
+    it('shows a formatting explanation instead of claiming the model is unreachable on parse failures', () => {
+        const dispatch = vi.fn<(action: AppAction) => void>();
+        const state = {
+            ...createMockGameState(),
+            gameEntry: {
+                status: 'model-unavailable' as const,
+                situation: null,
+                sceneImage: INITIAL_SCENE_IMAGE_STATE,
+                error: 'Model output could not be parsed into an opening situation.',
+            },
+        };
+
+        render(<OpeningSituationGate gameState={state} dispatch={dispatch} />);
+
+        const blocker = screen.getByTestId('opening-situation-unavailable');
+        expect(within(blocker).getByText(/reply couldn't be read cleanly/i)).toBeInTheDocument();
+        expect(within(blocker).queryByText(/isn't reachable right now/i)).not.toBeInTheDocument();
+    });
 });

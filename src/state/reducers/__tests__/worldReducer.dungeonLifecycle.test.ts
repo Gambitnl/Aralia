@@ -18,12 +18,26 @@ import { describe, expect, it } from 'vitest';
 import { worldReducer } from '../worldReducer';
 import { createMockGameState } from '../../../utils/core/factories';
 import { canonicalDungeonId } from '../../../systems/worldforge/dungeon/world/deriveIdentity';
+import {captureDungeonSource} from '../../../systems/worldforge/dungeon/world/dungeonSource';
+import {generateDungeon} from '../../../systems/worldforge/dungeon/generateDungeon';
 
 // ============================================================================
 // Reducer Lifecycle Contract
 // ============================================================================
 
 describe('worldReducer dungeon lifecycle', () => {
+  it('persists the entered source once without granting progress and refuses another full world',()=>{
+    const seedPath='wf:42/cell:751/dungeon:source-proof';
+    const identity={seedPath,dungeonId:canonicalDungeonId(seedPath)};
+    const plan=generateDungeon({seed:42,seedPath,params:{theme:'crypt',roomCount:8}});
+    const source=captureDungeonSource(identity,42,[plan,plan,plan]);
+    const state=createMockGameState({worldSeed:42});
+    const patch=worldReducer(state,{type:'DUNGEON_ENTERED',payload:{identity,source}});
+    expect(patch.dungeonExpeditions?.[identity.dungeonId].source).toEqual(source);
+    expect(patch.dungeonExpeditions?.[identity.dungeonId].progress.claimedTreasureIds).toEqual([]);
+    expect(patch.dungeonExpeditions?.[identity.dungeonId].progress.exploredCellKeysByLevel).toEqual({});
+    expect(worldReducer({...state,worldSeed:42+2**32},{type:'DUNGEON_ENTERED',payload:{identity,source}})).toEqual({});
+  });
   it('consumes only the saved combat landing and preserves newer source injuries while walking resumes', () => {
     const seedPath = 'wf:42/cell:751/dungeon:reducer-proof';
     const identity = {dungeonId:canonicalDungeonId(seedPath),seedPath};

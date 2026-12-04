@@ -31,8 +31,8 @@
  * ARCHITECTURAL ADVISORY:
  * RE-EXPORT BRIDGE / MIDDLEMAN: Forwards exports to another file.
  *
- * Last Sync: 09/09/2026, 14:39:58
- * Dependents: App.tsx, components/SaveLoad/LoadGameModal.tsx, components/SaveLoad/SaveSlotSelector.tsx, components/layout/MainMenu.tsx, hooks/actions/handleSystemAndUi.ts, hooks/useAutoSave.ts, hooks/useGameInitialization.ts, state/appState.ts
+ * Last Sync: 09/11/2026, 14:19:27
+ * Dependents: App.tsx, components/SaveLoad/LoadGameModal.tsx, components/SaveLoad/SaveSlotSelector.tsx, components/layout/MainMenu.tsx, components/screens/AppPhaseContent.tsx, components/screens/GameOverScreen.tsx, hooks/actions/handleSystemAndUi.ts, hooks/app/useAppCharacterEntry.ts, hooks/app/useAppPreferences.ts, hooks/app/useAppWorldGeneration.ts, hooks/useAutoSave.ts, hooks/useGameInitialization.ts, services/combatDefeatService.ts, state/appState.ts
  * Imports: 5 files
  *
  * MULTI-AGENT SAFETY:
@@ -51,10 +51,12 @@ export type {
 
 export {
   clearAllSaves,
+  expireInactiveChronicles,
   deleteSaveGame,
   getLatestSaveTimestamp,
   hasSaveGame,
   loadGame,
+  readStoredSavePayload,
   saveGame,
 } from './saveLoad/saveLoadCore';
 

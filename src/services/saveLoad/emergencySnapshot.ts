@@ -5,9 +5,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 28/10/2026, 18:54:15
+ * Last Sync: 09/11/2026, 15:15:12
  * Dependents: services/combatDefeatService.ts, services/saveLoad/saveStorageInit.ts
- * Imports: 5 files
+ * Imports: 6 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -17,8 +17,9 @@
 // @dependencies-end
 
 import type { GameState } from '../../types';
+import { createSaveIdentity, currentPlaySession, publishSaveNotice, sessionSaveKey } from './playSession';
 import { SafeStorage, logger, simpleHash } from '../../utils/core';
-import { EMERGENCY_SAVE_KEY, SAVE_GAME_VERSION } from './saveLoadConstants';
+import { SAVE_GAME_VERSION } from './saveLoadConstants';
 import type { StoredSavePayload } from './saveLoadConstants';
 import { calculatePlaytimeSeconds, extractPreview } from './saveLoadHelpers';
 import { getSaveSlots } from './saveSlotIndex';
@@ -46,6 +47,8 @@ export function writeEmergencySnapshot(gameState: GameState, target: {
     };
     const previous = getSaveSlots().find(slot => slot.slotId === target.slotId);
     const payload: StoredSavePayload = {
+      identity: createSaveIdentity(state),
+      sourceChronicleId: currentPlaySession()?.sourceChronicleId,
       version: SAVE_GAME_VERSION,
       slotId: target.slotId,
       slotName: target.slotName,
@@ -54,7 +57,7 @@ export function writeEmergencySnapshot(gameState: GameState, target: {
       state,
       checksum: simpleHash(JSON.stringify(state)),
     };
-    const key = target.backupKey ?? EMERGENCY_SAVE_KEY;
+    const key = target.backupKey ?? sessionSaveKey('emergency');
     const serialized = JSON.stringify(payload);
     SafeStorage.setItem(key, serialized);
     return { succeeded: true, clearIfCurrent: () => {
@@ -64,6 +67,7 @@ export function writeEmergencySnapshot(gameState: GameState, target: {
     } };
   } catch (error) {
     logger.error('Emergency save failed', { error });
+    publishSaveNotice(error instanceof Error ? 'Emergency save failed: ' + error.message + '. Previous recovery records are preserved.' : 'Emergency save failed. Previous recovery records are preserved.');
     return { succeeded: false, clearIfCurrent: () => {} };
   }
 }

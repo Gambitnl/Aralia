@@ -17,9 +17,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 28/10/2026, 12:40:13
+ * Last Sync: 08/11/2026, 17:45:18
  * Dependents: components/screens/index.ts
- * Imports: 12 files
+ * Imports: 13 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -35,6 +35,7 @@
 import React, { lazy, Suspense } from 'react';
 // Error boundary component to prevent UI faults in 3D/world views from breaking the app
 import ErrorBoundary from '../ui/ErrorBoundary';
+import {SystemMenu} from '../ActionPane/SystemMenu';
 // Loading spinner displayed when lazy components or terrain assets are resolving
 import { LoadingSpinner } from '../ui/LoadingSpinner';
 // Global game state definitions and domain entity types
@@ -44,6 +45,7 @@ import type { Location, NPC, Item } from '../../types';
 import type { AtlasGroundDrilldown } from '@/systems/worldforge/leaf3d/atlasGroundDrilldown';
 // World configuration for cell dimensions and meters-per-cell scaling
 import { WORLD3D_CONFIG } from '../../systems/world3d/config';
+import { BTN_FOCUS_VISIBLE } from '../../styles/buttonStyles';
 
 // Lazy load world components to avoid heavy module execution during initial load
 const GameLayout = lazy(() => import('../layout/GameLayout'));
@@ -142,7 +144,28 @@ export const PlayingScreen: React.FC<PlayingScreenProps> = ({
           zIndex: 40,
         }}
       >
-        <MapSurfaceToggle />
+        {/* Map inspection must retain normal save/menu access without opening
+            ground or resuming play. The existing action owner still admits saves. */}
+        <div className="flex items-center gap-2">
+          {/* Keep a direct 3D re-entry button visible when browsing the standalone Atlas explorer. */}
+          <button
+            type="button"
+            data-testid="atlas-enter-3d"
+            disabled={Boolean(gameState.isLoading)}
+            onClick={() => onAction({ type: 'toggle_three_d', label: 'Enter 3D World' })}
+            title="Enter 3D World View (Hotkey: V)"
+            className={`${BTN_FOCUS_VISIBLE} flex min-h-11 items-center gap-1.5 rounded-md border border-sky-500/60 bg-sky-950/90 px-3 py-2 font-outfit text-xs font-semibold text-sky-100 shadow-[0_2px_8px_rgba(0,0,0,0.4)] hover:bg-sky-900 disabled:opacity-50`}
+          >
+            <span>Enter 3D</span>
+            <kbd className="hidden sm:inline-block rounded bg-gray-900 px-1 py-0.5 font-mono text-[10px] text-sky-300 border border-gray-700">V</kbd>
+          </button>
+          <SystemMenu compact onAction={onAction} disabled={Boolean(gameState.isLoading)}
+            unreadDiscoveryCount={gameState.unreadDiscoveryCount??0}
+            hasNewRateLimitError={Boolean(gameState.hasNewRateLimitError)}
+            isDevModeEnabled={Boolean(gameState.isDevModeEnabled)} autoSaveEnabled={autoSaveEnabled}
+            combatDifficulty={combatDifficulty} rulesEdition={rulesEdition} allowSaveScum={allowSaveScum}/>
+          <MapSurfaceToggle />
+        </div>
       </div>
     </div>
   ) : (

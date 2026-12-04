@@ -1,18 +1,11 @@
-/**
- * Keeps saved startup preferences and deferred catalogs beside the existing
- * autosave hook. App still owns game state; these effects register at the same
- * point and in the same order as the former App block. Catalog loading stays
- * off the main-menu path and hydration still gates preference writes/autosave.
- */
-
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 25/10/2026, 01:23:21
- * Dependents: App.tsx
- * Imports: 11 files
+ * Last Sync: 09/11/2026, 15:15:13
+ * Dependents: App.tsx, components/screens/AppPhaseContent.tsx
+ * Imports: 13 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -20,6 +13,15 @@
  * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
  */
 // @dependencies-end
+
+import { publishSaveNotice } from '../../services/saveLoad/playSession';
+import { SafeSession } from '../../utils/core';
+/**
+ * Keeps saved startup preferences and deferred catalogs beside the existing
+ * autosave hook. App still owns game state; these effects register at the same
+ * point and in the same order as the former App block. Catalog loading stays
+ * off the main-menu path and hydration still gates preference writes/autosave.
+ */
 
 import { useEffect, useState, type Dispatch } from "react";
 import { GamePhase, type Item } from "../../types";
@@ -42,8 +44,23 @@ export function useAppPreferences(gameState: GameState, dispatch: Dispatch<AppAc
   // localStorage payloads to IDB. Runs once on mount, before any save/load
   // UI checks can read stale data. Safe to call multiple times (idempotent).
   useEffect(() => {
-    SaveLoadService.initializeStorage();
-  }, []);
+    let live = true;
+    const maintain = async () => {
+      try {
+        await SaveLoadService.initializeStorage();
+        const report = await SaveLoadService.expireInactiveChronicles();
+        if (!live || (!report.expired.length && !report.failures.length)) return;
+        const message = (report.expired.length ? 'Expired inactive Chronicles: ' + report.expired.join(', ') + '. ' : '')
+          + (report.failures.length ? 'Could not expire: ' + report.failures.join(', ') + '.' : '');
+        SafeSession.trySetItem('aralia_rpg_maintenance_notice', message);
+        dispatch({ type: 'ADD_NOTIFICATION', payload: { type: report.failures.length ? 'error' : 'info', message } });
+        window.dispatchEvent(new Event('aralia-saves-changed'));
+      } catch (error) { if (live) publishSaveNotice(error instanceof Error ? error.message : 'Save maintenance failed. Existing records are preserved.'); }
+    };
+    void maintain();
+    const timer = window.setInterval(() => { void maintain(); }, 60_000);
+    return () => { live = false; clearInterval(timer); };
+  }, [dispatch]);
 
   const autoSaveEnabled = gameState.autoSaveEnabled ?? true;
   const [isAutoSavePrefHydrated, setIsAutoSavePrefHydrated] = useState(false);
@@ -117,6 +134,19 @@ export function useAppPreferences(gameState: GameState, dispatch: Dispatch<AppAc
   // Best-effort autosave for refresh safety.
   // Gate on preference hydration so we don't accidentally autosave if the user
   // previously disabled the feature.
+  // Recovery failures use the existing notification surface and survive reload.
+  useEffect(() => {
+    let previous = '';
+    const report = (event?: Event) => {
+      const message = event instanceof CustomEvent ? String(event.detail) : SafeSession.getItem('aralia_rpg_save_notice');
+      if (!message || message === previous) return;
+      previous = message;
+      dispatch({ type: 'ADD_NOTIFICATION', payload: { type: 'error', message } });
+    };
+    report();
+    window.addEventListener('aralia-save-failure', report);
+    return () => window.removeEventListener('aralia-save-failure', report);
+  }, [dispatch]);
   useAutoSave(gameState, isAutoSavePrefHydrated ? autoSaveEnabled : false);
 
   return { autoSaveEnabled, combatDifficulty, rulesEdition, allowSaveScum, itemsById };

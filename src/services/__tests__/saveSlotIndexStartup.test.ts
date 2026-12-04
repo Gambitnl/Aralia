@@ -41,6 +41,19 @@ describe('save menu startup', () => {
     const { setIndexedDbAvailable } = await import('../saveLoad/saveLoadHelpers');
     expect(getSaveSlots()).toEqual([slot]);
     setIndexedDbAvailable(false);
-    expect(getSaveSlots()).toEqual([slot]);
+    // Factual preview enrichment is additive; the stored timestamp and key stay.
+    expect(getSaveSlots()).toEqual([expect.objectContaining(slot)]);
+  });
+
+  it('shows factual legacy character/world labels and an unknown date without rewriting bytes', async () => {
+    const key = 'aralia_rpg_slot_legacy';
+    const original = JSON.stringify({ party: [{ id: 'legacy-hero', name: 'Ryn' }], worldSeed: 17, currentLocationId: 'cell_12' });
+    localStorage.setItem(key, original);
+    localStorage.setItem('aralia_rpg_save_slots_index', JSON.stringify([{ slotId: key, slotName: 'Old journey', lastSaved: 999 }]));
+    const { setIndexedDbAvailable } = await import('../saveLoad/saveLoadHelpers'); setIndexedDbAvailable(false);
+    const { getSaveSlots } = await import('../saveLoad/saveSlotIndex');
+    expect(getSaveSlots()).toEqual([expect.objectContaining({ slotId: key, characterName: 'Ryn', journeyName: 'World 17', lastSaved: 0 })]);
+    expect(getSaveSlots()[0].lastPlayed).toBeUndefined();
+    expect(localStorage.getItem(key)).toBe(original);
   });
 });

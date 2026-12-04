@@ -18,9 +18,9 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 29/10/2026, 01:02:45
+ * Last Sync: 09/11/2026, 15:15:13
  * Dependents: App.tsx, components/screens/AppPhaseContent.tsx, hooks/app/useAppCharacterEntry.ts, hooks/app/useAppDeveloperMenu.ts, hooks/app/useAppWorldGeneration.ts
- * Imports: 19 files
+ * Imports: 20 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -50,6 +50,7 @@
 
 // -- Imports --
 // React core: useCallback memoizes the callbacks so they don't re-create on every render.
+import { beginNewPlayCampaign } from '../services/saveLoad/playSession';
 import React, { useCallback } from 'react';
 // Game types used across this hook for typing characters, maps, items, and payloads.
 import { GamePhase, PlayerCharacter, Item, StartGameSuccessPayload } from '../types';
@@ -135,6 +136,7 @@ export function useGameInitialization({
   // Each party member gets full mechanical stats AND an AI-generated backstory
   // via the CompanionGenerator pipeline (skeleton + soul).
   const handleSkipCharacterCreator = useCallback(async () => {
+    await beginNewPlayCampaign();
     // Show a loading overlay while the async generation runs.
     dispatch({ type: 'SET_LOADING', payload: { isLoading: true, message: "Generating party with full backstories..." } });
 
@@ -269,6 +271,7 @@ export function useGameInitialization({
       // entry3DAnchor so 3D entry frames the chosen town (cell-native world).
       startTown?: { atlasCellId: number; name?: string; region?: string; centerPx?: readonly [number, number] },
     ) => {
+      await beginNewPlayCampaign();
       // Look up the starting location (e.g. the town square) for its description text.
       const initialLocation = LOCATIONS[STARTING_LOCATION_ID];
 

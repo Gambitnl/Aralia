@@ -192,7 +192,16 @@ export const SIDEBAR_STEPS: SidebarStepConfig[] = [
     step: CreationStep.Visuals,
     label: 'Appearance',
     group: 'origin',
-    getSelectionSummary: (state) => `${state.visuals.gender} ${state.visuals.hairColor} ${state.visuals.hairStyle}`,
+    // the 3D look leads once chosen; the sprite fields stay the fallback text
+    getSelectionSummary: (state) => {
+      const look = state.appearance;
+      if (look?.hairStyle || look?.height !== undefined) {
+        const hair = look.hairStyle ? look.hairStyle.charAt(0).toUpperCase() + look.hairStyle.slice(1) : null;
+        const height = look.height !== undefined ? `${Math.round(look.height * 100)}% height` : null;
+        return [state.visuals.gender, hair, height].filter(Boolean).join(' · ');
+      }
+      return `${state.visuals.gender} ${state.visuals.hairColor} ${state.visuals.hairStyle}`;
+    },
     isVisible: () => true,
   },
 

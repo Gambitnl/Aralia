@@ -1,10 +1,17 @@
+/**
+ * @file src/types/business.ts
+ * Types for the business ownership and simulation system.
+ * BusinessState: legacy stronghold-linked businesses.
+ * WorldBusiness: standalone businesses with NPC or player ownership.
+ */
+
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
- * SHARED UTILITY: Multiple systems rely on these exports.
+ * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 13/06/2026, 14:05:14
- * Dependents: components/Economy/LedgerBook.tsx, components/World3D/World3DWrapper.tsx, data/economy/businessTemplates.ts, systems/economy/BusinessAcquisition.ts, systems/economy/BusinessManagement.ts, systems/economy/BusinessSimulation.ts, systems/economy/NpcBusinessManager.ts, systems/worldforge/bridge/groundChunkLoader.ts
+ * Last Sync: 07/11/2026, 07:27:11
+ * Dependents: components/ActionPane/useActionGeneration.ts, components/DesignPreview/steps/PreviewEconCraft.tsx, components/Economy/CommerceDesk.tsx, components/Economy/LedgerBook.tsx, components/Economy/RealEstateModal.tsx, components/Economy/commerceDeskSelectors.ts, components/World3D/residentMarketDetour.ts, components/World3D/useResidentMarketLife.ts, data/economy/businessStock.ts, data/economy/businessTemplates.ts, hooks/actions/handleMerchantInteraction.ts, hooks/useBusinessAttendance.ts, services/dialogueService.ts, systems/economy/BusinessAcquisition.ts, systems/economy/BusinessManagement.ts, systems/economy/BusinessSimulation.ts, systems/economy/NpcBusinessManager.ts, systems/economy/businessAttendance.ts, systems/economy/businessMarketVisit.ts, systems/economy/businessStockLocations.ts, systems/economy/businessTradeAccounts.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/groundProps.ts, systems/worldforge/bridge/townEconomy.ts, systems/worldforge/townsim/npcsForCell.ts, systems/worldforge/townsim/registerBurgMerchants.ts, systems/worldforge/townsim/shopLife.ts, systems/worldforge/townsim/townBusinessIdentity.ts
  * Imports: None
  *
  * MULTI-AGENT SAFETY:
@@ -13,13 +20,6 @@
  * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
  */
 // @dependencies-end
-
-/**
- * @file src/types/business.ts
- * Types for the business ownership and simulation system.
- * BusinessState: legacy stronghold-linked businesses.
- * WorldBusiness: standalone businesses with NPC or player ownership.
- */
 
 export type BusinessType =
   | 'tavern'
@@ -98,6 +98,24 @@ export interface WorldBusiness extends Omit<BusinessState, 'strongholdId'> {
    */
   stock?: BusinessStockEntry[];
 
+  /** Optional additional physical stores of this SAME business's goods.
+   * `stock` remains its shop shelves. Goods moved here are removed from those
+   * shelves; neither a crate prop nor a family link creates inventory. Normal
+   * play must admit the real holder/site before creating one of these records.
+   * Older businesses omit this field and retain their existing shop behavior. */
+  stockLocations?: Record<string, BusinessStockLocation>;
+
+  /** Actual successful goods trades with the player, scoped to the resident
+   * who owned the business at settlement. Absent means no recorded history,
+   * not zero lifetime income. These totals are neither profit nor spendable
+   * opening cash, and never backfill the abstract daily customer simulation. */
+  tradeAccounts?: Record<string, BusinessTradeAccount>;
+
+  /** One current/last real goods trip by this business's resident keeper.
+   * Stock remains in the existing shop/carried/stall stores. A saved phase
+   * grants no arrival or service without the current physical authority. */
+  marketVisit?: BusinessMarketVisit;
+
   npcOwnerProfile?: NpcBusinessProfile;
 
   // Management tracking
@@ -111,6 +129,19 @@ export interface WorldBusiness extends Omit<BusinessState, 'strongholdId'> {
   foundedDay?: number;
 }
 
+/** Conserved proceeds and payments from observed goods settlements only.
+ * Household identity survives shop succession; lastTrade is a bounded receipt
+ * while integer-copper totals preserve all recorded settlements for this owner. */
+export interface BusinessTradeAccount {
+  ownerId: string;
+  resident?: {burgId: number; memberId: string};
+  receivedCopper: number;
+  paidCopper: number;
+  unitsSold: number;
+  unitsBought: number;
+  lastTrade: {itemId: string; direction: 'sale' | 'purchase'; amountCopper: number; servedById: string | null; at: string | null};
+}
+
 /**
  * A single line of persisted, owned shop stock: a catalog item id, how many are
  * on the shelf, and an optional flat GP price override. When `priceOverride` is
@@ -121,6 +152,70 @@ export interface BusinessStockEntry {
   itemId: string;        // key into ALL_ITEMS
   quantity: number;      // units currently on the shelf (>= 0)
   priceOverride?: number; // optional flat GP price; bypasses the derived formula
+}
+
+/** A separately counted load or stall stock, owned by its enclosing business.
+ * Identity is a household member key, never a generated roster array index.
+ * These records do not themselves grant work, property access or trading. */
+export interface BusinessStockLocation {
+  kind: 'carried' | 'market_stall';
+  holderMemberId: string;
+  /** Recorded carrier/source prop identity; do not infer it from proximity. */
+  sourceId: string;
+  stock: BusinessStockEntry[];
+}
+
+export type BusinessMarketPhase = 'loading' | 'outbound' | 'setting_up' | 'trading'
+  | 'packing' | 'inbound' | 'unloading' | 'complete' | 'held';
+
+/** Accepted world metres, shared by the normal resident walking owner. */
+export interface BusinessMarketPoint { xM: number; yM: number; zM: number }
+
+/** A plain saved trip receipt, never a second NPC, shop or inventory.
+ * The route and measured body retain the admission that prepared this visit;
+ * live movement still checks support, doors and other bodies at every step.
+ * Phase times use game-clock milliseconds, including dates before year 1970.
+ * Receipts do not simulate customers, mint stock or award income. */
+export interface BusinessMarketVisit {
+  id: string;
+  worldSeed: number;
+  day: number;
+  ownerId: string;
+  holderMemberId: string;
+  sourceId: string;
+  sourceSignature: string;
+  loadLocationId: string;
+  stallLocationId: string;
+  phase: BusinessMarketPhase;
+  startedAt: number;
+  phaseStartedAt: number;
+  lastObservedAt: number;
+  closesAt: number;
+  returnBy: number;
+  revision: number;
+  position: BusinessMarketPoint;
+  /** Last physically accepted facing; absent older trips keep their live facing. */
+  facingY?: number;
+  shopPosition: BusinessMarketPoint;
+  stallPosition: BusinessMarketPoint;
+  route: BusinessMarketPoint[];
+  /** Original permission corridor, captured before the first live detour.
+   * Further replanning cannot gradually widen access through its own routes. */
+  admittedRoute?: BusinessMarketPoint[];
+  /** Next physically reached waypoint; clock jumps cannot skip it. */
+  routeIndex: number;
+  walkMetersPerSecond: number;
+  body: {
+    radiusM: number;
+    heightM: number;
+    marginM?: number;
+    footprint?: { minXM: number; maxXM: number; minZM: number; maxZM: number; yawRad: number };
+  };
+  capacityLb: number;
+  personalLoadLb: number;
+  /** The selected owned quantities, not a rolled market inventory. */
+  load: Array<{ itemId: string; quantity: number; shelfQuantity: number }>;
+  heldReason?: string;
 }
 
 export interface NpcBusinessProfile {

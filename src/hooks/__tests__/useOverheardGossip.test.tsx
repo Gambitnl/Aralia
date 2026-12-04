@@ -107,4 +107,16 @@ describe('saved overheard gossip',()=>{
   fixture.town=town([event,{...event,summary:'Conflicting record.'}]);tick();
   expect(d).not.toHaveBeenCalled();unmount();tick();expect(d).not.toHaveBeenCalled();
  });
+
+ it('breaks up consecutive came_of_age gossip when other gossip kinds exist in the pool',()=>{
+  const d=vi.fn();
+  fixture.town=town([
+   {...event,id:101,day:5,kind:'came_of_age',summary:'A came of age.'},
+   {...event,id:102,day:5,kind:'came_of_age',summary:'B came of age.'},
+   {...event,id:103,day:4,kind:'festival',summary:'Lantern festival.'},
+  ]);
+  renderHook(()=>useOverheardGossip(state(),d));
+  tick(3);
+  expect(published(d).map(m=>(m.metadata!.townGossip as {eventId:number}).eventId)).toEqual([102,103,101]);
+ });
 });

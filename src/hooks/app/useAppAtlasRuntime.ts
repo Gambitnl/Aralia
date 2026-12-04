@@ -1,4 +1,4 @@
-/** Retains the exact live Atlas receipt and restores saved addresses through the canonical pipeline. Rejected addresses still heal to Atlas before a different ground fallback can mount. */
+/** Retains exact Atlas receipts and restores saved addresses through the canonical pipeline. Rejected addresses stay preserved with accepted feet while Atlas prevents a different ground fallback from mounting. */
 
 // @dependencies-start
 /**
@@ -16,7 +16,7 @@
  */
 // @dependencies-end
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import type { Dispatch } from "react";
 import type { GameState } from "../../types/state";
 import type { AppAction } from "../../state/actionTypes";
@@ -34,10 +34,19 @@ export function useAppAtlasRuntime(gameState: GameState, dispatch: Dispatch<AppA
 
   // Derive a small stable cache input from the authoritative town records.
   // Gossip, wealth and daily life must not regenerate this saved terrain.
-  const townLayoutsJson = JSON.stringify(Object.fromEntries(Object.entries(gameState.townSim ?? {})
-    .filter(([, town]) => town.layoutRevision !== undefined)
-    .map(([id, town]) => [id, {layoutRevision: town.layoutRevision}])));
-  const townLayouts = useMemo(() => JSON.parse(townLayoutsJson) as TownLayoutStates, [townLayoutsJson]);
+  const selectionRef=useRef<TownLayoutStates>({});
+  const entries=Object.entries(gameState.townSim??{}).filter(([,town])=>town.layoutRevision!==undefined||town.observedTownSource!==undefined);
+  // Keep exact observation objects without serializing megabytes on every
+  // render. Life updates reuse the projection; replacing a source object, even
+  // with the same claimed seal, forces the guarded restore reader to recheck it.
+  if(Object.keys(selectionRef.current).length!==entries.length||entries.some(([id,town])=>
+    selectionRef.current[Number(id)]?.layoutRevision!==town.layoutRevision||
+    selectionRef.current[Number(id)]?.observedTownSource!==town.observedTownSource)){
+    selectionRef.current=Object.fromEntries(entries.map(([id,town])=>[id,{
+      ...(town.layoutRevision!==undefined?{layoutRevision:town.layoutRevision}:{}),
+      ...(town.observedTownSource!==undefined?{observedTownSource:town.observedTownSource}:{})}]));
+  }
+  const townLayouts=selectionRef.current;
   const atlasGroundRuntime = useMemo(() => {
     // Wave 1 object identity wins during the live descent. This also avoids an
     // unnecessary regeneration between the address dispatch and 3D mounting.
@@ -47,7 +56,7 @@ export function useAppAtlasRuntime(gameState: GameState, dispatch: Dispatch<AppA
     // Retained foundation profiles also need their source-tagged Region rebuilt.
     // The same address alone cannot authorize today's foundation mask.
     const olderSelection = Object.values(townLayouts).some(town =>
-      town.layoutRevision !== undefined && town.layoutRevision !== CURRENT_TOWN_LAYOUT_REVISION);
+      town.observedTownSource !== undefined || town.layoutRevision !== undefined && town.layoutRevision !== CURRENT_TOWN_LAYOUT_REVISION);
     if (atlasGroundDrilldown && gameState.atlasGroundAddress && !olderSelection && (gameState.worldforgeTerrainRevision ?? CURRENT_TERRAIN_REVISION) === CURRENT_TERRAIN_REVISION) {
       const transientAddress = atlasGroundAddressFromDrilldown(atlasGroundDrilldown);
       // Loading another slot can replace reducer state without remounting App.
@@ -73,26 +82,27 @@ export function useAppAtlasRuntime(gameState: GameState, dispatch: Dispatch<AppA
     };
   }, [atlasGroundDrilldown, gameState.atlasGroundAddress, gameState.worldSeed, gameState.worldforgeTerrainRevision, townLayouts]);
 
-  // A structurally valid but stale address is discovered only after canonical
-  // generation. Heal back to native Atlas before TransitionController can mount
-  // Classic's cell-centred fallback and accidentally show a different Local.
+  // A rejected source address cannot authorize another Local. Keep its exact
+  // evidence and accepted feet for recovery; selecting a map is not permission
+  // to erase them or respawn at a cell center. Atlas is the safe inspection view.
+  const rejectedNotice = useRef<string | null>(null);
   useEffect(() => {
-    if (!atlasGroundRuntime.rejected) return;
-
-    dispatch({ type: "SET_ATLAS_GROUND_ADDRESS", payload: null });
-    dispatch({ type: "SET_PLAYER_GROUND_POS", payload: { position: null } });
+    if (!atlasGroundRuntime.rejected) { rejectedNotice.current = null; return; }
     dispatch({ type: "SET_MAP_SURFACE", payload: "worldforge" });
     if (gameState.worldViewMode === "3d") {
       dispatch({ type: "SET_WORLD_VIEW_MODE", payload: "atlas" });
     }
+    const evidence = JSON.stringify(gameState.atlasGroundAddress);
+    if (rejectedNotice.current === evidence) return;
+    rejectedNotice.current = evidence;
     dispatch({
       type: "ADD_NOTIFICATION",
       payload: {
         type: "warning",
-        message: "The saved Atlas location is no longer valid. Select the location again.",
+        message: "Your saved Atlas terrain could not be restored. Your saved location is preserved; ground entry needs source recovery.",
       },
     });
-  }, [atlasGroundRuntime.rejected, dispatch, gameState.worldViewMode]);
+  }, [atlasGroundRuntime.rejected, dispatch, gameState.worldViewMode, gameState.atlasGroundAddress]);
 
   const activeAtlasGroundDrilldown = atlasGroundRuntime.drilldown;
   const safeWorldViewMode =

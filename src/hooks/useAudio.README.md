@@ -1,5 +1,12 @@
 # useAudio Hook (`src/hooks/useAudio.ts`)
 
+Verified: 2026-11-07
+
+The hook also stores `ambientVolume` in `aralia_audio_settings`. Its default is
+0.35, so older settings keep their speech volume and mute choice. The new
+ambient player is not mounted yet. See
+[Audio](../../docs/architecture/domains/audio.md) for its current state.
+
 ## Purpose
 
 The `useAudio` custom React hook encapsulates the logic related to audio playback in the Aralia RPG application. Specifically, it manages:
@@ -36,6 +43,12 @@ audio machinery until speech playback is actually needed.
 interface UseAudioOutput {
   playPcmAudio: (base64PcmData: string) => Promise<void>;
   cleanupAudioContext: () => void;
+  volume: number;
+  ambientVolume: number;
+  isMuted: boolean;
+  setVolume: (volume: number) => void;
+  setAmbientVolume: (volume: number) => void;
+  toggleMute: () => void;
 }
 
 function useAudio(addMessage: AddMessageFn): UseAudioOutput;

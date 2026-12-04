@@ -19,8 +19,8 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 31/10/2026, 14:54:56
- * Dependents: components/CharacterCreator/CharacterCreator.tsx, components/CharacterCreator/FeatSelection.tsx, components/Combat/useSpellGroundEdits.ts, components/ConversationPanel/CompanionGoalDestinationChoices.tsx, components/ConversationPanel/CompanionGoalWorkChoices.tsx, components/ConversationPanel/CompanionPreparationChoices.tsx, components/ConversationPanel/CompanionRumorChoices.tsx, components/ConversationPanel/CompanionTravelChoices.tsx, components/ConversationPanel/ConversationPanel.tsx, components/gameEntry/OpeningSituationGate.tsx, components/layout/AppShell.tsx, components/layout/DebugModals.tsx, components/layout/GameModals.tsx, components/puzzles/PuzzleRuntimeModal.tsx, components/screens/AppPhaseContent.tsx, components/screens/CharacterCreatorScreen.tsx, components/ui/GameGuideModal.tsx, components/ui/NotificationSystem.tsx, hooks/actions/actionHandlers.ts, hooks/actions/handleEncounter.ts, hooks/actions/handleGeminiCustom.ts, hooks/actions/handleItemInteraction.ts, hooks/actions/handleLodging.ts, hooks/actions/handleMerchantInteraction.ts, hooks/actions/handleNpcInteraction.ts, hooks/actions/handleObservation.ts, hooks/actions/handleOracle.ts, hooks/actions/handleResourceActions.ts, hooks/actions/handleSystemAndUi.ts, hooks/actions/handleWorldEvents.ts, hooks/app/useAppAmbientDialogue.ts, hooks/app/useAppAtlasEntry.ts, hooks/app/useAppAtlasRuntime.ts, hooks/app/useAppCharacterEntry.ts, hooks/app/useAppDeveloperCombatFixtures.ts, hooks/app/useAppDeveloperMenu.ts, hooks/app/useAppDeveloperProbe.ts, hooks/app/useAppLoadingWatchdog.ts, hooks/app/useAppPhaseClock.ts, hooks/app/useAppPreferences.ts, hooks/app/useAppTravelActions.ts, hooks/app/useAppWorldGeneration.ts, hooks/useChronicleRumorsSync.ts, hooks/useCompanionBanter.ts, hooks/useConversation.ts, hooks/useDialogueSystem.ts, hooks/useDungeonRumorsSync.ts, hooks/useGameActions.ts, hooks/useGameHotkeys.ts, hooks/useGameInitialization.ts, hooks/useHistorySync.ts, hooks/useKnownPortsSync.ts, hooks/useOllamaCheck.ts, hooks/useOllamaLogBridge.ts, hooks/useOpeningSituation.ts, hooks/useOverheardGossip.ts, hooks/useSeaEncounter.ts, hooks/useTownCrierAnnouncements.ts, hooks/useTownMerchantRegistration.ts, hooks/useTownSimRegistration.ts, hooks/useVoyageArrival.ts, state/GameContext.tsx, state/actions/crimeActions.ts, state/appState.ts, state/craftingActionContract.ts, state/reducers/characterReducer.ts, state/reducers/companionReducer.ts, state/reducers/conversationReducer.ts, state/reducers/craftingReducer.ts, state/reducers/crimeReducer.ts, state/reducers/dialogueReducer.ts, state/reducers/economyReducer.ts, state/reducers/encounterReducer.ts, state/reducers/factReducer.ts, state/reducers/gameEntryReducer.ts, state/reducers/identityReducer.ts, state/reducers/journalReducer.ts, state/reducers/legacyReducer.ts, state/reducers/logReducer.ts, state/reducers/merchantTransactions.ts, state/reducers/navalReducer.ts, state/reducers/npcReducer.ts, state/reducers/questReducer.ts, state/reducers/religionReducer.ts, state/reducers/ritualReducer.ts, state/reducers/townReducer.ts, state/reducers/uiReducer.ts, state/reducers/worldReducer.ts, systems/combat/startBattleMapEncounter.ts, systems/crafting/batchCrafting.ts, systems/crafting/craftingEngine.ts, systems/intent/runIntentFlow.ts, systems/intent/startThreatCombat.ts, systems/memory/actionMemoryMatrix.ts, systems/religion/CombatReligionAdapter.ts, systems/religion/TempleSystem.ts, systems/travel/applyProvision.ts, systems/worldforge/dungeon/world/dungeonCombatResolution.ts, types/index.ts, utils/combat/battleEndActions.ts, utils/context/entityIntegrationUtils.ts
+ * Last Sync: 09/11/2026, 19:34:18
+ * Dependents: components/CharacterCreator/CharacterCreator.tsx, components/CharacterCreator/FeatSelection.tsx, components/Combat/useSpellGroundEdits.ts, components/ConversationPanel/CompanionGoalDestinationChoices.tsx, components/ConversationPanel/CompanionGoalWorkChoices.tsx, components/ConversationPanel/CompanionPreparationChoices.tsx, components/ConversationPanel/CompanionRumorChoices.tsx, components/ConversationPanel/CompanionTravelChoices.tsx, components/ConversationPanel/ConversationPanel.tsx, components/World3D/useBuildingEntranceReview.ts, components/World3D/useResidentAgePolicyReview.ts, components/World3D/useResidentMarketLife.ts, components/World3D/useRoofHistoryAdmission.ts, components/World3D/useStaffWorkplaceAdmission.ts, components/gameEntry/OpeningSituationGate.tsx, components/layout/AppShell.tsx, components/layout/DebugModals.tsx, components/layout/GameModals.tsx, components/puzzles/PuzzleRuntimeModal.tsx, components/screens/AppPhaseContent.tsx, components/screens/CharacterCreatorScreen.tsx, components/ui/GameGuideModal.tsx, components/ui/NotificationSystem.tsx, hooks/actions/actionHandlers.ts, hooks/actions/handleEncounter.ts, hooks/actions/handleGeminiCustom.ts, hooks/actions/handleItemInteraction.ts, hooks/actions/handleLodging.ts, hooks/actions/handleMerchantInteraction.ts, hooks/actions/handleNpcInteraction.ts, hooks/actions/handleObservation.ts, hooks/actions/handleOracle.ts, hooks/actions/handleResourceActions.ts, hooks/actions/handleSystemAndUi.ts, hooks/actions/handleWorldEvents.ts, hooks/app/useAppAmbientDialogue.ts, hooks/app/useAppAtlasEntry.ts, hooks/app/useAppAtlasRuntime.ts, hooks/app/useAppCharacterEntry.ts, hooks/app/useAppDeveloperCombatFixtures.ts, hooks/app/useAppDeveloperMenu.ts, hooks/app/useAppDeveloperProbe.ts, hooks/app/useAppLoadingWatchdog.ts, hooks/app/useAppPhaseClock.ts, hooks/app/useAppPreferences.ts, hooks/app/useAppTravelActions.ts, hooks/app/useAppWorldGeneration.ts, hooks/useChronicleRumorsSync.ts, hooks/useCompanionBanter.ts, hooks/useConversation.ts, hooks/useDialogueSystem.ts, hooks/useDungeonRumorsSync.ts, hooks/useGameActions.ts, hooks/useGameHotkeys.ts, hooks/useGameInitialization.ts, hooks/useHistorySync.ts, hooks/useKnownPortsSync.ts, hooks/useOllamaCheck.ts, hooks/useOllamaLogBridge.ts, hooks/useOpeningSituation.ts, hooks/useOverheardGossip.ts, hooks/useSeaEncounter.ts, hooks/useTownCrierAnnouncements.ts, hooks/useTownMerchantRegistration.ts, hooks/useTownSimRegistration.ts, hooks/useVoyageArrival.ts, state/GameContext.tsx, state/actions/crimeActions.ts, state/appState.ts, state/craftingActionContract.ts, state/reducers/characterReducer.ts, state/reducers/companionReducer.ts, state/reducers/conversationReducer.ts, state/reducers/craftingReducer.ts, state/reducers/crimeReducer.ts, state/reducers/dialogueReducer.ts, state/reducers/economyReducer.ts, state/reducers/encounterReducer.ts, state/reducers/factReducer.ts, state/reducers/gameEntryReducer.ts, state/reducers/identityReducer.ts, state/reducers/journalReducer.ts, state/reducers/legacyReducer.ts, state/reducers/logReducer.ts, state/reducers/merchantTransactions.ts, state/reducers/navalReducer.ts, state/reducers/npcReducer.ts, state/reducers/questReducer.ts, state/reducers/religionReducer.ts, state/reducers/ritualReducer.ts, state/reducers/townReducer.ts, state/reducers/uiReducer.ts, state/reducers/worldReducer.ts, systems/combat/startBattleMapEncounter.ts, systems/crafting/batchCrafting.ts, systems/crafting/craftingEngine.ts, systems/intent/runIntentFlow.ts, systems/intent/startThreatCombat.ts, systems/memory/actionMemoryMatrix.ts, systems/religion/CombatReligionAdapter.ts, systems/religion/TempleSystem.ts, systems/travel/applyProvision.ts, systems/worldforge/dungeon/world/dungeonCombatResolution.ts, types/index.ts, utils/combat/battleEndActions.ts, utils/context/entityIntegrationUtils.ts
  * Imports: 2 files
  *
  * MULTI-AGENT SAFETY:
@@ -219,6 +219,25 @@ export type AppAction =
   | { type: "ADVANCE_TIME"; payload: { seconds: number } }
   | { type: "TOWNSIM_REGISTER_BURG"; payload: { burgId: number } }
   | { type: "RETAIN_OBSERVED_BUILDING_SOURCE"; payload: ObservedBuildingSource }
+  | { type: "RETAIN_SAVED_TOWN_CAPTURE"; payload: import("../systems/worldforge/town/townSourceCustody").SavedTownCapture }
+  | { type: "RECORD_RESIDENT_PHYSICAL_STATE"; payload: import("../systems/worldforge/townsim/residentPhysicalState").ResidentPhysicalBatch }
+  | { type: "ADMIT_STAFF_WORKPLACES"; payload: {
+      prepared: import("../components/World3D/staffWorkplaceAdmission").PreparedStaffWorkplaces;
+      sample: import("../components/World3D/staffWorkplaceAdmission").StaffWorkplaceSample;
+    } }
+  | { type: "ADMIT_RESIDENT_AGE_POLICY"; payload: {
+      prepared: import("../components/World3D/residentAgePolicyAdmission").PreparedResidentAgePolicy;
+      measured: import("../components/World3D/residentAgePolicyAdmission").MeasuredResidentAgePolicy;
+      sample: import("../components/World3D/residentAgePolicyAdmission").ResidentAgePolicyAdmissionSample;
+    } }
+  | { type: "ADMIT_ROOF_HISTORY"; payload: {
+      prepared: import("../components/World3D/roofHistoryAdmission").PreparedRoofHistory;
+      sample: import("../components/World3D/roofHistoryAdmission").RoofHistoryAdmissionSample;
+    } }
+  | { type: "ADMIT_BUILDING_ENTRANCE"; payload: {
+      prepared: import("../components/World3D/buildingEntranceAdmission").PreparedBuildingEntrance;
+      sample: import("../components/World3D/buildingEntranceAdmission").EntranceAdmissionSample;
+    } }
   | { type: "ADMIT_BUILDING_LAYOUT_REPAIR"; payload: {burgId: number; plotId: number; sourceSignature: string} }
   | { type: "ADMIT_GUEST_CIRCULATION_REPAIR"; payload: {burgId: number; plotId: number; sourceSignature: string; mountedSignature: string} }
   | { type: "ADMIT_HOUSEHOLD_LAYOUT_REVISION"; payload: {burgId: number; plotId: number; sourceSignature: string; mountedSignature: string} }
@@ -287,6 +306,10 @@ export type AppAction =
       payload: {
         /** Merchant NPC id, when this shop is backed by a generated NPC. */
         merchantId?: string;
+        /** Reference to a mounted body reader, never the reader itself. */
+        physicalContactId?: string;
+        stockLocationId?: string;
+        marketVisitId?: string;
         merchantName: string;
         inventory: Item[];
         initialTab?: 'gossip';
@@ -584,7 +607,7 @@ export type AppAction =
   // Dungeon lifecycle state is keyed by the canonical world-entrance receipt. Entry and retreat
   // are wired today; progress and completion are ready for the future playable-interaction lane
   // but require that lane to supply stable authored ids and an authoritative completion rule.
-  | { type: "DUNGEON_ENTERED"; payload: { identity: DungeonIdentity } }
+  | { type: "DUNGEON_ENTERED"; payload: { identity: DungeonIdentity; source?: import("../systems/worldforge/dungeon/world/dungeonSource").DungeonSource } }
   | {
       type: "DUNGEON_PROGRESS_RECORDED";
       payload: { dungeonId: string; progress: DungeonProgressPatch };
@@ -634,6 +657,7 @@ export type AppAction =
   | { type: "CLEAR_CHARACTER_CONDITION"; payload: { characterId: string; condition: string } }
   // GG-471: Track elapsed travel minutes toward the next whole-day ration deduction
   | { type: "SET_TRAVEL_MINUTES_REMAINDER"; payload: { minutes: number } }
+  | { type: "RECORD_TRAVEL_FATIGUE"; payload: { minutes: number; restCompletedAt: string | null } }
   // Companion Actions
   | { type: "RECORD_COMPANION_POSITION"; payload: { companionId: string; worldSeed: number; locationId: string; position: { xM: number; yM: number; zM: number }; trail?: Array<{ xM: number; yM: number; zM: number }> } }
   | { type: "COMPANION_GOAL_WORK_CHOICE"; payload: { companionId: string; choice: import("../types/companions.js").CompanionGoalWorkChoice } }
@@ -964,6 +988,20 @@ export type AppAction =
       payload: { business: import("../types/business.js").WorldBusiness };
     }
   | {
+      type: "BEGIN_BUSINESS_MARKET_VISIT";
+      payload: { businessId: string; plan: import("../systems/economy/businessMarketVisit").BusinessMarketPlan; observedAt: number };
+    }
+  | {
+      type: "ADVANCE_BUSINESS_MARKET_VISIT";
+      payload: { businessId: string; visitId: string; revision: number;
+        observation: import("../systems/economy/businessMarketVisit").BusinessMarketObservation; observedAt: number };
+    }
+  | {
+      type: "REPLAN_BUSINESS_MARKET_VISIT";
+      payload: { businessId: string; visitId: string; revision: number;
+        proposal: import("../systems/economy/businessMarketVisit").BusinessMarketDetour; observedAt: number };
+    }
+  | {
       type: "DEBIT_BUSINESS_STOCK";
       payload: { businessId: string; itemId: string; quantity?: number };
     }
@@ -1075,6 +1113,7 @@ export type AppAction =
   | { type: "PUZZLE_ATTEMPT"; payload: { puzzleId: string; input: string } }
   // Dice Roller Actions
   | { type: "TOGGLE_DICE_ROLLER" }
+  | { type: "TOGGLE_DIVINE_FAVOR" }
   | { type: "SET_VISUAL_DICE_ENABLED"; payload: boolean }
   | { type: "RESTART_WITH_PROCEDURAL_PARTY"; payload: PlayerCharacter[] }
   // Journal Actions

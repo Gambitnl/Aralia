@@ -1,6 +1,7 @@
 /** One-shot preflight through the existing world-gen worker. The shared worker
  * client owns cleanup on completion, failure or abort. No source world crosses
- * back to the save: only a qualified revision is copied into existing TownSim.
+ * back to the save: qualified source and missing founder-link metadata are
+ * copied into existing TownSim; names, homes and life records stay intact.
  * A stale response cannot change a slot or move its player.
  */
 
@@ -62,10 +63,29 @@ export async function loadHistoricalTownSource(state:GameState,options:{workerFa
     ||!Number.isSafeInteger(result.founders)||result.founders<1||result.founders>Object.keys(town.villagers).length
     ||!Object.values(town.buildingSources??{}).every(source=>source.cellId===state.playerCell?.cellId))
     return refuse('the source check no longer matches the saved town.');
-  // This is the whole transaction: two explicit source identities, not new
+  const links=result.founderHouseholdLinks??[];
+  if(!Array.isArray(links)||links.length>result.founders
+    ||links.some(link=>!link||typeof link!=='object')
+    ||new Set(links.map(link=>link.occupantId)).size!==links.length
+    ||new Set(links.map(link=>link.memberId)).size!==links.length
+    ||links.some(link=>{
+      if(!Number.isSafeInteger(link.occupantId)||link.occupantId<1
+        ||typeof link.memberId!=='string'||!link.memberId.trim()||typeof link.name!=='string')return true;
+      const saved=town.villagers[link.occupantId];
+      return !saved||saved.occupantId!==link.occupantId||saved.name!==link.name
+        ||saved.householdMemberId!==undefined&&saved.householdMemberId!==link.memberId
+        ||Object.values(town.villagers).filter(person=>person.occupantId===link.occupantId).length!==1
+        ||Object.values(town.villagers).some(person=>person!==saved&&person.householdMemberId===link.memberId);
+    }))return refuse('the qualified household links no longer match the saved people.');
+  // Stable keys are metadata from the qualified roster, never a name/home
+  // fallback in the physical-save guard. Keep every existing life field and
+  // explicit link intact; an ordinary subsequent save still owns persistence.
+  const villagers=links.length?{...town.villagers}:town.villagers;
+  for(const link of links)villagers[link.occupantId]={...villagers[link.occupantId],householdMemberId:link.memberId};
+  // This is the whole transaction: explicit source and identity metadata, not new
   // terrain, people or progress. Unknown old terrain is never inferred from a
   // town number. The producer must supply its independently admitted recipe.
   // Storage writes still require an ordinary subsequent save.
   return {state:{...state,worldforgeTerrainRevision:terrainRevision,
-    townSim:{...state.townSim,[result.burgId]:{...town,layoutRevision:result.revision}}},result};
+    townSim:{...state.townSim,[result.burgId]:{...town,layoutRevision:result.revision,villagers}}},result};
 }

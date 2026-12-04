@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import RestModal from '../RestModal';
 import LongRestModal from '../LongRestModal';
+import { ASTRAL_ELF_DATA } from '../../../data/races/astral_elf';
 import { createMockPlayerCharacter } from '../../../utils/core/factories';
 import type { Class, AbilityScores } from '../../../types';
 
@@ -11,6 +12,20 @@ vi.mock('../../../hooks/useFocusTrap', () => ({
 }));
 
 describe('RestModal', () => {
+  it('plans Astral training without granting it and commits both choices only after confirmation', async () => {
+    const character = createMockPlayerCharacter({ id: 'olma', name: 'Olma', race: ASTRAL_ELF_DATA, skills: [] });
+    const onConfirm = vi.fn();
+    render(<LongRestModal isOpen party={[character]} onClose={vi.fn()} onConfirm={onConfirm} />);
+    expect(screen.getByText(/A long rest takes 4 hours/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirm Long Rest' })).toBeDisabled();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Olma: Astral Trance skill' }), { target: { value: 'survival' } });
+    expect(screen.getByRole('button', { name: 'Confirm Long Rest' })).toBeDisabled();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Olma: Astral Trance weapon or tool' }), { target: { value: "tool:Cartographer's Tools" } });
+    expect(character.skills).toEqual([]);
+    expect(onConfirm).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Confirm Long Rest' })); });
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith({ olma: { astral_trance: { skillIds: ['survival'], toolIds: ["Cartographer's Tools"], weaponIds: [] } } });
+  });
   it('refuses underwater waiting independently of a private-property rest restriction', async () => {
     const onWait = vi.fn();
     const party = [createMockPlayerCharacter()];

@@ -142,6 +142,7 @@ export type ActionType =
   | 'UPDATE_QUEST_OBJECTIVE'
   | 'COMPLETE_QUEST'
   | 'TOGGLE_QUEST_LOG'
+  | 'TOGGLE_CHARACTER_SHEET'
   | 'PRAY'
   | 'AUTO_EQUIP'
   | 'TOGGLE_THIEVES_GUILD'
@@ -211,6 +212,7 @@ export const ACTION_METADATA: Partial<Record<ActionType, ActionMetadata>> = {
   SELL_ITEM: { isUiToggle: true },
   TOGGLE_GAME_GUIDE: { isUiToggle: true },
   TOGGLE_QUEST_LOG: { isUiToggle: true },
+  TOGGLE_CHARACTER_SHEET: { isUiToggle: true },
   SET_DEV_MODE_ENABLED: { isUiToggle: true },
   OPEN_LOCKPICKING_MODAL: { isUiToggle: true },
   OPEN_PUZZLE_RUNTIME: { isUiToggle: true },
@@ -474,13 +476,16 @@ export type Action =
   | { type: 'ADD_LOCATION_RESIDUE'; payload: AddLocationResiduePayload; label?: string }
   | { type: 'REMOVE_LOCATION_RESIDUE'; payload: RemoveLocationResiduePayload; label?: string }
   | { type: 'QUICK_TRAVEL'; payload: { quickTravel: QuickTravelPayload }; label?: string }
-  | { type: 'OPEN_MERCHANT'; payload: { merchantId?: string; merchantName: string; inventory: Item[]; economy?: import('./economy.js').EconomyState }; label?: string }
+  | { type: 'OPEN_MERCHANT'; payload: { merchantId?: string; physicalContactId?: string; stockLocationId?: string; marketVisitId?: string; merchantName: string; inventory: Item[]; economy?: import('./economy.js').EconomyState }; label?: string }
   | { type: 'CLOSE_MERCHANT'; payload?: unknown; label?: string }
   | { type: 'BUY_ITEM'; payload: MerchantActionPayload; label?: string }
   | { type: 'SELL_ITEM'; payload: MerchantActionPayload; label?: string }
   | { type: 'BARTER_ITEMS'; payload: MerchantActionPayload; label?: string }
   | { type: 'HAGGLE_ITEM'; payload: MerchantActionPayload; label?: string }
-  | { type: 'OPEN_DYNAMIC_MERCHANT'; payload: { merchantType: string; villageContext?: VillageActionContext; buildingId?: string; seedKey?: string; hire?: boolean; initialTab?: 'gossip' }; label?: string }
+  // A reached 3D keeper supplies a live contact reader for async admission only;
+  // this callback is never stored in the campaign or merchant window. An opaque
+  // reference binds later transactions to the same mounted contact reader.
+  | { type: 'OPEN_DYNAMIC_MERCHANT'; payload: { merchantType: string; villageContext?: VillageActionContext; buildingId?: string; seedKey?: string; hire?: boolean; initialTab?: 'gossip'; checkPhysicalAccess?: () => string | null; physicalContactId?: string; stockLocationId?: string; marketVisitId?: string }; label?: string }
   | { type: 'OPEN_TEMPLE'; payload: { villageContext: VillageActionContext }; label?: string }
   | { type: 'CLOSE_TEMPLE'; payload?: never; label?: string }
   | { type: 'USE_TEMPLE_SERVICE'; payload: { templeId: string; deityId: string; serviceId?: string; cost: number; effect: unknown }; label?: string }
@@ -515,6 +520,7 @@ export type Action =
   | { type: 'UPDATE_QUEST_OBJECTIVE'; payload: { questId: string; objectiveId: string; isCompleted: boolean }; label?: string }
   | { type: 'COMPLETE_QUEST'; payload: { questId: string }; label?: string }
   | { type: 'TOGGLE_QUEST_LOG'; payload?: never; label?: string }
+  | { type: 'TOGGLE_CHARACTER_SHEET'; payload?: never; label?: string }
   | { type: 'PRAY'; payload: { deityId: string; offering?: number }; label?: string }
   | { type: 'AUTO_EQUIP'; payload: { characterId: string }; label?: string }
   | { type: 'ATTUNE_ITEM'; payload: { characterId: string; itemId: string }; label?: string }

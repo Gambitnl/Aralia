@@ -16,6 +16,7 @@ import { GamePhase } from '../../../types';
 import { enterDungeonExpedition, recordDungeonProgress } from '../../../systems/worldforge/dungeon/world/dungeonLifecycle';
 import { canonicalDungeonId } from '../../../systems/worldforge/dungeon/world/dungeonIdentity';
 import type { ComponentType } from 'react';
+import {consumeTerrainSurvey} from '../../Worldforge/mapFocusSignal';
 
 let boardGameState: GameState;
 
@@ -55,7 +56,9 @@ vi.mock('../../ui/LoadingSpinner', () => ({
     LoadingSpinner: () => <div>Loading...</div>,
 }));
 
-vi.mock('../../MapPane', () => ({ default: () => <div data-testid="map-pane" /> }));
+vi.mock('../../MapPane', () => ({ default: ({onInspectTerrain}:{onInspectTerrain?:(cellId:number,burgId?:number)=>void}) => <div data-testid="map-pane">
+    <button onClick={()=>onInspectTerrain?.(4565,10)}>Inspect measured terrain</button>
+</div> }));
 vi.mock('../../QuestLog', () => ({
     default: ({ isOpen }: { isOpen: boolean }) => (
         isOpen ? (
@@ -191,6 +194,24 @@ const withOpenModal = (overrides: Partial<GameState>) => createMockGameState({
 
 describe('GameModals focus-trap coverage', () => {
     beforeEach(() => vi.clearAllMocks());
+
+    it('opens the selected survey through inspection actions without moving or traveling',async()=>{
+        consumeTerrainSurvey();
+        const state=withOpenModal({worldSeed:1793146029630,isMapVisible:true}),before=JSON.stringify(state);
+        const dispatch=vi.fn(),onAction=vi.fn();
+        createProps(state,{dispatch,onAction});
+        const inspect=await screen.findByRole('button',{name:'Inspect measured terrain'});
+        // Mounting this existing owner also initializes known public ports.
+        // Measure the explicit map action after those ordinary mount effects.
+        dispatch.mockClear();onAction.mockClear();fireEvent.click(inspect);
+        expect(consumeTerrainSurvey()).toEqual({worldSeed:1793146029630,cellId:4565,sourceBurgId:10});
+        expect(dispatch.mock.calls.map(([action])=>action)).toEqual([
+            {type:'SET_MAP_SURFACE',payload:'worldforge'},
+            {type:'SET_WORLD_VIEW_MODE',payload:'atlas'},
+        ]);
+        expect(onAction).toHaveBeenCalledExactlyOnceWith({type:'toggle_map',label:'Inspect terrain'});
+        expect(JSON.stringify(state)).toBe(before);
+    });
 
     const wrapperCases: Array<{ name: string; testId: string; state: Partial<GameState> }> = [
         { name: 'Map', testId: 'map-pane', state: { isMapVisible: true } },

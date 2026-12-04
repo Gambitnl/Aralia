@@ -132,6 +132,7 @@ export const initialGameState: GameState = {
     lodgingOffer: null,
     lodgingRestAdmission: null,
     travelMinutesRemainder: 0,
+    travelFatigue: { minutes: 0, restCompletedAt: null },
 
     // Dev Mode specific state
     isDevMenuVisible: false,
@@ -338,6 +339,7 @@ export const initialGameState: GameState = {
 
     // Dice Roller Modal State
     isDiceRollerVisible: false,
+    isDivineFavorVisible: false,
     visualDiceEnabled: true, // Default to enabled for immersive experience     
 
     banterCooldowns: {},

@@ -49,6 +49,7 @@ import { AppAction } from '../state/actionTypes';
 import { getGameDay } from '../utils/core';
 import { resolveTownForLocation } from '../systems/worldforge/townsim/chronicleForLocation';
 import { pickOverheardGossip, frameOverheardGossip, townNewsContext } from '../systems/worldforge/townsim/townNews';
+import type { LifeEventKind } from '../systems/worldforge/townsim/types';
 
 // ============================================================================
 // Constants
@@ -91,7 +92,7 @@ export const useOverheardGossip = (
 
   // Bridge the short gap before a dispatched log entry reaches React state.
   // A restored message history clears this buffer; future hearing is not imported.
-  const pendingRef=useRef<{messages:GameState['messages'];heard:Map<string,number>}>(
+  const pendingRef=useRef<{messages:GameState['messages'];heard:Map<string,{at:number;kind:LifeEventKind}>}>(
     {messages:gameState.messages,heard:new Map()},
   );
 
@@ -120,14 +121,32 @@ export const useOverheardGossip = (
         // cannot silence the present town, and no saved log entries are deleted.
         if (at<=nowGameMs && nowGameMs-at<GOSSIP_REPEAT_COOLDOWN_GAME_MS) heardAt.set(key,Math.max(at,heardAt.get(key)??-Infinity));
       };
+      // Track the most recent gossip kind within the active cooldown window so
+      // streets alternate across births, festivals, and courtships instead of
+      // repeating consecutive coming-of-age notices.
+      let lastKind:LifeEventKind|undefined;
+      let lastKindAt=-Infinity;
       for (const message of state.messages??[]) {
         const source=message.sender==='npc' ? message.metadata?.townGossip : undefined;
         const key=gossipSourceKey(source);
-        if (key) retain(key,(source as GossipSource).heardAtGameMs);
+        if (key) {
+          const typed=source as GossipSource;
+          retain(key,typed.heardAtGameMs);
+          if (typed.heardAtGameMs<=nowGameMs && nowGameMs-typed.heardAtGameMs<GOSSIP_REPEAT_COOLDOWN_GAME_MS && typed.heardAtGameMs>=lastKindAt) {
+            lastKindAt=typed.heardAtGameMs;
+            lastKind=typed.eventKind as LifeEventKind;
+          }
+        }
       }
-      for (const [key,at] of pendingRef.current.heard) {
-        if (at>nowGameMs || nowGameMs-at>=GOSSIP_REPEAT_COOLDOWN_GAME_MS) pendingRef.current.heard.delete(key);
-        else retain(key,at);
+      for (const [key,entry] of pendingRef.current.heard) {
+        if (entry.at>nowGameMs || nowGameMs-entry.at>=GOSSIP_REPEAT_COOLDOWN_GAME_MS) pendingRef.current.heard.delete(key);
+        else {
+          retain(key,entry.at);
+          if (entry.at>=lastKindAt) {
+            lastKindAt=entry.at;
+            lastKind=entry.kind;
+          }
+        }
       }
       const sourceFor=(event:{id:number;day:number;kind:string;summary:string}):GossipSource=>({
         worldSeed:state.worldSeed,burgId:town.burgId,eventId:event.id,sourceDay:event.day,
@@ -142,12 +161,12 @@ export const useOverheardGossip = (
         const key=gossipSourceKey(sourceFor(event));
         if (!key || counts.get(event.id)!==1 || heardAt.has(key)) excluded.add(event.id);
       }
-      const item=pickOverheardGossip(town,day,excluded);
+      const item=pickOverheardGossip(town,day,excluded,lastKind?new Set([lastKind]):undefined);
       if (!item) return;
       const source=sourceFor({id:item.id,day:item.day,kind:item.kind,summary:item.text});
       const key=gossipSourceKey(source);
       if (!key) return;
-      pendingRef.current.heard.set(key,nowGameMs);
+      pendingRef.current.heard.set(key,{at:nowGameMs,kind:item.kind});
 
       dispatch({
         type: 'ADD_MESSAGE',

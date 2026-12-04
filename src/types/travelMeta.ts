@@ -88,15 +88,14 @@ export interface TravelMeta {
   ferryFareGp?: number;
   /**
    * Forced-march exhaustion risk for a committed trip that pushes past the safe
-   * 8-hour travel day (travel G1). MapPane derives this from the trip's duration
-   * via `calculateForcedMarchStatus`: `saveDC` is 11 at the 9th hour and rises by
-   * 1 for each further full hour. App's executor rolls each party member's
-   * Constitution save vs `saveDC` after the move and applies the party
-   * 'exhaustion' condition when the march bites. Present ONLY when the trip is
-   * long enough to trigger a save (a normal ≤8-hour day omits it, so short trips
-   * are unaffected). `hours` is the trip's total travel time, for the log line.
+   * 8-hour travel day (travel G1). New World/Local quotes carry each newly
+   * completed cumulative hour since a long rest, using the existing threshold
+   * calculation. The executor records accepted elapsed travel and resolves those
+   * checks once. hours is cumulative travel; saveDC is the highest new DC.
+   * Older explicitly prepared singleton metadata without checks retains its
+   * original contract. Saved histories and previous dice are never replayed.
    */
-  forcedMarch?: { hours: number; saveDC: number };
+  forcedMarch?: { hours: number; saveDC: number; checks?: Array<{ hour: number; saveDC: number }> };
   /**
    * Navigation drift (travel G2). MapPane rolls the DMG "get lost" check (a
    * Survival check vs the trip's governing graded DC — the worst cell crossed)

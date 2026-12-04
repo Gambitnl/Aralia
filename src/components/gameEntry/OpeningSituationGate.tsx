@@ -122,6 +122,10 @@ export const OpeningSituationGate: React.FC<OpeningSituationGateProps> = ({
     // When local AI is unreachable or fails to generate, present an honest modal
     // with clear recovery choices, including continuing directly into the game.
     if (status === 'model-unavailable') {
+        const rawError = gameState.gameEntry?.error ?? '';
+        // Distinguish malformed model replies from an offline Ollama server so
+        // the player isn't told "the model isn't reachable" right above a parse error.
+        const isFormatError = /parse|json|schema|output/i.test(rawError);
         return (
             <div
                 data-testid="opening-situation-unavailable"
@@ -130,13 +134,13 @@ export const OpeningSituationGate: React.FC<OpeningSituationGateProps> = ({
                 <div className="pointer-events-auto bg-gray-900 border border-amber-500/60 rounded-xl shadow-2xl max-w-md w-full p-6 text-gray-100">
                     <h2 className="text-lg font-bold text-amber-300 mb-2">The opening can&apos;t be written yet</h2>
                     <p className="text-sm text-gray-300 mb-2">
-                        Aralia can generate a customized opening scene using a local AI model (Ollama).
-                        That model isn&apos;t reachable right now, but you can jump straight into the world
-                        and explore freely, or configure another provider.
+                        {isFormatError
+                            ? "Aralia tried to write a customized opening scene with your AI model, but the reply couldn't be read cleanly. You can retry, pick another provider, or jump straight into the world and explore freely."
+                            : "Aralia can generate a customized opening scene using a local AI model (Ollama). That model isn't reachable right now, but you can jump straight into the world and explore freely, or configure another provider."}
                     </p>
-                    {gameState.gameEntry?.error && (
+                    {rawError && (
                         <p className="text-xs text-gray-400 mb-4 break-words">
-                            Details: {gameState.gameEntry.error}
+                            Details: {rawError}
                         </p>
                     )}
                     <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-3">

@@ -3,6 +3,23 @@
  * Defines the data for the Astral Elf race in the Aralia RPG.
  * Astral elves ventured from the Feywild to the Astral Plane, imbuing their souls with divine light.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 08/11/2026, 17:55:53
+ * Dependents: systems/gameplay/racialRestChoices.ts
+ * Imports: 1 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import { Race } from '../../types';
 
 export const ASTRAL_ELF_DATA: Race = {
@@ -12,6 +29,13 @@ export const ASTRAL_ELF_DATA: Race = {
   description:
     'Long ago, groups of elves ventured from the Feywild to the Astral Plane to be closer to their gods. Life in the Silver Void has imbued their souls with a spark of divine light. That light manifests as a starry gleam in an astral elf\'s eyes. Because nothing ages in the Astral Plane, astral elves who inhabit that plane can be very old, and their longevity gives them an unusual perspective on the flow of time. Some are prone to melancholy, while others display an uncharacteristic elven brightness. Many seek to return to the Material Plane to experience life as other mortals do, finding the passage of time strangely exhilarating.',
   abilityBonuses: [], // Flexible ASIs handled by Point Buy.
+  // Chosen on a completed rest, not as a permanent character-creation skill.
+  longRestHours: 4,
+  restChoices: [{
+    id: 'astral_trance', traitName: 'Astral Trance',
+    description: 'Gain these proficiencies after completing this rest, until the end of your next Long Rest. You still need the chosen equipment to use a tool.',
+    options: [{ type: 'skill' }, { type: 'weaponOrTool' }],
+  }],
   traits: [
     'Creature Type: Humanoid',
     'Size: Medium (about 5-6 feet tall)',

@@ -15,9 +15,9 @@
  * ARCHITECTURAL ADVISORY:
  * This file appears to be an ISOLATED UTILITY or ORPHAN.
  *
- * Last Sync: 25/10/2026, 01:42:47
+ * Last Sync: 07/11/2026, 03:30:24
  * Dependents: None (Orphan)
- * Imports: 34 files
+ * Imports: 35 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -44,14 +44,17 @@
 // ============================================================================
 // React hooks - useReducer for complex state management, useCallback for memoized functions,
 // useEffect for side effects
-import React, { useReducer, useCallback, useEffect, useState } from "react";
+import React, { useReducer, useCallback, useEffect, useState, useMemo } from "react";
 import { GameMessage, Item, PlayerCharacter, GamePhase } from "./types";
 import { AppPhaseContent } from "./components/screens/AppPhaseContent";
+// This bridge has no tracker imports; the existing lazy probe connects it.
+import { beginNamedWork, endNamedWork, measureNamedWork } from "./devtools/perf/namedSyncWork";
 // State management - appReducer handles all state updates via actions, initialGameState provides defaults
 import { appReducer } from "./state/appState";
 import { initialGameState } from "./state/initialState";
 // Custom hooks - encapsulate reusable logic for audio, game actions, and initialization
 import { useAudio } from "./hooks/useAudio";
+import { AudioControlsContext } from "./context/AudioControlsContext";
 import { useGameActions } from "./hooks/useGameActions";
 import { useGameHotkeys } from "./hooks/useGameHotkeys";
 import { useGameInitialization } from "./hooks/useGameInitialization";
@@ -114,6 +117,9 @@ if (import.meta.env.DEV) void import("./devtools/perf/rendererProbe").then((m) =
 // ============================================================================
 
 const App: React.FC = () => {
+  // Measure only this synchronous hooks/derived-state body. Descendant component
+  // rendering, commit/effects and interrupted bodies remain separate evidence.
+  const appWork = beginNamedWork('React sync: App hooks and derived state');
   // Keep the party's requested sheet destination as transient UI state; normal
   // character-sheet opens still return to Overview and casting state is untouched.
   const [characterSheetInitialTab, setCharacterSheetInitialTab] = useState<'overview' | 'spellbook'>('overview');
@@ -162,7 +168,20 @@ const App: React.FC = () => {
   const missingChoice = useMissingChoice(dispatch, addMessage);
   const { missingChoiceModal } = missingChoice;
 
-  const { playPcmAudio, cleanupAudioContext } = useAudio(addMessage);
+  const {
+    playPcmAudio,
+    cleanupAudioContext,
+    ambientVolume,
+    isMuted,
+    setAmbientVolume,
+    toggleMute,
+  } = useAudio(addMessage);
+
+  // Share the persisted ambient volume and mute controls with in-world audio and HUD sliders.
+  const audioControls = useMemo(
+    () => ({ ambientVolume, isMuted, setAmbientVolume, toggleMute }),
+    [ambientVolume, isMuted, setAmbientVolume, toggleMute],
+  );
 
   // Cleanup effect: This ensures that when the component unmounts (e.g., user closes the app),
   // we properly clean up the audio context to prevent memory leaks.
@@ -313,8 +332,8 @@ const App: React.FC = () => {
   // --- Main Content Rendering Logic ---
   // The 'mainContent' variable determines the primary view of the application based on the current 'gamePhase'.
   // This approach keeps the return statement clean and focused on high-level structure.
-  const currentLocationData = getCurrentLocation();
-  const npcs = getCurrentNPCs();
+  const currentLocationData = measureNamedWork('React selector: current location', getCurrentLocation);
+  const npcs = measureNamedWork('React selector: current NPCs', getCurrentNPCs);
   // Resolve the items present at the current location. Named locations read their
   // authored `itemIds`; procedural coord_ tiles have none, so their items come from
   // `dynamicLocationItemIds` (populated by "Search the Area" foraging). Either way
@@ -374,6 +393,8 @@ const App: React.FC = () => {
     }
   }, [gameState.previousPhase, dispatch]);
 
+  endNamedWork(appWork);
+
   const mainContent = <AppPhaseContent
     gameState={gameState} dispatch={dispatch} preferences={preferences}
     characterEntry={characterEntry} atlasRuntime={atlasRuntime} atlasEntry={atlasEntry}
@@ -384,15 +405,17 @@ const App: React.FC = () => {
     handleTransitionComplete={handleTransitionComplete} handleGoBackFromMainMenu={handleGoBackFromMainMenu}
   />;
 
-  return <AppShell
-    gameState={gameState} dispatch={dispatch} mainContent={mainContent}
-    ambientDialogue={ambientDialogue} developerMenu={developerMenu} worldGeneration={worldGeneration} missingChoice={missingChoice}
-    currentLocationData={currentLocationData} npcs={npcs} itemsInCurrentLocation={itemsInCurrentLocation} isUIInteractive={isUIInteractive}
-    processAction={processAction} handleTileClick={handleTileClick} handleEnter3DAtCell={handleEnter3DAtCell}
-    handleOpenGlossary={handleOpenGlossary} handleOpenCharacterSheet={handleOpenCharacterSheet}
-    characterSheetInitialTab={characterSheetInitialTab}
-    handleCloseCharacterSheet={handleCloseCharacterSheet} handleClosePartyOverlay={handleClosePartyOverlay} handleDismissMember={handleDismissMember}
-  />;
+  return <AudioControlsContext.Provider value={audioControls}>
+    <AppShell
+      gameState={gameState} dispatch={dispatch} mainContent={mainContent}
+      ambientDialogue={ambientDialogue} developerMenu={developerMenu} worldGeneration={worldGeneration} missingChoice={missingChoice}
+      currentLocationData={currentLocationData} npcs={npcs} itemsInCurrentLocation={itemsInCurrentLocation} isUIInteractive={isUIInteractive}
+      processAction={processAction} handleTileClick={handleTileClick} handleEnter3DAtCell={handleEnter3DAtCell}
+      handleOpenGlossary={handleOpenGlossary} handleOpenCharacterSheet={handleOpenCharacterSheet}
+      characterSheetInitialTab={characterSheetInitialTab}
+      handleCloseCharacterSheet={handleCloseCharacterSheet} handleClosePartyOverlay={handleClosePartyOverlay} handleDismissMember={handleDismissMember}
+    />
+  </AudioControlsContext.Provider>;
 };
 
 export default App;

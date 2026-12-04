@@ -1,11 +1,24 @@
+/**
+ * @file GameLayout.tsx
+ * @description
+ * This component defines the primary visual layout for the "PLAYING" game phase (Exploration Mode).
+ * It organizes the screen into distinct panes:
+ * - Current location and UTC game clock: readable arrival and recovery context.
+ * - ActionPane: Controls for interacting with the environment, NPCs, and items.
+ * - WorldPane: The main text-based narrative display / log.
+ * - World Map entry: the existing cell-native planning surface.
+ *
+ * It uses a responsive flexbox layout to adapt between mobile (column) and desktop (row) views.
+ */
+
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 05/07/2026, 07:17:04
- * Dependents: App.tsx
- * Imports: 7 files
+ * Last Sync: 08/11/2026, 20:22:19
+ * Dependents: components/screens/PlayingScreen.tsx
+ * Imports: 10 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -14,18 +27,6 @@
  */
 // @dependencies-end
 
-/**
- * @file GameLayout.tsx
- * @description
- * This component defines the primary visual layout for the "PLAYING" game phase (Exploration Mode).
- * It organizes the screen into distinct panes:
- * - CompassPane: Navigation controls and current location info.
- * - ActionPane: Controls for interacting with the environment, NPCs, and items.
- * - WorldPane: The main text-based narrative display / log.
- * - Minimap: A visual representation of the immediate surroundings.
- * 
- * It uses a responsive flexbox layout to adapt between mobile (column) and desktop (row) views.
- */
 import React, { useMemo } from 'react';
 // Grid retirement (agora-608b): the `MapData` import is gone — GameLayout stopped
 // feeding the legacy 30x20 grid to the removed minimap adapter, so the import was
@@ -41,6 +42,7 @@ import { UI_ID } from '../../styles/uiIds';
 import type { PlayerWorldPosition } from '../../types';
 // GG-378: shared button style and control roles.
 import { BTN_FOCUS_VISIBLE } from '../../styles/buttonStyles';
+import { formatGameDateTime } from '../../utils/core/timeUtils';
 
 interface GameLayoutProps {
     /** The current location data object, including name, description, and biome. */
@@ -118,6 +120,8 @@ const GameLayout: React.FC<GameLayoutProps> = ({
     onNavigateToGlossary,
 }) => {
     const openWorldMap = () => onAction({ type: 'toggle_map', label: 'Open World Map' });
+    // Let players step right back into the 3D town from 2D Play mode.
+    const enterThreeD = () => onAction({ type: 'toggle_three_d', label: 'Enter 3D World' });
     // PRV6: union of every member's active conditions — travel consequences
     // (starving / fatigued / poisoned) are party-wide, so surface them once at
     // the top of the HUD instead of leaving them invisible in state.
@@ -134,6 +138,14 @@ const GameLayout: React.FC<GameLayoutProps> = ({
 
             {/* Left Column: Navigation and Actions */}
             <div id={UI_ID.LEFT_COLUMN} data-testid={UI_ID.LEFT_COLUMN} className="md:w-2/5 lg:w-1/3 flex flex-col gap-2 sm:gap-4 min-h-0 md:overflow-y-auto md:overflow-x-hidden md:pr-1">
+                {/* Arrival stays readable after the map closes. The existing
+                    location reader owns identity and ground-presence checks;
+                    displaying it and the UTC clock never moves or saves anyone. */}
+                <section aria-label="Current location" className="rounded-lg border border-amber-600/30 bg-gray-800 px-3 py-3 sm:px-4">
+                    <h1 className="text-lg font-semibold text-amber-200 break-words">{currentLocation.name}</h1>
+                    <time dateTime={Number.isFinite(gameTime.getTime()) ? gameTime.toISOString() : undefined}
+                        className="mt-1 block text-sm text-gray-300">{formatGameDateTime(gameTime)}</time>
+                </section>
                 {/* PRV6: active party conditions (starving / fatigued / poisoned from
                     travel) — hidden entirely while the party is healthy. */}
                 {partyConditions.length > 0 && (
@@ -151,17 +163,28 @@ const GameLayout: React.FC<GameLayoutProps> = ({
                     the cell-native World Map (atlas fast-travel); local movement is the
                     3D/Locale view. The optional surface switcher shares this header
                     row so phone layouts never stack it over the map entry point. */}
-                <div className="flex items-stretch gap-2">
+                <div className="flex flex-wrap items-stretch gap-2">
                     <button
                         type="button"
                         onClick={openWorldMap}
                         disabled={disabled}
                         data-testid="open-world-map"
-                        className={`${BTN_FOCUS_VISIBLE} min-w-0 flex-1 rounded-lg border border-amber-600/60 bg-gray-800 px-3 py-3 text-sm font-semibold text-amber-200 hover:bg-gray-700 disabled:opacity-50 sm:px-4 flex items-center justify-center gap-2`}
+                        className={`${BTN_FOCUS_VISIBLE} min-w-[9.5rem] flex-1 rounded-lg border border-amber-600/60 bg-gray-800 px-3 py-2.5 text-sm font-semibold text-amber-200 hover:bg-gray-700 disabled:opacity-50 flex items-center justify-center gap-2`}
                         title="Open World Map (Hotkey: M)"
                     >
                         <span>🗺 Open World Map</span>
                         <kbd className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-gray-900 text-amber-300 font-mono text-[10px] border border-gray-700">M</kbd>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={enterThreeD}
+                        disabled={disabled}
+                        data-testid="enter-3d-world"
+                        className={`${BTN_FOCUS_VISIBLE} min-w-[7.5rem] flex-1 rounded-lg border border-sky-500/60 bg-sky-950/60 px-3 py-2.5 text-sm font-semibold text-sky-200 hover:bg-sky-900/70 disabled:opacity-50 flex items-center justify-center gap-2`}
+                        title="Enter 3D World View (Hotkey: V)"
+                    >
+                        <span>🧭 Enter 3D</span>
+                        <kbd className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-gray-900 text-sky-300 font-mono text-[10px] border border-gray-700">V</kbd>
                     </button>
                     {surfaceToggle && (
                         <div className="flex shrink-0 items-center">
@@ -169,6 +192,62 @@ const GameLayout: React.FC<GameLayoutProps> = ({
                         </div>
                     )}
                 </div>
+                {/* Surface core character, quest, party, and journal sheets directly in 2D Play so players don't have to memorize hotkeys. */}
+                <nav
+                    aria-label="Quick character and journal navigation"
+                    data-testid="play-quick-nav"
+                    className="grid grid-cols-2 gap-1.5 sm:grid-cols-4"
+                >
+                    <button
+                        type="button"
+                        onClick={() => onAction({ type: 'TOGGLE_CHARACTER_SHEET', label: 'Character Sheet' })}
+                        disabled={disabled || party.length === 0}
+                        data-testid="quick-nav-character"
+                        title="Open Character Sheet (Hotkey: C)"
+                        className={`${BTN_FOCUS_VISIBLE} flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-gray-800/90 px-2 py-1.5 text-xs font-semibold text-gray-200 hover:bg-gray-700 disabled:opacity-40`}
+                    >
+                        <span>Character</span>
+                        <kbd className="hidden sm:inline-block rounded bg-gray-900 px-1 py-0.5 font-mono text-[10px] text-amber-300 border border-gray-700">C</kbd>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => onAction({ type: 'TOGGLE_QUEST_LOG', label: 'Quests' })}
+                        disabled={disabled}
+                        data-testid="quick-nav-quests"
+                        title="Open Quest Log (Hotkey: Q)"
+                        className={`${BTN_FOCUS_VISIBLE} flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-gray-800/90 px-2 py-1.5 text-xs font-semibold text-gray-200 hover:bg-gray-700 disabled:opacity-40`}
+                    >
+                        <span>Quests</span>
+                        <kbd className="hidden sm:inline-block rounded bg-gray-900 px-1 py-0.5 font-mono text-[10px] text-amber-300 border border-gray-700">Q</kbd>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => onAction({ type: 'toggle_party_overlay', label: 'Party' })}
+                        disabled={disabled}
+                        data-testid="quick-nav-party"
+                        title="Open Party Roster (Hotkey: P)"
+                        className={`${BTN_FOCUS_VISIBLE} flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-gray-800/90 px-2 py-1.5 text-xs font-semibold text-gray-200 hover:bg-gray-700 disabled:opacity-40`}
+                    >
+                        <span>Party</span>
+                        <kbd className="hidden sm:inline-block rounded bg-gray-900 px-1 py-0.5 font-mono text-[10px] text-amber-300 border border-gray-700">P</kbd>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => onAction({ type: 'TOGGLE_DISCOVERY_LOG', label: 'Discoveries' })}
+                        disabled={disabled}
+                        data-testid="quick-nav-journal"
+                        title="Open Discovery Journal (Hotkey: L)"
+                        className={`${BTN_FOCUS_VISIBLE} relative flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-gray-800/90 px-2 py-1.5 text-xs font-semibold text-gray-200 hover:bg-gray-700 disabled:opacity-40`}
+                    >
+                        <span>Journal</span>
+                        <kbd className="hidden sm:inline-block rounded bg-gray-900 px-1 py-0.5 font-mono text-[10px] text-amber-300 border border-gray-700">L</kbd>
+                        {unreadDiscoveryCount > 0 && (
+                            <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-gray-950">
+                                {unreadDiscoveryCount}
+                            </span>
+                        )}
+                    </button>
+                </nav>
                 <ErrorBoundary fallbackMessage="Error in Action Pane.">
                     <ActionPane
                         currentLocation={currentLocation}

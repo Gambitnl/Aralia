@@ -231,7 +231,8 @@ const WorldPane: React.FC<WorldPaneProps> = ({ messages, openingStatus }) => {
         the far left/right edges of a ~900px-wide panel. Bubbles + per-side alignment make the
         "right = me (player), left = world" convention (G11) legible at a glance.
       */}
-      <div ref={contentRef} className="mx-auto w-full max-w-3xl space-y-3 text-lg leading-relaxed pr-8">
+      {/* Keep desktop right padding generous enough that right-aligned player messages stay clear of the floating Party Chat pill. */}
+      <div ref={contentRef} className="mx-auto w-full max-w-3xl space-y-3 text-lg leading-relaxed pr-8 sm:pr-28 md:pr-32">
         {messages.length === 0 && openingStatus === 'generating' && (
           <div
             data-testid="world-pane-opening-generating"

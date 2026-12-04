@@ -8,9 +8,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 03/11/2026, 06:28:41
+ * Last Sync: 08/11/2026, 17:55:53
  * Dependents: components/ConversationPanel/ConversationPanel.tsx, hooks/actions/actionHandlers.ts
- * Imports: 19 files
+ * Imports: 20 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -29,7 +29,8 @@ import { checkPlanarRestRules, getPlanarRestPreview } from '../../systems/planar
 import { buildHitPointDicePools, getAbilityModifierValue, getRacialSpellGrantForSpell } from '../../utils/character';
 import { rollDice } from '../../systems/dice/rollers';
 import { formatDuration } from '../../utils/core';
-import { getShortRestTiming, SHORT_REST_DURATION_SECONDS } from '../../systems/gameplay/restTiming';
+import { getShortRestTiming, SHORT_REST_DURATION_SECONDS, getLongRestDurationSeconds } from '../../systems/gameplay/restTiming';
+import { racialRestChoiceError } from '../../systems/gameplay/racialRestChoices';
 import { CastSpellPayload } from '../../types/actions';
 import { spellService } from '../../services/SpellService';
 import {prepareContainedWaterCast,CONTAINED_WATER_SPELL_ID} from '../../systems/gameplay/containedWaterCasting';
@@ -342,6 +343,9 @@ export async function handleLongRest({
         if (propertyError) {addMessage(propertyError, 'system'); return;}
     }
 
+    const trainingError = racialRestChoiceError(gameState.party, racialRestChoices);
+    if (trainingError) {addMessage(trainingError, 'system'); return;}
+
     addMessage("The party begins to settle in for a long rest...", "system");
 
     // --- NEW: OVERNIGHT WORLD SIMULATION ---
@@ -383,7 +387,7 @@ export async function handleLongRest({
     const studyMinutes = Math.max(0, ...gameState.party
         .filter(member => member.hp > 0 && !restOutcome.deniedCharacterIds.includes(member.id ?? ''))
         .map(member => preparationMinutes(member, getRulesEdition(gameState))));
-    const elapsedSeconds = 8 * 3600 + studyMinutes * 60;
+    const elapsedSeconds = getLongRestDurationSeconds(gameState.party) + studyMinutes * 60;
     // Step 6: Apply the mechanical benefits of the long rest to the player party.
     dispatch({
         type: 'LONG_REST',
@@ -414,14 +418,14 @@ export async function handleLongRest({
     dispatch({
         type: 'ADD_JOURNAL_ENTRY',
         payload: {
-            narrativeText: "The party settles in for a long rest and records the day before sleep.",
+            narrativeText: "The party completes a long rest and records its recent journey.",
         },
     });
 
     if (restOutcome.deniedCharacterIds.length === gameState.party.length) {
-         addMessage("The party awakes, but finds no comfort in their rest.", "system");
+         addMessage("The long rest ends, but the party gains no rest benefits.", "system");
     } else {
-         addMessage("You awake feeling refreshed and ready for a new day.", "system");
+         addMessage(`Long rest complete after ${formatDuration(elapsedSeconds)}.`, "system");
     }
 }
 

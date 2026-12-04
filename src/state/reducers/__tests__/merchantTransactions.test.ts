@@ -5,6 +5,9 @@
 import { describe, expect, it } from 'vitest';
 import { applyMerchantPurchase, applyMerchantSale } from '../merchantTransactions';
 import type { GameState, Item } from '../../../types';
+import {beginBusinessMarketVisit} from '../../../systems/economy/businessMarketVisit';
+import {registerPhysicalMerchantContact} from '../../../systems/economy/physicalMerchantContact';
+import {getGameDay} from '../../../utils/core';
 
 const ration = { id: 'rations', name: 'Rations (1 day)', type: 'food_drink', costInGp: 0.5, quantity: 1 } as Item;
 const stateForTrade = (stock = 9): GameState => ({
@@ -17,6 +20,65 @@ const stateForTrade = (stock = 9): GameState => ({
 const stamp = (item: Item) => ({ ...item, acquiredAt: 300 });
 
 describe('merchant unit settlement', () => {
+  it('settles the counted stall store and actual payment without touching the shop shelf',()=>{
+    let s=stateForTrade(9);s.worldSeed=123;s.gameTime=new Date('0351-01-01T14:00:00Z');
+    const now=s.gameTime.getTime(),b=s.worldBusinesses.shop;
+    Object.assign(b,{ownerType:'npc',burgId:5,plotId:3});
+    const result=beginBusinessMarketVisit(b,{expectedOwnerId:'keeper',worldSeed:123,day:getGameDay(s.gameTime),holderMemberId:'b2:head',
+      sourceId:'burg:5:ward:0:stall:0',sourceSignature:'layout2',shopPosition:{xM:0,yM:0,zM:0},stallPosition:{xM:1,yM:0,zM:0},
+      route:[{xM:0,yM:0,zM:0},{xM:1,yM:0,zM:0}],walkMetersPerSecond:1,body:{radiusM:.5,heightM:1.8},capacityLb:30,personalLoadLb:5,
+      load:[{itemId:'rations',quantity:3,shelfQuantity:9}],closesAt:now+3600000,returnBy:now+7200000},now);
+    if(!result.ok)throw Error(result.reason);
+    const business=result.business,v=business.marketVisit!;
+    // Fixture represents the already-arrived/setup receipt; physical travel
+    // itself is verified by the lifecycle/controller and native play.
+    business.marketVisit={...v,phase:'trading',position:{...v.stallPosition}};
+    business.stock![0].quantity=6;business.stockLocations![v.stallLocationId].stock=[{itemId:'rations',quantity:3}];
+    s.worldBusinesses.shop=business;
+    const contact=registerPhysicalMerchantContact('keeper',()=>null);
+    s.merchantModal={...s.merchantModal,physicalContactId:contact.id,stockLocationId:v.stallLocationId,marketVisitId:v.id,
+      merchantInventory:[{...ration,quantity:3}]};
+    s={...s,...applyMerchantPurchase(s,{item:ration,cost:.5},stamp)};
+    expect(s.worldBusinesses.shop.stock![0].quantity).toBe(6);
+    expect(s.worldBusinesses.shop.stockLocations![v.stallLocationId].stock[0].quantity).toBe(2);
+    expect(s.gold).toBe(23.5);expect(s.worldBusinesses.shop.tradeAccounts!['npc:keeper'].receivedCopper).toBe(50);
+    s={...s,...applyMerchantSale(s,{itemId:'rations',value:.25,inventoryIndex:s.inventory.length-1})};
+    expect(s.worldBusinesses.shop.stock![0].quantity).toBe(6);
+    expect(s.worldBusinesses.shop.stockLocations![v.stallLocationId].stock[0].quantity).toBe(3);
+    expect(s.worldBusinesses.shop.tradeAccounts!['npc:keeper'].paidCopper).toBe(25);
+    contact.release();expect(applyMerchantPurchase(s,{item:ration,cost:.5},stamp)).toEqual({});
+    const stale=JSON.parse(JSON.stringify(s)) as GameState;
+    expect(applyMerchantPurchase(stale,{item:ration,cost:.5},stamp)).toEqual({});
+  });
+  it('conserves actual party payment as a shop receipt in the same goods settlement', () => {
+    const before=stateForTrade(1);
+    before.gameTime=new Date('0351-01-01T13:00:00Z');
+    const after={...before,...applyMerchantPurchase(before,{item:ration,cost:.48},stamp)};
+    const account=after.worldBusinesses.shop.tradeAccounts!['npc:keeper'];
+    expect(Math.round((before.gold-after.gold)*100)).toBe(account.receivedCopper);
+    expect(account).toMatchObject({receivedCopper:48,paidCopper:0,unitsSold:1,unitsBought:0});
+    expect(account.lastTrade.at).toBe(before.gameTime.toISOString());
+    expect(after.worldBusinesses.shop.stock![0].quantity).toBe(0);
+    expect(applyMerchantPurchase(after,{item:ration,cost:.48},stamp)).toEqual({});
+    expect(before.worldBusinesses.shop.tradeAccounts).toBeUndefined();
+  });
+  it('records only the paid single resale and rejects a stale second sale without another debit', () => {
+    const before=stateForTrade();
+    const payload={itemId:'rations',value:.25,inventoryIndex:1,inventoryItem:before.inventory[1]};
+    const after={...before,...applyMerchantSale(before,payload)};
+    expect(after.worldBusinesses.shop.tradeAccounts!['npc:keeper']).toMatchObject({receivedCopper:0,paidCopper:25,unitsSold:0,unitsBought:1});
+    expect(Math.round((after.gold-before.gold)*100)).toBe(25);
+    expect(after.worldBusinesses.shop.stock![0].quantity).toBe(10);
+    expect(applyMerchantSale(after,payload)).toEqual({});
+  });
+  it('refuses damaged account totals before changing coin, goods or shelves', () => {
+    const before=stateForTrade();
+    before.worldBusinesses.shop.tradeAccounts={'npc:keeper':{ownerId:'keeper',receivedCopper:NaN,paidCopper:0,unitsSold:0,unitsBought:0,lastTrade:{itemId:'rations',direction:'sale',amountCopper:1,servedById:'keeper',at:null}}};
+    expect(applyMerchantPurchase(before,{item:ration,cost:.5},stamp)).toEqual({});
+    expect(applyMerchantSale(before,{itemId:'rations',value:.25,inventoryIndex:0})).toEqual({});
+    expect(before.gold).toBe(24);
+    expect(before.worldBusinesses.shop.stock![0].quantity).toBe(9);
+  });
   it('charges once for a paid account even when an old purchase is repeated', () => {
     const before=stateForTrade();
     const item={id:'rumor_gossip_source',sourceId:'gossip_source',name:'Rumor',type:'service',cost:'0',weight:0,description:'Paid account'} as Item;

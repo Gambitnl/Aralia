@@ -496,6 +496,7 @@ export function createMockGameState(overrides: Partial<GameState> = {}): GameSta
       lodgingReservations: [], lodgingOffer: null, lodgingRestAdmission: null,
       // Same starting values as initialGameState: no long rest yet, no partial travel minute.
       lastLongRestAt: null, travelMinutesRemainder: 0,
+      travelFatigue: { minutes: 0, restCompletedAt: null },
       shortRestTracker: {
         restsTakenToday: 0,
         lastRestDay: getGameDay(resolvedGameTime),
@@ -758,6 +759,7 @@ export function createMockGameState(overrides: Partial<GameState> = {}): GameSta
       // Keep rest tracking stable in the fallback state.
       lodgingReservations: [], lodgingOffer: null, lodgingRestAdmission: null,
       lastLongRestAt: null, travelMinutesRemainder: 0,
+      travelFatigue: { minutes: 0, restCompletedAt: null },
       shortRestTracker: {
         restsTakenToday: 0,
         lastRestDay: getGameDay(new Date()),

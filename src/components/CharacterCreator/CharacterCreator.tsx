@@ -79,6 +79,7 @@ import FeatSelection from './FeatSelection';
 // These have been replaced by inline race variant selection in RaceDetailPane
 import type { RacialChoiceData } from './Race/RaceDetailPane';
 import VisualsSelection from './VisualsSelection';
+import type { EntityAppearance } from '../../systems/entities3d/types';
 import NameAndReview from './NameAndReview';
 import CreationSidebar from './CreationSidebar';
 import { randomizeCreation } from './randomizeCreation';
@@ -159,6 +160,7 @@ function rehydrateCharacterCreatorState(
 
   const persisted = raw as Partial<CharacterCreationState> & {
     visuals?: unknown;
+    appearance?: unknown;
     portrait?: unknown;
   };
 
@@ -169,6 +171,9 @@ function rehydrateCharacterCreatorState(
       ...initial.visuals,
       ...((persisted.visuals && typeof persisted.visuals === 'object') ? (persisted.visuals as Partial<CharacterCreationState['visuals']>) : {}),
     },
+    // the chosen 3D look (race appearance customizer): a draft saved before
+    // the field existed has none, which the step fills on its first visit
+    appearance: persisted.appearance && typeof persisted.appearance === 'object' ? { ...(persisted.appearance as CharacterCreationState['appearance']) } : {},
     visualDescription: typeof persisted.visualDescription === 'string' ? persisted.visualDescription : initial.visualDescription,
     portrait: {
       ...initial.portrait,
@@ -426,6 +431,7 @@ const CharacterCreator: React.FC<CharacterCreatorProps> = ({
   }, [dispatch]);
 
   const handleVisualsChange = useCallback((visuals: Partial<CharacterVisualConfig>) => dispatch({ type: 'SELECT_VISUALS', payload: visuals }), [dispatch]);
+  const handleAppearanceChange = useCallback((look: Partial<EntityAppearance>) => dispatch({ type: 'SET_APPEARANCE', payload: look }), [dispatch]);
   const handleNameAndReviewSubmit = useCallback((name: string) => {
     dispatch({ type: 'SET_CHARACTER_NAME', payload: name });
     const submitted = assembleAndSubmitCharacter(state, name);
@@ -539,7 +545,7 @@ const CharacterCreator: React.FC<CharacterCreatorProps> = ({
         if (!selectedRace) return <StepLockedPlaceholder message={getLockedStepMessage('selectRaceFirst')} />;
         return <BackgroundSelection selectedRace={selectedRace} characterAge={state.characterAge} currentBackground={state.selectedBackground} onBackgroundChange={(backgroundId) => dispatch({ type: 'SELECT_BACKGROUND', payload: backgroundId })} onNext={() => dispatch({ type: 'SET_STEP', payload: CreationStep.Visuals })} onBack={goBack} />;
       case CreationStep.Visuals:
-        return <VisualsSelection visuals={state.visuals} onVisualsChange={handleVisualsChange} selectedRace={state.selectedRace} onNext={() => dispatch({ type: 'SET_STEP', payload: CreationStep.Class })} onBack={goBack} />;
+        return <VisualsSelection visuals={state.visuals} onVisualsChange={handleVisualsChange} appearance={state.appearance} onAppearanceChange={handleAppearanceChange} selectedRace={state.selectedRace} selectedClass={state.selectedClass} onNext={() => dispatch({ type: 'SET_STEP', payload: CreationStep.Class })} onBack={goBack} />;
       case CreationStep.Class:
         return <ClassSelection classes={Object.values(CLASSES_DATA)} onClassSelect={handleClassSelect} onBack={goBack} />;
       case CreationStep.AbilityScores:

@@ -187,12 +187,23 @@ export function useOpeningSituation(
     // Guard so a single `generating` window fires exactly one model call even
     // across re-renders. Reset whenever we leave the generating state.
     const runningRef = useRef(false);
+    // Each generation attempt gets its own token. If the player skips or leaves
+    // the opening gate while Ollama is still thinking, the token changes and the
+    // stale promise drops its result instead of forcing an unwanted conversation.
+    const runTokenRef = useRef(0);
     const status = gameState.gameEntry?.status ?? 'idle';
+    const statusRef = useRef(status);
+    statusRef.current = status;
 
-    const run = useCallback(async () => {
+    const run = useCallback(async (token: number) => {
+        const isCurrentAttempt = () =>
+            runTokenRef.current === token && statusRef.current === 'generating';
+
         const character = buildSituationCharacter(gameState);
         if (!character) {
-            dispatch({ type: 'FAIL_OPENING_SITUATION', payload: 'No player character to ground the situation.' });
+            if (isCurrentAttempt()) {
+                dispatch({ type: 'FAIL_OPENING_SITUATION', payload: 'No player character to ground the situation.' });
+            }
             return;
         }
         const location = buildSituationLocation(gameState);
@@ -212,6 +223,8 @@ export function useOpeningSituation(
                 location,
                 moodHint ? { moodHint } : undefined,
             );
+            // If the player clicked Skip while waiting on the model, discard this reply.
+            if (!isCurrentAttempt()) return;
             // The model occasionally echoes the PLAYER back as a scene NPC
             // ("Talk to <yourself>"); drop any generated NPC whose name matches
             // a party member before placement and conversation seeding.
@@ -250,13 +263,23 @@ export function useOpeningSituation(
             if (enableScene) {
                 dispatch({ type: 'SCENE_IMAGE_REQUEST_START' });
                 void generateScene(buildOpeningScenePrompt(situation))
-                    .then((url) => dispatch({ type: 'SCENE_IMAGE_REQUEST_SUCCESS', payload: { url } }))
-                    .catch((sceneErr) => dispatch({
-                        type: 'SCENE_IMAGE_REQUEST_ERROR',
-                        payload: { error: sceneErr instanceof Error ? sceneErr.message : String(sceneErr) },
-                    }));
+                    .then((url) => {
+                        if (runTokenRef.current === token) {
+                            dispatch({ type: 'SCENE_IMAGE_REQUEST_SUCCESS', payload: { url } });
+                        }
+                    })
+                    .catch((sceneErr) => {
+                        if (runTokenRef.current === token) {
+                            dispatch({
+                                type: 'SCENE_IMAGE_REQUEST_ERROR',
+                                payload: { error: sceneErr instanceof Error ? sceneErr.message : String(sceneErr) },
+                            });
+                        }
+                    });
             }
         } catch (err) {
+            // Ignore errors from a generation attempt the player already skipped.
+            if (!isCurrentAttempt()) return;
             const message = err instanceof Error ? err.message : String(err);
             // The entry gate surfaces both transport and parse failures as
             // "model-unavailable"; log the real error so the two are
@@ -266,11 +289,21 @@ export function useOpeningSituation(
         }
     }, [gameState, dispatch, generate, generateScene, enableScene]);
 
+    useEffect(() => () => {
+        runTokenRef.current += 1;
+        runningRef.current = false;
+    }, []);
+
     useEffect(() => {
         if (status === 'generating' && !runningRef.current) {
             runningRef.current = true;
-            void run();
+            // Start a fresh attempt token so any prior skipped promise stays ignored.
+            runTokenRef.current += 1;
+            const token = runTokenRef.current;
+            void run(token);
         } else if (status !== 'generating') {
+            // Invalidate any in-flight generation immediately when skipping or leaving.
+            runTokenRef.current += 1;
             runningRef.current = false;
         }
         // `run` intentionally omitted: we only want to fire on the status edge,

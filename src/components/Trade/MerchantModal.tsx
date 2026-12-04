@@ -10,9 +10,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 28/10/2026, 19:49:57
+ * Last Sync: 07/11/2026, 09:41:58
  * Dependents: components/DesignPreview/steps/PreviewTrade.tsx, components/Trade/index.ts, components/layout/GameModals.tsx
- * Imports: 18 files
+ * Imports: 22 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -23,6 +23,8 @@
 
 import React, { useMemo, useState } from 'react';
 import { getPartyFundsGp } from '../../systems/economy/partyFunds';
+import { currentBusinessTradeAccount } from '../../systems/economy/businessTradeAccounts';
+import { marketStockAcceptanceError } from '../../systems/economy/businessMarketVisit';
 import { isCurrencyItemId } from '../../utils/character/coinPurseUtils';
 import { Item, Action, EconomyState, MarketEvent } from '../../types';
 import Tooltip from '../Tooltip';
@@ -181,8 +183,9 @@ const MerchantModal: React.FC<MerchantModalProps> = ({
     const businessId = merchantId ? state.generatedNpcs?.[merchantId]?.businessId : undefined;
     const business = (businessId ? state.worldBusinesses?.[businessId] : undefined)
         ?? (merchantId ? Object.values(state.worldBusinesses ?? {}).find(b => b.ownerId === merchantId) : undefined);
+    const tradeAccount = business ? currentBusinessTradeAccount(business, state.generatedNpcs?.[business.ownerId]) : undefined;
     const displayedBusinesses = useMemo(() => business ? [business] : [], [business]);
-    const attendance = useBusinessAttendance(state, displayedBusinesses);
+    const attendance = useBusinessAttendance(state, displayedBusinesses,state.merchantModal);
     const shopAttendance = business ? attendance[business.id] : undefined;
     const isTavern = business ? business.businessType === 'tavern'
         : /tavern|inn/i.test(merchantName);
@@ -236,8 +239,18 @@ const MerchantModal: React.FC<MerchantModalProps> = ({
         }
     };
 
+    // The portable stall must carry bought-back goods home. Use the same
+    // eligibility owner as settlement, so an offered price is not a false
+    // promise to buy an unsupported or oversized item. Shop sales stay as-is.
+    const marketSaleRefusal = (itemId: string): string | null => {
+        if (!business || !state.merchantModal?.stockLocationId) return null;
+        const now = state.gameTime instanceof Date ? state.gameTime.getTime() : NaN;
+        return Number.isFinite(now)
+            ? marketStockAcceptanceError(business, state.merchantModal, itemId, state.worldSeed, now)
+            : 'This stall is not currently trading.';
+    };
     const handleSell = (item: Item) => {
-        if (shopAttendance && !shopAttendance.open) return;
+        if (shopAttendance && !shopAttendance.open || marketSaleRefusal(item.id)) return;
         const { finalPrice } = calculatePrice(item, economy, 'sell', regionId, priceContext);
         if (finalPrice > 0) {
             onAction({ type: 'SELL_ITEM', label: `Sell ${item.name}`, payload: { merchantId, transaction: { sell: { itemId: item.id, value: finalPrice, inventoryIndex: playerInventory.indexOf(item), inventoryItem: item } } } });
@@ -296,6 +309,11 @@ const MerchantModal: React.FC<MerchantModalProps> = ({
         >
             <div className="flex flex-col h-full">
                 {business && <p className="shrink-0 border-b border-gray-700 px-4 py-2 text-sm text-sky-200">{BUSINESS_TEMPLATES[business.businessType].name}{shopAttendance && ` · ${shopAttendance.open ? 'Open' : 'Closed'} · ${shopAttendance.hours}`}</p>}
+                {/* Actual receipts stay distinct from unseen customers and profit.
+                    A new owner or an older save starts without invented totals. */}
+                {tradeAccount && <p aria-label="Recorded shop trades" className="shrink-0 border-b border-gray-700 px-4 py-2 text-sm text-gray-300">
+                    Recorded trades with your party: received {formatGpAsCoins(tradeAccount.receivedCopper / 100)}, paid {formatGpAsCoins(tradeAccount.paidCopper / 100)}.
+                </p>}
                 {shopAttendance && !shopAttendance.open && <p role="status" className="px-4 py-2 text-amber-200">{shopAttendance.reason}</p>}
                 {/* Market conditions banner (was a header subtitle). */}
                 {(marketEvents.length > 0 || marketFlavor) && (
@@ -444,7 +462,8 @@ const MerchantModal: React.FC<MerchantModalProps> = ({
                                 <div className="space-y-2 pr-1 md:flex-grow md:overflow-y-auto md:scrollable-content md:pr-2">
                                     {sellableItems.map((item, idx) => {
                                         const { finalPrice, isModified, multiplier } = calculatePrice(item, economy, 'sell', regionId, priceContext);
-                                        const canSell = finalPrice > 0 && (!shopAttendance || shopAttendance.open);
+                                        const refusal = marketSaleRefusal(item.id);
+                                        const canSell = finalPrice > 0 && (!shopAttendance || shopAttendance.open) && !refusal;
                                         return (
                                             <div key={`${item.id}-${idx}`} className="bg-gray-700/50 p-3 rounded-lg flex flex-col items-stretch gap-3 border border-gray-600/50 sm:flex-row sm:justify-between sm:items-center">
                                                 <div className="flex items-center gap-3">
@@ -452,6 +471,7 @@ const MerchantModal: React.FC<MerchantModalProps> = ({
                                                     <div>
                                                         <p className="font-semibold text-gray-300">{item.name}</p>
                                                         <p className="text-xs text-gray-400">{item.quantity ?? 1} owned • Sell one for {formatGpAsCoins(finalPrice)}</p>
+                                                        {refusal && <p id={`merchant-sale-refusal-${idx}`} className="mt-1 text-xs text-amber-200">{refusal}</p>}
                                                     </div>
                                                 </div>
                                                 <div className="flex flex-col items-stretch gap-1 sm:items-end">
@@ -461,6 +481,7 @@ const MerchantModal: React.FC<MerchantModalProps> = ({
                                                         onClick={() => handleSell(item)}
                                                         disabled={!canSell}
                                                         aria-label={`Sell ${item.name} for ${formatGpAsCoins(finalPrice)}`}
+                                                        aria-describedby={refusal ? `merchant-sale-refusal-${idx}` : undefined}
                                                         className="min-h-11"
                                                     >
                                                         <span>{formatGpAsCoins(finalPrice)}</span>

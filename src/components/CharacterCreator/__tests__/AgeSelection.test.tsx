@@ -82,6 +82,29 @@ describe('AgeSelection', () => {
     expect(screen.getAllByText(/-1 to all/i).length).toBeGreaterThan(0);
   });
 
+  it('maps elf subraces like autumn_eladrin to the Elf lifespan instead of human defaults', () => {
+    const autumnEladrin: Race = {
+      id: 'autumn_eladrin',
+      name: 'Autumn Eladrin',
+      description: 'Feywild elf of autumn.',
+      traits: ['Size: Medium'],
+    } as Race;
+
+    render(
+      <AgeSelection
+        selectedRace={autumnEladrin}
+        currentAge={150}
+        onAgeChange={vi.fn()}
+        onNext={vi.fn()}
+        onBack={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/Total lifespan: 50-800 years/i)).toBeInTheDocument();
+    expect(screen.getByText('Adult')).toBeInTheDocument();
+    expect(screen.getByText(/Adult characters have full ability scores/i)).toBeInTheDocument();
+  });
+
   // ============================================================================
   // Input Validation and Change Tests
   // ============================================================================

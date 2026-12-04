@@ -5,9 +5,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 28/10/2026, 19:47:46
+ * Last Sync: 08/11/2026, 20:22:19
  * Dependents: App.tsx
- * Imports: 11 files
+ * Imports: 13 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -23,6 +23,8 @@ import { LOCATIONS, STARTING_LOCATION_ID } from "../../data/world/locations";
 import { NPCS } from "../../data/world/npcs";
 import { BIOMES } from "../../data/biomes";
 import { biomeIdForCell } from "../../systems/worldforge/local/biomeForCell";
+import { getBridgeAtlas } from "../../systems/worldforge/bridge/legacySubmapBridge";
+import { burgIdForLocation } from "../../systems/worldforge/townsim/chronicleForLocation";
 import { townMerchantNpcsForCell } from "../../systems/worldforge/townsim/npcsForCell";
 import { isWildernessLocationId, parseCellLocationId } from "../../utils/location/cellLocationId";
 import { parseCoordinateLocationId } from "../../utils/locationUtils";
@@ -57,13 +59,20 @@ export function useAppLocationView(gameState: GameState) {
           ? biomeIdForCell(gameState.worldSeed, cellId)
           : undefined) ?? "plains";
       const biome = BIOMES[biomeId];
+      // A cell-level arrival may name its actual town. Once ground exists,
+      // reuse the same presence guard as town interaction: a remote Local
+      // must keep its wilderness identity instead of claiming town arrival.
+      const burgId = cellId == null ? undefined : burgIdForLocation({
+        worldSeed: gameState.worldSeed, cellId, ground: gameState,
+      });
+      const townName = burgId == null ? undefined : getBridgeAtlas(gameState.worldSeed).pack.burgs?.[burgId]?.name;
       const where = legacyCoord
         ? `(${legacyCoord.x},${legacyCoord.y})`
         : `(cell ${cellId ?? "?"})`;
 
       return {
         id: currentId,
-        name: `${biome?.name || "Unknown Biome"} sector ${where}`,
+        name: townName || `${biome?.name || "Unknown Biome"} sector ${where}`,
         baseDescription: `You are in the ${biome?.name || "unknown terrain"} world sector ${where}. ${biome?.description || ""}`,
         exits: {},
         itemIds: gameState.dynamicLocationItemIds[currentId] || [],
@@ -82,6 +91,9 @@ export function useAppLocationView(gameState: GameState) {
   }, [
     gameState.currentLocationId,
     gameState.playerCell?.cellId,
+    gameState.playerGroundPos,
+    gameState.atlasGroundAddress,
+    gameState.entry3DAnchor,
     gameState.worldSeed,
     gameState.dynamicLocationItemIds,
   ]);

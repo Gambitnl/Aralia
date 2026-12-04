@@ -3,9 +3,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 03/11/2026, 06:28:41
+ * Last Sync: 09/11/2026, 00:29:42
  * Dependents: state/appState.ts, state/reducers/questReducer.ts, systems/worldforge/dungeon/world/dungeonObjectResolution.ts
- * Imports: 26 files
+ * Imports: 28 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -46,7 +46,9 @@ import { applyMerchantPurchase, applyMerchantSale } from './merchantTransactions
 import {prepareCarriedTorch} from '../../systems/underdark/carriedItemLight';
 import {prepareAdventuringPack} from '../../systems/gameplay/adventuringPacks';
 import { preparePartyMeal } from '../../systems/travel/partyMeal';
-import { SKILLS_DATA } from '../../data/skills';
+import { completeRacialRestChoices, racialRestChoiceError } from '../../systems/gameplay/racialRestChoices';
+import { getLongRestDurationSeconds } from '../../systems/gameplay/restTiming';
+import { readTravelFatigue } from '../../systems/travel/forcedMarch';
 import { getRulesEdition } from '../../config/rulesEdition';
 import { exhaustionLevelFromConditions } from '../../utils/combat/physicsUtils';
 import { lodgingRestError, consumeLodgingRest } from '../../systems/gameplay/lodging';
@@ -202,6 +204,15 @@ export function characterReducer(state: GameState, action: AppAction): Partial<G
                         : pc,
                 ),
             };
+        }
+
+        // Only an admitted journey records fatigue. Its rest stamp rejects a
+        // late receipt from before recovery, and debt cannot decrease mid-rest.
+        case 'RECORD_TRAVEL_FATIGUE': {
+            const ledger = action.payload;
+            if (!Number.isFinite(ledger.minutes) || ledger.minutes < 0 || ledger.restCompletedAt !== (state.lastLongRestAt ?? null)) return {};
+            if (state.travelFatigue?.restCompletedAt === ledger.restCompletedAt && ledger.minutes < state.travelFatigue.minutes) return {};
+            return { travelFatigue: { ...ledger } };
         }
 
         // GG-471: Track elapsed travel minutes accumulated toward the next whole-day ration deduction
@@ -893,6 +904,7 @@ export function characterReducer(state: GameState, action: AppAction): Partial<G
             const rulesEdition = getRulesEdition(state);
             const deniedIds = action.payload?.deniedCharacterIds || [];
             const racialChoices = action.payload?.racialRestChoices || {};
+            if (racialRestChoiceError(state.party, racialChoices, deniedIds)) return {};
 
             // Preview and settlement use the same owned-meal allocation. A
             // private bag feeds its owner; shared-only behavior stays intact.
@@ -915,59 +927,9 @@ export function characterReducer(state: GameState, action: AppAction): Partial<G
 
                 // Only an eligible completed long rest commits the saved spell plan.
                 const charCopy = { ...completePreparation(char, rulesEdition) };
-                // Process Racial Rest Choices
-                if (charId && racialChoices[charId]) {
-                    const newChoicesForChar = racialChoices[charId];
-                    // Revert old choices
-                    if (charCopy.racialRestChoices) {
-                        for (const choiceId in charCopy.racialRestChoices) {
-                            const oldChoice = charCopy.racialRestChoices[choiceId];
-                            if (oldChoice.skillIds) {
-                                charCopy.skills = charCopy.skills.filter(s => 
-                                    !oldChoice.skillIds?.some(id => 
-                                        id.toLowerCase() === s.id?.toLowerCase() || 
-                                        id.toLowerCase() === s.name?.toLowerCase()
-                                    )
-                                );
-                            }
-                            if (oldChoice.toolIds) {
-                                charCopy.toolProficiencies = (charCopy.toolProficiencies || []).filter(t => !oldChoice.toolIds?.includes(t));
-                            }
-                            if (oldChoice.weaponIds) {
-                                charCopy.weaponProficiencies = (charCopy.weaponProficiencies || []).filter(w => !oldChoice.weaponIds?.includes(w));
-                            }
-                        }
-                    }
-                    
-                    // Apply new choices
-                    charCopy.racialRestChoices = { ...charCopy.racialRestChoices, ...newChoicesForChar };
-                    for (const choiceId in newChoicesForChar) {
-                        const newChoice = newChoicesForChar[choiceId];
-                        if (newChoice.skillIds) {
-                            const skillsToAdd = newChoice.skillIds.filter(id => 
-                                !charCopy.skills.some(s => 
-                                    s.id?.toLowerCase() === id.toLowerCase() || 
-                                    s.name?.toLowerCase() === id.toLowerCase()
-                                )
-                            );
-                            const resolvedSkills = skillsToAdd
-                                .map(id => Object.values(SKILLS_DATA).find(s => 
-                                    s.id.toLowerCase() === id.toLowerCase() || 
-                                    s.name.toLowerCase() === id.toLowerCase()
-                                ))
-                                .filter((s): s is Skill => !!s);
-                            charCopy.skills = [...charCopy.skills, ...resolvedSkills];
-                        }
-                        if (newChoice.toolIds) {
-                            const toolsToAdd = newChoice.toolIds.filter(id => !(charCopy.toolProficiencies || []).includes(id));
-                            charCopy.toolProficiencies = [...(charCopy.toolProficiencies || []), ...toolsToAdd];
-                        }
-                        if (newChoice.weaponIds) {
-                            const weaponsToAdd = newChoice.weaponIds.filter(id => !(charCopy.weaponProficiencies || []).includes(id));
-                            charCopy.weaponProficiencies = [...(charCopy.weaponProficiencies || []), ...weaponsToAdd];
-                        }
-                    }
-                }
+                // Complete only this eligible member's validated training. The
+                // grant receipt preserves permanent proficiencies on later rests.
+                Object.assign(charCopy, completeRacialRestChoices(charCopy, racialChoices[charId ?? '']));
 
                 // Restore Spell Slots
                 if (charCopy.spellSlots) {
@@ -1064,16 +1026,23 @@ export function characterReducer(state: GameState, action: AppAction): Partial<G
 
                 return charCopy;
             });
-            // The cooldown begins when the eight-hour rest FINISHES. Recording
-            // its start allowed a new rest only eight hours after waking.
+            // Start cooldown at the same racial/party completion used by the
+            // dialog and world clock. A four-hour trance must not record a
+            // future eight-hour finish; existing saved timestamps stay intact.
             const restStart = currentTime?.getTime() ?? Date.now();
-            const lastLongRestAt = new Date(restStart + 8 * 3600 * 1000).toISOString();
+            const priorFatigue = readTravelFatigue(state);
+            // A member denied recovery keeps the party's travel debt. Unknown
+            // older debt stays explicitly unknown instead of becoming zero.
+            const wholePartyRested = state.party.every(person => person.hp > 0 && (!person.id || !deniedIds.includes(person.id)));
+            const lastLongRestAt = new Date(restStart + getLongRestDurationSeconds(state.party) * 1000).toISOString();
             return {
                 // Permission is consumed only with the accepted recovery update.
                 ...(action.payload?.lodgingRestAdmission ? consumeLodgingRest(state, action.payload.lodgingRestAdmission) : {}),
                 party: newParty,
                 lastLongRestAt,
                 travelMinutesRemainder: 0,
+                travelFatigue: wholePartyRested ? { minutes: 0, restCompletedAt: lastLongRestAt }
+                    : priorFatigue.known ? { minutes: priorFatigue.minutes, restCompletedAt: lastLongRestAt } : null,
                 ...meals.patch,
                 ...appendAdventureLogEntry(state, {
                     kind: 'rest',

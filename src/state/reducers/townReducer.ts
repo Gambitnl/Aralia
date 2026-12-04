@@ -14,9 +14,13 @@
  *     COMPLETE_QUEST and COMMIT_CRIME already cross the root reducer, and
  *     ADVANCE_TIME already ticks the day, so the mill is driven entirely off
  *     actions the shipped game dispatches today.
+ *   - Versioned ordinary resident physical receipts, preserving accepted
+ *     feet/refusals with exact source and household joins.
  *   - Reached building door state and append-only observed source records.
  *     These preserve physical evidence without granting access or replacing
  *     the current layout, household, contents or player position.
+ *     Existing furniture/room corrections wait after a frozen entrance change;
+ *     they cannot silently replace the foundation that doorway was reviewed on.
  */
 
 // @dependencies-start
@@ -24,9 +28,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 03/11/2026, 08:18:36
+ * Last Sync: 09/11/2026, 01:52:23
  * Dependents: state/appState.ts
- * Imports: 21 files
+ * Imports: 27 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -36,6 +40,10 @@
 // @dependencies-end
 
 import { GameState } from '../../types';
+import {retainSavedTownCapture} from '../../systems/worldforge/town/townSourceCustody';
+import {recordResidentPhysicalState} from '../../systems/worldforge/townsim/residentPhysicalState';
+import {admitBuildingEntrance} from '../../components/World3D/buildingEntranceAdmission';
+import {admitStaffWorkplaces} from '../../components/World3D/staffWorkplaceAdmission';
 import { QuestStatus } from '../../types/quests';
 import { AppAction } from '../actionTypes';
 import { generateVillageTemple } from '../../utils/world';
@@ -52,6 +60,8 @@ import {canonicalTownSeedPath} from '../../systems/worldforge/town/canonicalTown
 import {proposeHouseholdLivingPlan} from '../../systems/worldforge/interior/householdLivingPlan';
 import {freezeHouseholdLayoutRevision,householdLayoutDoorStates} from '../../systems/worldforge/interior/householdLayoutRevision';
 import {buildBuildingHistoryParts} from '../../systems/worldforge/bridge/buildingHistoryParts';
+import {admitRoofHistory} from '../../components/World3D/roofHistoryAdmission';
+import {admitResidentAgePolicy} from '../../components/World3D/residentAgePolicyAdmission';
 import {planGuestCirculation, guestCirculationDoorMoves, guestCirculationRecipeFor} from '../../systems/worldforge/interior/guestCirculation';
 import { buildingPlanSignature, readObservedBuildingSource, observedBuildingSourceIsCurrent } from '../../systems/worldforge/interior/buildingSource';
 import type { TownSimState } from '../../systems/worldforge/townsim/types';
@@ -163,6 +173,42 @@ function recordDeed(
  */
 export function townReducer(state: GameState, action: AppAction): Partial<GameState> {
     switch (action.type) {
+        case 'ADMIT_RESIDENT_AGE_POLICY': {
+            // Policy and exact source history commit together after current
+            // measured body/contact checks. No movement or trade is granted.
+            const result=admitResidentAgePolicy(state,action.payload.prepared,action.payload.measured,action.payload.sample);
+            return result.kind==='admitted'?result.patch:{};
+        }
+        case 'ADMIT_ROOF_HISTORY': {
+            // One guarded history patch preserves current people and property.
+            // No partial capture, new timetable or economic outcome is granted.
+            const admission=admitRoofHistory(state,action.payload.prepared,action.payload.sample);
+            return admission.kind==='admitted'?admission.patch:{};
+        }
+        case 'RETAIN_SAVED_TOWN_CAPTURE': {
+            // A save publishes only revalidated TownSim evidence. Refuse the
+            // whole patch if queued movement or another journey changed it;
+            // never replace the newer party, clock, inventory or NPC poses.
+            try {
+                const retained=retainSavedTownCapture(state,action.payload);
+                return retained===state?{}:{townSim:retained.townSim};
+            } catch { return {}; }
+        }
+        case 'RECORD_RESIDENT_PHYSICAL_STATE':
+            return recordResidentPhysicalState(state, action.payload);
+        case 'ADMIT_STAFF_WORKPLACES': {
+            // Only the worker-qualified projection and current resident capture
+            // can retain the recipe. No foot, route or economic outcome is granted.
+            const admission=admitStaffWorkplaces(state,action.payload.prepared,action.payload.sample);
+            return admission.kind==='admitted'?admission.patch:{};
+        }
+        case 'ADMIT_BUILDING_ENTRANCE': {
+            // The transient production proof and current measured bodies must
+            // agree before a single building/resident patch can be returned.
+            // No partial capture, source retag, permission or movement is granted.
+            const admission=admitBuildingEntrance(state,action.payload.prepared,action.payload.sample);
+            return admission.kind==='admitted'?admission.patch:{};
+        }
         case 'RETAIN_OBSERVED_BUILDING_SOURCE': {
             const source = action.payload, town = state.townSim?.[source.burgId];
             if (!town || !observedBuildingSourceIsCurrent(source, {
@@ -183,7 +229,7 @@ export function townReducer(state: GameState, action: AppAction): Partial<GameSt
             // A correction is separate from the immutable observation. Until
             // every party body's saved position has an admission contract, a
             // multi-person party waits rather than moving a companion by guess.
-            if (!source || Object.keys(source.exteriorPropRevisions??{}).length || source.furnishingRepair || source.worldSeed !== state.worldSeed
+            if (!source || source.entranceRevision || Object.keys(source.exteriorPropRevisions??{}).length || source.furnishingRepair || source.worldSeed !== state.worldSeed
                 || source.burgId !== burgId || source.plotId !== plotId || source.planSignature !== sourceSignature
                 || state.party.length !== 1 || state.playerCell?.cellId !== source.cellId || !position || position.yM === undefined
                 || source.position.tileX !== position.tileX || source.position.tileY !== position.tileY
@@ -203,7 +249,7 @@ export function townReducer(state: GameState, action: AppAction): Partial<GameSt
         case 'ADMIT_GUEST_CIRCULATION_REPAIR': {
             const {burgId, plotId, sourceSignature, mountedSignature} = action.payload;
             const town = state.townSim?.[burgId], source = town?.buildingSources?.[plotId], position = state.playerGroundPos;
-            if (!source || Object.keys(source.exteriorPropRevisions??{}).length || source.circulationRepair || source.planSignature !== sourceSignature
+            if (!source || source.entranceRevision || Object.keys(source.exteriorPropRevisions??{}).length || source.circulationRepair || source.planSignature !== sourceSignature
                 || source.worldSeed !== state.worldSeed || source.burgId !== burgId || source.plotId !== plotId
                 || state.party.length !== 1 || state.playerCell?.cellId !== source.cellId || !position || position.yM === undefined
                 || source.position.tileX !== position.tileX || source.position.tileY !== position.tileY
@@ -243,7 +289,7 @@ export function townReducer(state: GameState, action: AppAction): Partial<GameSt
             // A known town revision and the exact mounted observed foundation
             // precede this separate building change. Unknown towns must finish
             // their owning source admission; a default is not historical proof.
-            if(!source||Object.keys(source.exteriorPropRevisions??{}).length||source.householdRevision||source.circulationRepair||!source.household||source.workplaceOnly
+            if(!source||source.entranceRevision||Object.keys(source.exteriorPropRevisions??{}).length||source.householdRevision||source.circulationRepair||!source.household||source.workplaceOnly
                 ||(town?.layoutRevision!==1&&town?.layoutRevision!==2)
                 ||source.worldSeed!==state.worldSeed||source.burgId!==burgId||source.plotId!==plotId||source.planSignature!==sourceSignature
                 ||state.party.length!==1||state.playerCell?.cellId!==source.cellId||!position||position.yM===undefined

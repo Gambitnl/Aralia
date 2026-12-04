@@ -17,9 +17,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 31/10/2026, 13:07:48
+ * Last Sync: 09/11/2026, 00:29:42
  * Dependents: components/layout/GameModals.tsx
- * Imports: 63 files
+ * Imports: 65 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -32,7 +32,7 @@ import type { GameState } from '../types/state';
 import { learnedCompanionDestinations } from '../systems/companions/companionGoalDestinations';
 import { learnedLibraryDestinations } from '../systems/travel/learnedLibraryDestinations';
 import { townMapPosition } from '../systems/worldforge/town/townMapPosition';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { WorldCellView } from '../types';
 import type { Item } from '@/types/items';
 import {
@@ -72,7 +72,11 @@ import { townBuildingChoices } from './Worldforge/townBuildingVisit';
 import type { BuildingEventHistory } from '../systems/worldforge/interior/blueprintTypes';
 import type { TownLifeState } from '../systems/worldforge/roster/agentLife';
 import NeighbourhoodSvgView from './Worldforge/NeighbourhoodSvgView';
-import { consumeMapDrillToPlayerTown } from './Worldforge/mapFocusSignal';
+import { consumeMapDrillToPlayerTown,consumeMapDrillToGroundLocale,subscribeGroundLocaleMap,pendingExplicitMapOpening,type GroundLocaleMapRequest } from './Worldforge/mapFocusSignal';
+import {closeGroundReaderBrowsing,groundReaderBrowsingKey,groundReaderFrameKey,readGroundReaderBrowsing,rememberGroundReaderCamera,
+  retainRejectedGroundReaderBrowsing,surveyBrowsingScopeForState,writeGroundReaderBrowsing,type SurveyBrowsingScope,type SurveyCamera} from './Worldforge/surveyBrowsingState';
+import type {MapViewportMemory} from './Worldforge/mapViewportMemory';
+import LocaleMovePane from './World3D/LocaleMovePane';
 import { atlasCellToSubmapContext } from '@/systems/worldforge/submap/l0Adapter';
 import { buildAtlasNeighbourhood, type AtlasNeighbourhood } from '@/systems/worldforge/submap/neighbourhood';
 import { generateSubmap, submapCellToChildContext, polygonBounds, pointInPolygon, type SubmapModel, type SubmapParentContext, type Pt } from '@/systems/worldforge/submap/submapEngine';
@@ -94,7 +98,7 @@ import { passNameOnRoute } from '@/systems/worldforge/mountains/rangeForCell';
 import { buildMultiModalAtlasGraph, routeSeaDanger } from '@/systems/worldforge/travel/multiModalAtlasGraph';
 import { buildSubmapTravelGraph } from '@/systems/worldforge/travel/submapTravelGraph';
 import { planRoutesFrom, routeHaltIndex, transportSpeedMph } from '@/systems/travel/routePlanning';
-import { exhaustedSpeedMph, partyExhaustionLevel } from '@/systems/travel/forcedMarch';
+import { exhaustedSpeedMph, partyExhaustionLevel, readTravelFatigue, planForcedMarch } from '@/systems/travel/forcedMarch';
 import type { RoutePlan } from '@/systems/travel/routePlanning';
 import { segmentRoute } from '@/systems/travel/multiModalRoute';
 import type { MultiModalRoute, TenderOptions } from '@/systems/travel/multiModalRoute';
@@ -103,7 +107,6 @@ import { availableTransports } from '@/systems/travel/availableTransports';
 import { rollTravelEncounter, rollSeaEncounter } from '@/systems/travel/travelEncounter';
 import { pickTravelEncounterMonsters } from '@/systems/travel/travelEncounterMonsters';
 import { formatTravelTime, ferryFare } from '@/systems/travel/travelReadout';
-import { calculateForcedMarchStatus } from '@/systems/travel/TravelCalculations';
 import type { FmgWorldResult } from '@/systems/worldforge/fmg/generateWorld';
 import { discoveredSiteBelongsToWorld } from '@/systems/worldforge/leaf3d/atlasGroundContinuity';
 import { shipTravelAvailability, shipVoyageFromDestination } from '@/systems/worldforge/travel/shipEmbark';
@@ -115,22 +118,6 @@ import { generateWorldSeed } from '@/utils/random/generateWorldSeed';
 // barely a strip of map. Keep a useful desktop map viewport while still letting
 // WindowFrame clamp down to the available width and height on small screens.
 const WORLD_MAP_MINIMUM_WINDOW_SIZE = { width: 840, height: 640 } as const;
-
-/**
- * Derive the `forcedMarch` trip-meta (travel G1) from a committed leg's duration.
- * Returns undefined for a trip at or under the safe 8-hour day (no save), so short
- * trips omit the field entirely and stay unaffected. Present only when the leg is
- * long enough to trigger a Constitution save (DC 11 at the 9th hour, +1 per further
- * full hour). Applied to the ACTUAL seconds each leg commits — a partial-stop halt
- * that stops short may fall back under the threshold and correctly skip the risk.
- */
-function deriveForcedMarch(seconds: number): { hours: number; saveDC: number } | undefined {
-  const hours = seconds / 3600;
-  const status = calculateForcedMarchStatus(hours);
-  return status.isForcedMarch && status.constitutionSaveDC > 0
-    ? { hours: Number(hours.toFixed(2)), saveDC: status.constitutionSaveDC }
-    : undefined;
-}
 
 import type { LodgingReservation } from '../types/rest';
 
@@ -162,6 +149,8 @@ interface MapPaneProps {
   clearedDungeonPaths?: string[];
   onClose: () => void;
   allowTravel?: boolean;
+  /** Inspect source terrain through the existing cartographer; never travel. */
+  onInspectTerrain?:(cellId:number,sourceBurgId?:number)=>void;
   /** Show Enter 3D interaction mode (PLAYING phase atlas click-to-travel). */
   allow3DEntry?: boolean;
   showGenerationControls?: boolean;
@@ -333,6 +322,7 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
   clearedDungeonPaths,
   onClose,
   allowTravel = true,
+  onInspectTerrain,
   allow3DEntry = false,
   showGenerationControls = false,
   canRegenerateWorld = false,
@@ -358,6 +348,9 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
   const layoutRevisionForBurg = useCallback((burgId: number) =>
     groundState?.townSim?.[burgId]?.layoutRevision ?? getTownLife?.(burgId)?.layoutRevision,
   [groundState?.townSim, getTownLife]);
+  const observedSourceForBurg=useCallback((burgId:number)=>
+    groundState?.townSim?.[burgId]?groundState.townSim[burgId].observedTownSource:getTownLife?.(burgId)?.observedTownSource,
+  [groundState?.townSim,getTownLife]);
   // Grid retirement: MapPane is fully cell-native — it renders the atlas
   // (getBridgeAtlas(worldSeed)) and resolves picks by cellId. The onTileClick/
   // onEnter3DAtCell x,y args it hands back are vestigial (App uses the cellId).
@@ -389,6 +382,11 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
   const [pendingTravel, setPendingTravel] = useState<{
     cellId: number;
     route: RoutePlan;
+    // Keep the already-reviewed delay effects through supply choices. Costs
+    // and clock must describe that same journey, rather than rerolling it.
+    totalSeconds: number;
+    navDrift?: TravelMeta['navDrift'];
+    tripEvent?: TravelMeta['tripEvent'];
     encounterMessage?: string | null;
     encounter?: NonNullable<TravelMeta['encounter']>;
     /** Hired-ferry fare (gp) to deduct on a FULL-completion commit (travel G15). */
@@ -398,7 +396,7 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
   // existing seeded effects so review/cancel cannot spend time or reroll events.
   const [pendingJourneyReview, setPendingJourneyReview] = useState<{
     cellId: number; tile: WorldCellView; route: RoutePlan; meta: TravelMeta; label: string;
-    inputs: string; transportLabel: string; preference: string; terrain: string;
+    inputs: string; transportLabel: string; preference: string; terrain: string; encounterChance: number;
   } | null>(null);
   // One-time explainer: the FIRST time the player tries to set out underprovisioned
   // we teach the risk (halt-short, starvation, companion fallout) + the mitigations,
@@ -421,6 +419,85 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
   // cell-native flow). The old `deriveWorldSeed(mapData)` fallback hashed the
   // legacy 30x20 mapData.tiles grid — removed; null seed is an honest 0.
   const worldforgeSeed = worldSeed ?? 0;
+  const [groundLocaleInspection,setGroundLocaleInspection]=useState<GroundLocaleMapRequest|null>(null);
+  const readerAddressIdentity=JSON.stringify(groundState?.atlasGroundAddress??null);
+  const readerScope=useMemo(()=>surveyBrowsingScopeForState(groundState,worldforgeSeed),
+    [worldforgeSeed,groundState?.worldSeed,groundState?.party?.[0]?.id,groundState?.worldforgeTerrainRevision,readerAddressIdentity]);
+  const readerScopeKey=readerScope?groundReaderBrowsingKey(readerScope):null;
+  const readerStorage=useMemo(()=>{try{return window.sessionStorage;}catch{return null;}},[]);
+  const initialMapOpening=useRef(pendingExplicitMapOpening());
+  const readerBootKey=useRef<string|null|undefined>(undefined);
+  const [readerCheckedScope,setReaderCheckedScope]=useState<string|null|undefined>(undefined);
+  const [readerRestorePending,setReaderRestorePending]=useState(false);
+  const [readerNotice,setReaderNotice]=useState<string|null>(null);
+  const readerCamera=useRef<{scope:SurveyBrowsingScope;frameKey:string;memory:MapViewportMemory<SurveyCamera>}|null>(null);
+  const flushReaderCamera=useCallback(()=>{
+    const held=readerCamera.current;
+    if(readerStorage&&held)rememberGroundReaderCamera(readerStorage,held.scope,held.frameKey,held.memory);
+  },[readerStorage]);
+  const leaveReader=useCallback(()=>{
+    flushReaderCamera();
+    if(readerStorage&&readerScope)closeGroundReaderBrowsing(readerStorage,readerScope);
+    setReaderRestorePending(false);setGroundLocaleInspection(null);
+  },[flushReaderCamera,readerStorage,readerScope]);
+  const closeMap=useCallback(()=>{leaveReader();onClose();},[leaveReader,onClose]);
+  useLayoutEffect(()=>{
+    // Read opening intent once per journey. StrictMode replays effects after
+    // the fresh source has already opened the reader and saved its UI intent;
+    // rereading that new preference would hide the live reader behind a wait
+    // for a second source publication. No geography or party state is restored here.
+    if(readerBootKey.current===readerScopeKey)return;
+    readerBootKey.current=readerScopeKey;
+    setReaderCheckedScope(readerScopeKey);
+    if(!readerScope||!readerStorage)return;
+    const stored=readGroundReaderBrowsing(readerStorage,readerScope);
+    const explicit=initialMapOpening.current;
+    if(explicit&&explicit!=='reader')closeGroundReaderBrowsing(readerStorage,readerScope);
+    else if(!explicit&&groundState?.worldViewMode==='3d'&&stored.status==='ready'&&stored.state.showReader){
+      // A restored reader waits for the actual loaded ground. A saved UI
+      // preference is never permission to rebuild or select another scene.
+      setReaderRestorePending(true);userPickedModeRef.current=true;setInteractionMode('pan');
+    }
+  },[readerScopeKey,readerScope,readerStorage,groundState?.worldViewMode]);
+  useEffect(()=>{
+    window.addEventListener('pagehide',flushReaderCamera);
+    return()=>{window.removeEventListener('pagehide',flushReaderCamera);flushReaderCamera();};
+  },[flushReaderCamera]);
+  const readerMode=!!groundLocaleInspection||readerRestorePending;
+  const viewportLayout=readerMode?'local-reader':'world-map';
+  const [measuredViewportLayout,setMeasuredViewportLayout]=useState<string|null>(null);
+  useEffect(()=>{
+    const consume=()=>{
+      const request=consumeMapDrillToGroundLocale();
+      if(request&&request.worldSeed===worldforgeSeed&&groundState?.worldSeed===request.worldSeed&&groundState.playerCell?.cellId===request.cellId){
+        const frameKey=groundReaderFrameKey(request.cellId,request.source,groundState.townSim);
+        const stored=readerStorage&&readerScope?readGroundReaderBrowsing(readerStorage,readerScope):null;
+        // A normal return to World map can win while ground is loading. Its
+        // late restoration is obsolete UI intent, not a source mismatch.
+        if(request.restoration&&stored?.status==='ready'&&!stored.state.showReader)return;
+        if(request.restoration&&(!frameKey||frameKey!==request.restoration.frameKey||stored?.status!=='ready'
+          ||!stored.state.showReader||stored.state.frameKey!==frameKey)){
+          if(readerStorage&&readerScope)retainRejectedGroundReaderBrowsing(readerStorage,readerScope);
+          setReaderRestorePending(false);
+          setReaderNotice('The saved Local survey could not be matched to the loaded ground. Your position is unchanged.');
+          return;
+        }
+        const memory=request.viewMemory??{};
+        if(!memory.view&&stored?.status==='ready'&&stored.state.frameKey===frameKey&&stored.state.camera){
+          Object.assign(memory,{...stored.state.camera,view:{...stored.state.camera.view!}});
+        }
+        if(frameKey&&readerStorage&&readerScope){
+          writeGroundReaderBrowsing(readerStorage,{version:1,scope:readerScope,frameKey,showReader:true,camera:memory});
+          readerCamera.current={scope:readerScope,frameKey,memory};
+        }
+        setGroundLocaleInspection({...request,viewMemory:memory});setReaderRestorePending(false);setReaderNotice(null);
+        userPickedModeRef.current=true;setInteractionMode('pan');
+      }
+    };
+    // A full reload can mount this paused map before ground finishes loading.
+    // Consume an existing request once, then accept its fresh source later too.
+    const stop=subscribeGroundLocaleMap(consume);consume();return stop;
+  },[worldforgeSeed,groundState?.worldSeed,groundState?.playerCell?.cellId,groundState?.townSim,readerScope,readerStorage]);
 
   // Native Worldforge SVG render-port (SP0). The outer MapPane prepares this
   // exact canonical atlas in a worker, then installs it in getBridgeAtlas's
@@ -448,6 +525,7 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
           ? currentSize
           : nextSize
       ));
+      setMeasuredViewportLayout(viewportLayout);
     };
 
     measureViewport();
@@ -456,7 +534,7 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
     observer.observe(viewport);
 
     return () => observer.disconnect();
-  }, []);
+  }, [viewportLayout]);
 
 
   useEffect(() => {
@@ -559,11 +637,15 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
 
   // Changed feet, packs, party, season or route controls require a new review.
   // Compare values because optional array props can be recreated by callers.
-  const journeyReviewInputs = JSON.stringify([worldforgeSeed, playerAtlasCell,
+  // Full gameplay reads the saved, unwrapped fatigue ledger. Standalone map
+  // previews retain their explicitly supplied carry without claiming a save.
+  const travelFatigue = groundState ? readTravelFatigue(groundState) : { known: true as const, minutes: travelMinutesRemainder };
+  const fatigueKey = JSON.stringify(travelFatigue);
+  const journeyReviewInputs = JSON.stringify([worldforgeSeed, playerAtlasCell, fatigueKey,
     groundState?.playerGroundPos, transportId, routePreference, seaPref,
     seasonTravelMultiplier, partyTravelSpeedMph, provisionInventory, partyGold,
     partySize, travelMinutesRemainder, partySurvivalModifier, transportParty]);
-  useEffect(() => { setPendingJourneyReview(null); }, [journeyReviewInputs, interactionMode]);
+  useEffect(() => { setPendingJourneyReview(null); setPendingTravel(null); }, [journeyReviewInputs, interactionMode]);
 
   const travelField = useMemo(() => {
     if (interactionMode !== 'travel' || !worldforgeAtlas || playerAtlasCell == null) return null;
@@ -864,6 +946,17 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
     /** FMG burg id for a town tier — resolves the culture-type architecture style family. */
     burgId?: number };
   const [submapStack, setSubmapStack] = useState<DrillTier[]>([]);
+  // Each source path keeps its own browsing camera while a child is open.
+  // This transient map memory never changes a save, accepted feet or travel.
+  type DrillView = {x: number; y: number; k: number};
+  const atlasViewMemory = useMemo<MapViewportMemory<DrillView>>(() => ({}), [worldforgeSeed]);
+  const drillViewMemories = useMemo(() => new Map<string, MapViewportMemory<DrillView>>(), [worldforgeSeed]);
+  const drillViewMemory = (path: string) => {
+    let memory = drillViewMemories.get(path);
+    if (!memory) { memory = {}; drillViewMemories.set(path, memory); }
+    return memory;
+  };
+  const topDrillPath = submapStack[submapStack.length - 1]?.ctx.seedPath;
 
   const townDrillAppliedRef = useRef(false);
   useEffect(() => {
@@ -932,9 +1025,9 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
     if (!cell || cell.feature?.kind !== 'burg' || cell.feature.id == null) return null;
     const childCtx = normalizeCtxScale(submapCellToChildContext(cell, regionTier.ctx, regionTier.model.cells));
     if (childCtx.polygon.length < 3) return null;
-    const town = getCanonicalTownPlan(worldforgeAtlas, worldforgeSeed, cell.feature.id, layoutRevisionForBurg(cell.feature.id));
+    const town = getCanonicalTownPlan(worldforgeAtlas, worldforgeSeed, cell.feature.id, layoutRevisionForBurg(cell.feature.id),observedSourceForBurg(cell.feature.id));
     return [regionTier, { ctx: childCtx, town, playerCellIndex: 0, burgId: cell.feature.id }];
-  }, [worldforgeAtlas, worldforgeSeed, buildNeighbourTier, layoutRevisionForBurg]);
+  }, [worldforgeAtlas, worldforgeSeed, buildNeighbourTier, layoutRevisionForBurg,observedSourceForBurg]);
 
   // One-shot: when the 3D HUD's "Town Plan" button opens the map, drill straight
   // to the 3D world's town instead of the fit-to-world atlas. Mirrors AtlasSvgView's
@@ -1025,6 +1118,7 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
         }
         return;
       }
+      if (!travelFatigue.known) { showMapNotice(travelFatigue.reason, 8000); return; }
       // ── Ordinary land/ferry travel ────────────────────────────────────────
       // Resolve the planned route to the picked cell → real trip duration + a
       // pre-rolled "danger on the road" encounter, handed to the world-move
@@ -1118,8 +1212,13 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
             (skill) => bestPartyCheckTotal(transportParty, skill, tripRng),
             tripRng,
           );
-      // Provisioning gate: does the party carry enough food + water for the trip?
-      const { days: tripDays, remainderMinutes } = tripDaysAndRemainder(route.minutes, travelMinutesRemainder);
+      // Charge the same rounded route plus delays that the travel executor
+      // advances. A navigation setback still uses food and water on the road.
+      const tripSeconds = Math.max(0, Math.round(route.minutes * 60));
+      const delaySeconds = (navDrift?.lost ? Math.max(0, Math.round(navDrift.extraSeconds)) : 0)
+        + Math.max(0, Math.round(tripEvent?.extraSeconds ?? 0));
+      const totalSeconds = tripSeconds + delaySeconds;
+      const { days: tripDays, remainderMinutes } = tripDaysAndRemainder(totalSeconds / 60, travelMinutesRemainder);
       const decision = decideTravelProvision({
         foodDays: daysOfFood(provisionInventory),
         waterDays: daysOfWater(provisionInventory),
@@ -1133,14 +1232,20 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
         const provision: TravelProvisionEffect | undefined = partySize > 0
           ? { rationsToSpend: decision.rationsToSpend, waterToSpend: decision.waterToSpend, remainderMinutes }
           : undefined;
-        const tripSeconds = Math.round(route.minutes * 60);
-        const forcedMarch = deriveForcedMarch(tripSeconds);
+        // Terrain danger is the route's highest rating, not its encounter chance.
+        // Reuse the same pure seeded calculation as the committed consequence;
+        // show only its probability, never the already-resolved future outcome.
+        // A sea encounter can also be nonhostile, so the label stays neutral.
+        const encounterChance = hasSeaLeg
+          ? rollSeaEncounter(route, cell => !isAtlasLandCell(cell), routeSeaDanger(worldforgeAtlas, route.cells), rootSeedPath(worldforgeSeed)).chance
+          : rollTravelEncounter(route, rootSeedPath(worldforgeSeed)).chance;
+        const forcedMarch = planForcedMarch(travelFatigue.minutes, totalSeconds);
         setPendingTravel(null);
         setPendingJourneyReview({ cellId: info.i, tile, route,
           meta: { seconds: tripSeconds, routeLineage: { fromCellId: route.cells[0], intendedCellId: info.i, cells: [...route.cells] }, encounterMessage, encounter, provision, destinationCell, ...(ferryFareGp > 0 ? { ferryFareGp } : {}), ...(forcedMarch ? { forcedMarch } : {}), ...(navDrift ? { navDrift } : {}), ...(tripEvent ? { tripEvent } : {}) },
           label: destinationCell.name ?? `Cell #${info.i}`, inputs: journeyReviewInputs,
           transportLabel: selectedTransport.label,
-          preference: routePreference === 'cautious' ? 'Favor safer ground' : 'Fastest route',
+          preference: routePreference === 'cautious' ? 'Favor safer ground' : 'Fastest route', encounterChance,
           terrain: [...new Set(route.cells.map(cell => cellTraits(worldforgeAtlas, cell).biome).filter(Boolean))].join(' → '),
         });
         return;
@@ -1151,12 +1256,13 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
       setPendingTravel({
         cellId: info.i,
         route,
+        totalSeconds, navDrift, tripEvent,
         encounterMessage,
         encounter,
         ...(ferryFareGp > 0 ? { ferryFareGp } : {}),
       });
     }
-  }, [interactionMode, handleAtlasDrill, worldforgeAtlas, allow3DEntry, onEnter3DAtCell, allowTravel, onTileClick, planSelectedAtlasRoute, planAtlasMultiModal, worldforgeSeed, provisionInventory, partySize, partyGold, partySurvivalModifier, transportParty, navInfoOf, seaPref, onSetSail, showMapNotice, isAtlasLandCell, isExploredCell, encounterMetaForRoute, journeyReviewInputs, selectedTransport, routePreference]);
+  }, [interactionMode, handleAtlasDrill, worldforgeAtlas, allow3DEntry, onEnter3DAtCell, allowTravel, onTileClick, planSelectedAtlasRoute, planAtlasMultiModal, worldforgeSeed, provisionInventory, partySize, partyGold, partySurvivalModifier, transportParty, navInfoOf, seaPref, onSetSail, showMapNotice, isAtlasLandCell, isExploredCell, encounterMetaForRoute, journeyReviewInputs, selectedTransport, routePreference, fatigueKey]);
 
   // ── Underprovisioned travel choice resolution ──────────────────────────────
   // Exact route cells and cumulative edge minutes resolve a partial stop; no
@@ -1169,9 +1275,9 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
   const resolvePendingTravel = useCallback((choice: 'half' | 'push' | 'forage') => {
     const pt = pendingTravel;
     if (!pt || !worldforgeAtlas) return;
+    if (!travelFatigue.known) { showMapNotice(travelFatigue.reason, 8000); setPendingTravel(null); return; }
     const foodDays = daysOfFood(provisionInventory);
     const waterDays = daysOfWater(provisionInventory);
-    const { days: tripDays, remainderMinutes } = tripDaysAndRemainder(pt.route.minutes, travelMinutesRemainder);
     const mode: RationMode = choice === 'half' ? 'half' : 'full';
 
     let forageFoodDays = 0;
@@ -1194,6 +1300,9 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
       }
     }
 
+    // Foraging time belongs to the supply choice too. Retain original route
+    // delays, while adding only the actual new time spent gathering food.
+    const { days: tripDays, remainderMinutes } = tripDaysAndRemainder((pt.totalSeconds + extraSeconds) / 60, travelMinutesRemainder);
     const decision = decideTravelProvision({ foodDays, waterDays, partySize, tripDays, mode, forageFoodDays });
 
     if (decision.status.inRange) {
@@ -1218,37 +1327,12 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
       // partial-stop halt (below) never crosses to the destination, so it isn't
       // charged.
       const fullSeconds = Math.round(pt.route.minutes * 60 + extraSeconds);
-      const fullForcedMarch = deriveForcedMarch(fullSeconds);
-      // Navigation drift (travel G2), recomputed at resolve time from the
-      // re-planned route (forced-march precedent). The full-completion commit
-      // still arrives at the picked cell, so an off-road land leg can still get
-      // lost; seeded identically to the ungated path (worldSeed, destination
-      // cell) so the same trip reproduces the same drift. A partial-stop halt
-      // (below) never reaches the destination and skips this.
+      const fullForcedMarch = planForcedMarch(travelFatigue.minutes, pt.totalSeconds + extraSeconds);
+      // Supply choices keep the original route's exact event and navigation
+      // results. A partial halt below still omits effects beyond that halt.
       const fullRoute = pt.route;
-      const fullNavDrift = fullRoute && !fullRoute.cells.some((c) => !isAtlasLandCell(c))
-        ? deriveNavDrift(
-            // Reuse the per-atlas memo; non-null under the atlas guard above
-            // (the ?? fallback only satisfies narrowing).
-            navInfoOf ?? buildNavInfoFn(worldforgeAtlas),
-            fullRoute.cells,
-            fullRoute.points,
-            partySurvivalModifier,
-            new SeededRandom((worldforgeSeed ?? 0) + destinationCell.cellId * 6271 + 29),
-          )
-        : undefined;
-      // Trip event (mountains §3), same land-only rule and seeding as the ungated
-      // commit above: its own prime stream (worldSeed, destination cell), distinct
-      // from navDrift's, so the full-completion resolve reproduces the same event.
-      const fullTripRng = new SeededRandom((worldforgeSeed ?? 0) + destinationCell.cellId * 9973 + 41);
-      const fullTripEvent = fullRoute && !fullRoute.cells.some((c) => !isAtlasLandCell(c))
-        ? rollTripEvent(
-            fullRoute.cells,
-            (c) => biomeIdForCell(worldforgeSeed ?? 0, c),
-            (skill) => bestPartyCheckTotal(transportParty, skill, fullTripRng),
-            fullTripRng,
-          )
-        : undefined;
+      const fullNavDrift = pt.navDrift;
+      const fullTripEvent = pt.tripEvent;
       if (target) onTileClick(0, 0, target, {
         seconds: fullSeconds,
         routeLineage: { fromCellId: fullRoute.cells[0], intendedCellId: pt.cellId, cells: [...fullRoute.cells] },
@@ -1268,7 +1352,7 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
     // Still short → partial-stop at the last sustainable point along the route.
     const haltIndex = routeHaltIndex(
       pt.route,
-      decision.sustainableDays * 24 * 60,
+      Math.max(0, decision.sustainableDays * 24 * 60 - travelMinutesRemainder - extraSeconds / 60),
       isAtlasLandCell,
     );
     const haltCellId = haltIndex >= 0 ? pt.route.cells[haltIndex] : undefined;
@@ -1277,7 +1361,7 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
     const elapsedMinutes = pt.route.cumulativeMinutes?.[haltIndex]
       ?? (pt.route.cells.length <= 1 ? 0 : pt.route.minutes * (haltIndex / (pt.route.cells.length - 1)));
     const haltSeconds = Math.round(elapsedMinutes * 60 + extraSeconds);
-    const { remainderMinutes: haltRemainder } = tripDaysAndRemainder(elapsedMinutes, travelMinutesRemainder);
+    const { remainderMinutes: haltRemainder } = tripDaysAndRemainder(haltSeconds / 60, travelMinutesRemainder);
     const provision: TravelProvisionEffect = {
       rationsToSpend: decision.rationsToSpend,
       waterToSpend: decision.waterToSpend,
@@ -1293,7 +1377,7 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
       cellId: haltCellId,
       anchor: entry3DAnchorForCell(worldforgeAtlas, haltCellId),
     };
-    const haltForcedMarch = deriveForcedMarch(haltSeconds);
+    const haltForcedMarch = planForcedMarch(travelFatigue.minutes, haltSeconds);
     const haltRoute = planSelectedAtlasRoute(haltCellId);
     const haltEncounter = haltRoute ? encounterMetaForRoute(haltRoute) : {};
     onTileClick(0, 0, targetTile, {
@@ -1305,7 +1389,7 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
       ...(haltForcedMarch ? { forcedMarch: haltForcedMarch } : {}),
     });
     setPendingTravel(null);
-  }, [pendingTravel, worldforgeAtlas, provisionInventory, partySize, partySurvivalModifier, transportParty, navInfoOf, worldforgeSeed, onTileClick, isAtlasLandCell, planSelectedAtlasRoute, encounterMetaForRoute]);
+  }, [pendingTravel, worldforgeAtlas, provisionInventory, partySize, partySurvivalModifier, transportParty, navInfoOf, worldforgeSeed, onTileClick, isAtlasLandCell, planSelectedAtlasRoute, encounterMetaForRoute, travelMinutesRemainder, fatigueKey, showMapNotice]);
 
   // Display status for the pending choice panel (binding resource + shortfall).
   const pendingStatus = useMemo(() => {
@@ -1314,13 +1398,13 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
       foodDays: daysOfFood(provisionInventory),
       waterDays: daysOfWater(provisionInventory),
       partySize,
-      tripDays: tripDaysFromMinutes(pendingTravel.route.minutes, travelMinutesRemainder),
+      tripDays: tripDaysFromMinutes(pendingTravel.totalSeconds / 60, travelMinutesRemainder),
       mode: 'full',
     }).status;
-  }, [pendingTravel, provisionInventory, partySize]);
+  }, [pendingTravel, provisionInventory, partySize, travelMinutesRemainder]);
 
-  // Match the executor's rounded delay accounting without revealing the
-  // event outcome or changing any provision/forced-march effects in the quote.
+  // Display the same rounded duration used by the supply and fatigue quote;
+  // the event outcome remains hidden until this journey is actually committed.
   const reviewedMeta = pendingJourneyReview?.meta;
   const reviewedDelaySeconds = (reviewedMeta?.navDrift?.lost
     ? Math.max(0, Math.round(reviewedMeta.navDrift.extraSeconds)) : 0)
@@ -1381,13 +1465,13 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
       // for the same burg (Worldforge Option B). The burgId rides on the leaf
       // feature (l0Adapter sets it from the FMG burg).
       if (cell.feature?.kind === 'burg' && cell.feature.id != null) {
-        const town = getCanonicalTownPlan(worldforgeAtlas, worldforgeSeed, cell.feature.id, layoutRevisionForBurg(cell.feature.id));
+        const town = getCanonicalTownPlan(worldforgeAtlas, worldforgeSeed, cell.feature.id, layoutRevisionForBurg(cell.feature.id),observedSourceForBurg(cell.feature.id));
         return [...stack, { ctx: childCtx, town, playerCellIndex: onPlayerPath ? 0 : null, burgId: cell.feature.id }];
       }
       const childModel = generateSubmap(childCtx, { count: SUBMAP_COUNT });
       return [...stack, { model: childModel, ctx: childCtx, playerCellIndex: onPlayerPath ? playerSubCellIndex(childModel) : null }];
     });
-  }, [worldforgeAtlas, worldforgeSeed, layoutRevisionForBurg]);
+  }, [worldforgeAtlas, worldforgeSeed, layoutRevisionForBurg,observedSourceForBurg]);
 
   const handleAscend = useCallback(() => setSubmapStack((stack) => stack.slice(0, -1)), []);
   // Pop the drill stack to a given depth (0 = back to the atlas / World tier).
@@ -1404,6 +1488,12 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
   // paints the SAME buildings the SAME colors as the 3D town for this burg.
   const topTownBurgId = submapStack[submapStack.length - 1]?.burgId;
   const [inspectedBuilding, setInspectedBuilding] = useState<{ burgId: number; plotId: number } | null>(null);
+  // Closing the floor plan must uncover the selected destination, not erase it.
+  // This presentation state never grants movement, entry or a keeper service.
+  const [buildingDetailsOpen, setBuildingDetailsOpen] = useState(true);
+  // On a phone, inspection controls can cover the entire plan. Returning from
+  // details folds those controls away while keeping the destination and map.
+  const [townMapToolsOpen, setTownMapToolsOpen] = useState(true);
   const [onlyLodgingBuildings, setOnlyLodgingBuildings] = useState(false);
   useEffect(() => {setOnlyLodgingBuildings(false);}, [topTownBurgId]);
   const localBuildingChoices = useMemo(() => {
@@ -1411,8 +1501,8 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
     if (topTownBurgId == null || !worldforgeAtlas || !onTownKeeperAction) return [];
     const burg = worldforgeAtlas.pack.burgs?.[topTownBurgId];
     if (burg?.cell !== playerAtlasCell) return [];
-    return townBuildingChoices(worldforgeSeed, topTownBurgId, layoutRevisionForBurg(topTownBurgId));
-  }, [topTownBurgId, worldforgeAtlas, onTownKeeperAction, playerAtlasCell, worldforgeSeed, layoutRevisionForBurg]);
+    return townBuildingChoices(worldforgeSeed, topTownBurgId, layoutRevisionForBurg(topTownBurgId),observedSourceForBurg(topTownBurgId));
+  }, [topTownBurgId, worldforgeAtlas, onTownKeeperAction, playerAtlasCell, worldforgeSeed, layoutRevisionForBurg,observedSourceForBurg]);
   // Shared business names do not identify a unique destination. Keep every
   // saved name and source plot, and distinguish only colliding menu labels by
   // the same one-based building number already used for unnamed houses.
@@ -1513,8 +1603,8 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
 
   return (
     <WindowFrame
-      title={isPreviewOnly ? 'World Preview' : 'World Map'}
-      onClose={onClose}
+      title={readerMode ? 'Local Survey' : isPreviewOnly ? 'World Preview' : 'World Map'}
+      onClose={closeMap}
       storageKey={WINDOW_KEYS.WORLD_MAP}
       minimumSize={WORLD_MAP_MINIMUM_WINDOW_SIZE}
     >
@@ -1522,7 +1612,7 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
         className="bg-gray-800 p-4 md:p-6 flex h-full w-full flex-col overflow-y-auto scrollable-content"
         style={{ backgroundImage: `url(${oldPaperBg})`, backgroundSize: 'cover' }}
       >
-        {(learnedDirections.length > 0 || learnedLibraryTowns.length > 0) && !isPreviewOnly && (
+        {!readerMode && (learnedDirections.length > 0 || learnedLibraryTowns.length > 0) && !isPreviewOnly && (
           <section aria-label="Learned directions" className="mb-4 flex flex-wrap items-center gap-4 rounded border border-amber-700 bg-slate-900/95 px-4 py-3 text-base text-slate-100">
             <div><strong className="text-amber-200">Learned directions</strong><p className="text-sm text-slate-300">Places learned from conversations and written accounts.</p></div>
             {/* Written accounts locate the named town, through the existing
@@ -1545,10 +1635,11 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
             ))}
           </section>
         )}
-        <div className="mb-3 space-y-2 text-xs">
+        {readerNotice&&<p role="status" className="mb-3 text-sm text-amber-200">{readerNotice}</p>}
+        {!readerMode && <div className="mb-3 space-y-2 text-xs">
           <div className="flex items-center gap-2 flex-wrap">
             <button
-              onClick={() => { userPickedModeRef.current = true; setInteractionMode('pan'); }}
+              onClick={() => { setGroundLocaleInspection(null); userPickedModeRef.current = true; setInteractionMode('pan'); }}
               className={`${toolbarButtonClass} ${interactionMode === 'pan' ? 'bg-emerald-700 text-white' : 'bg-gray-600 text-gray-100'}`}
               type="button"
               title="Click a cell to drill into its submap"
@@ -1557,7 +1648,7 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
             </button>
             {allowTravel && (
               <button
-                onClick={() => { userPickedModeRef.current = true; setInteractionMode('travel'); }}
+                onClick={() => { setGroundLocaleInspection(null); userPickedModeRef.current = true; setInteractionMode('travel'); }}
                 className={`${toolbarButtonClass} ${interactionMode === 'travel' ? 'bg-amber-700 text-white' : 'bg-gray-600 text-gray-100'}`}
                 type="button"
               >
@@ -1704,7 +1795,7 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
               )}
             </div>
           )}
-        </div>
+        </div>}
 
         <div
           ref={worldforgeViewportRef}
@@ -1713,8 +1804,20 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
           data-world-seed={worldforgeSeed}
           data-island-harbors-enabled={enableIslandHarbors ? 'true' : 'false'}
         >
-            {!worldforgeAtlas ? (
+            {readerCheckedScope!==readerScopeKey ? <div role="status" className="p-4 text-sm text-slate-100">Opening map…</div>
+            : readerRestorePending ? <div className="p-4 text-slate-100">
+              <p role="status">Restoring Local survey…</p>
+              <p className="mt-2 text-sm">Waiting for your saved ground source. Your position is unchanged.</p>
+              <button type="button" className="mt-3 min-h-11 rounded border border-slate-500 px-4 py-2" onClick={leaveReader}>World map</button>
+            </div> : !worldforgeAtlas ? (
               <div className="text-slate-100 text-sm">Forging world…</div>
+            ) : groundLocaleInspection && groundLocaleInspection.worldSeed===worldforgeSeed ? (
+              measuredViewportLayout!==viewportLayout ? <div role="status" className="p-4 text-sm text-slate-100">Opening Local survey…</div> :
+              <LocaleMovePane source={groundLocaleInspection.source}
+                localeExtent={{cols:groundLocaleInspection.source.local.terrain.widthCells,rows:groundLocaleInspection.source.local.terrain.heightCells}}
+                groundPos={groundState?.playerGroundPos??null} width={worldforgeViewportSize.width} height={worldforgeViewportSize.height}
+                viewMemory={groundLocaleInspection.viewMemory} onClose={leaveReader} backLabel="World map"
+                onMoveTo={(feetX,feetY)=>{const refusal=groundLocaleInspection.requestWalk(feetX,feetY);if(typeof refusal==='string')return refusal;closeMap();}}/>
             ) : submapStack.length > 0 ? (
               <>
                 {submapStack[submapStack.length - 1].town ? (
@@ -1731,10 +1834,13 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
                     riverWidth={topTownWater?.riverWidth}
                     personality={topTownPersonality}
                     selectedPlotId={inspectedBuilding?.burgId === topTownBurgId ? inspectedBuilding?.plotId : undefined}
-                    onSelectPlot={localBuildingChoices.length && topTownBurgId != null ? (plotId) => setInspectedBuilding({ burgId: topTownBurgId, plotId }) : undefined}
+                    selectedPlotLabel={inspectedBuilding && inspectedBuilding.burgId === topTownBurgId ? localBuildingLabels.get(inspectedBuilding.plotId) : undefined}
+                    onSelectPlot={localBuildingChoices.length && topTownBurgId != null ? (plotId) => {setInspectedBuilding({ burgId: topTownBurgId, plotId }); setBuildingDetailsOpen(true);} : undefined}
                   />
                 ) : submapStack[submapStack.length - 1].neighbourhood ? (
                   <NeighbourhoodSvgView
+                    key={topDrillPath}
+                    viewMemory={drillViewMemory(topDrillPath!)}
                     neighbourhood={submapStack[submapStack.length - 1].neighbourhood!}
                     width={worldforgeViewportSize.width}
                     height={worldforgeViewportSize.height}
@@ -1746,6 +1852,8 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
                   />
                 ) : (
                   <SubmapSvgView
+                    key={topDrillPath}
+                    viewMemory={drillViewMemory(topDrillPath!)}
                     model={submapStack[submapStack.length - 1].model!}
                     width={worldforgeViewportSize.width}
                     height={worldforgeViewportSize.height}
@@ -1757,7 +1865,14 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
                     transportLabel={selectedTransport.readoutLabel}
                   />
                 )}
-                <div className="absolute top-2 left-2 flex flex-col gap-1 z-[2]">
+                <div className="absolute top-2 left-2 flex max-w-[calc(100%-1rem)] flex-col gap-1 z-[2]">
+                  {topTownBurgId != null && <button type="button" aria-expanded={townMapToolsOpen}
+                    className="min-h-11 self-start rounded border border-slate-600 bg-slate-900/95 px-3 py-2 text-xs text-sky-200"
+                    onClick={() => setTownMapToolsOpen(open => !open)}>{townMapToolsOpen ? 'Hide town map tools' : 'Show town map tools'}</button>}
+                  {topTownBurgId != null && !townMapToolsOpen && inspectedBuilding?.burgId === topTownBurgId && <button type="button" aria-label="Building details"
+                    className="min-h-11 max-w-full self-start rounded border border-sky-600 bg-slate-950/95 px-3 py-2 text-left text-xs text-sky-200"
+                    onClick={() => setBuildingDetailsOpen(true)}>{localBuildingLabels.get(inspectedBuilding.plotId)}</button>}
+                  <div hidden={topTownBurgId != null && !townMapToolsOpen} className={topTownBurgId != null && !townMapToolsOpen ? '' : 'contents'}>
                   <div className="flex items-center gap-1 flex-wrap">
                     <button
                       onClick={handleAscend}
@@ -1817,16 +1932,30 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
                       })}
                     </nav>
                   </div>
+                  {onInspectTerrain && submapStack[0]?.neighbourhood && <div className="max-w-full rounded border border-slate-600 bg-slate-950/95 p-2 text-xs text-slate-100">
+                    <p>{topTownBurgId==null
+                      ? 'Area sketch · smaller polygons are illustrative. Survey terrain for measured distances and ground features.'
+                      : 'Town plan · survey terrain to see this settlement in its measured regional landscape.'}</p>
+                    <button type="button" className={toolbarButtonClass+' mt-1 border border-sky-500 bg-sky-950 text-sky-100'} onClick={()=>{
+                      const sourceBurgId=topTownBurgId??undefined;
+                      const burgCell=sourceBurgId===undefined?undefined:worldforgeAtlas?.pack.burgs?.[sourceBurgId]?.cell;
+                      onInspectTerrain(burgCell??submapStack[0].neighbourhood!.focusCellId,sourceBurgId);
+                    }}>Survey terrain</button>
+                  </div>}
                   {localBuildingChoices.length > 0 && topTownBurgId != null && <div className="flex max-w-full flex-wrap items-end gap-2 rounded bg-slate-950/95 p-2 text-xs text-slate-100">
                     <label className="flex min-w-0 max-w-full flex-col gap-1 sm:flex-row sm:items-center">Inspect a building
                     <select aria-label="Inspect a building" className="max-w-full min-h-11 rounded border border-slate-500 bg-slate-800 p-2 sm:ml-2" value={inspectedBuilding?.burgId === topTownBurgId ? inspectedBuilding.plotId : ''} onChange={(event) => {
                       setInspectedBuilding(event.target.value === '' ? null : {burgId: topTownBurgId, plotId: Number(event.target.value)});
+                      setBuildingDetailsOpen(true);
                     }}>
                       <option value="">Choose a building</option>
                       {localBuildingChoices.filter(building => !onlyLodgingBuildings || building.buildingType === 'inn' || building.buildingType === 'tavern').map(building =>
                         <option key={building.id} value={building.id}>{localBuildingLabels.get(building.id)}</option>)}
                     </select>
                     </label>
+                    {inspectedBuilding?.burgId === topTownBurgId && !buildingDetailsOpen && <button type="button"
+                      className="min-h-11 rounded border border-sky-600 px-3 py-2 text-sky-200 hover:bg-slate-800"
+                      onClick={() => setBuildingDetailsOpen(true)}>Building details</button>}
                     <button type="button" aria-pressed={onlyLodgingBuildings} className="min-h-11 rounded border border-sky-600 px-3 py-2 text-sky-200 hover:bg-slate-800"
                       onClick={() => {setOnlyLodgingBuildings(current => !current); setInspectedBuilding(null);}}>
                       {onlyLodgingBuildings ? 'Show all buildings' : 'Find inns and taverns'}
@@ -1839,10 +1968,12 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
                       ? 'Town plan — pan/zoom to explore'
                       : `${submapStack[submapStack.length - 1].model?.biome ?? 'Unknown biome'} — click a cell to drill deeper`}
                   </span>
+                  </div>
                 </div>
               </>
             ) : (
               <AtlasSvgView
+                viewMemory={atlasViewMemory}
                 atlas={worldforgeAtlas}
                 preparedModel={preparedAtlasModel}
                 width={worldforgeViewportSize.width}
@@ -1883,13 +2014,21 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
                 <dt>Route time</dt><dd>{formatTravelTime(Math.ceil(pendingJourneyReview.meta.seconds / 60))}</dd>
                 <dt>Navigation and delays</dt><dd>{formatTravelTime(Math.ceil(reviewedDelaySeconds / 60))}</dd>
                 <dt>Total travel time</dt><dd>{formatTravelTime(Math.ceil(reviewedTotalSeconds / 60))}</dd>
+                {travelFatigue.known && <><dt>Travel since long rest</dt><dd>{formatTravelTime(Math.floor(travelFatigue.minutes + reviewedTotalSeconds / 60))}</dd></>}
                 <dt>Food / water spent</dt><dd>{pendingJourneyReview.meta.provision?.rationsToSpend ?? 0} / {pendingJourneyReview.meta.provision?.waterToSpend ?? 0}</dd>
                 <dt>Carried food / water days</dt><dd>{daysOfFood(provisionInventory)} / {daysOfWater(provisionInventory)}</dd>
-                <dt>Route danger</dt><dd>{Math.round(pendingJourneyReview.route.danger * 100)}%</dd>
+                {/* Read the quoted carry-forward amount; do not recalculate costs
+                    or promise that a partial day is free on the next leg. */}
+                {pendingJourneyReview.meta.provision?.remainderMinutes != null && <>
+                  <dt>Partial travel day after this leg</dt><dd>{formatTravelTime(Math.floor(pendingJourneyReview.meta.provision.remainderMinutes))} / 24h</dd>
+                </>}
+                <dt>Highest terrain danger</dt><dd>{Math.round(pendingJourneyReview.route.danger * 100)}%</dd>
+                <dt>Encounter chance</dt><dd data-testid="journey-encounter-chance">{(pendingJourneyReview.encounterChance * 100).toFixed(1)}%</dd>
                 {(pendingJourneyReview.meta.ferryFareGp ?? 0) > 0 && <><dt>Ferry fare</dt><dd>{pendingJourneyReview.meta.ferryFareGp} GP</dd></>}
               </dl>
-              <p className="text-sm text-stone-300">The total includes navigation and delays. The journey log records what happens. Selecting or canceling this review leaves your position and supplies unchanged.</p>
-              {pendingJourneyReview.meta.forcedMarch && <p className="mt-3 text-amber-300">This journey risks exhaustion from a forced march.</p>}
+              <p className="text-sm text-stone-300">Food and water are charged for each completed 24 hours of travel. Partial travel days carry into later legs.</p>
+              <p className="text-sm text-stone-300">The total includes navigation and delays. Encounter chance applies to this whole leg; terrain danger is its highest terrain rating. The journey log records what happens. Selecting or canceling this review leaves your position and supplies unchanged.</p>
+              {pendingJourneyReview.meta.forcedMarch && <p className="mt-3 text-amber-300">This journey risks exhaustion from a forced march. New hourly Constitution checks: {pendingJourneyReview.meta.forcedMarch.checks?.map(check => 'DC ' + check.saveDC).join(', ') ?? 'DC ' + pendingJourneyReview.meta.forcedMarch.saveDC}. Travel since your last long rest carries into this leg.</p>}
               <div className="mt-4 flex justify-end gap-3">
                 <button type="button" className={`${toolbarButtonClass} border border-stone-600 bg-stone-800`}
                   onClick={() => setPendingJourneyReview(null)}>Stay here</button>
@@ -1983,7 +2122,7 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
             {/* WM6/WM9: brief, self-clearing cue for clicks that would otherwise be
                 silent no-ops (non-drillable cell in Explore, unreachable/ocean cell
                 in Travel). Sits top-center, clear of the drill chrome + choice panels. */}
-            {inspectedBuilding && inspectedBuilding.burgId === topTownBurgId && localBuildingChoices.length > 0 && <TownBuildingInspector
+            {buildingDetailsOpen && inspectedBuilding && inspectedBuilding.burgId === topTownBurgId && localBuildingChoices.length > 0 && <TownBuildingInspector
               key={`${inspectedBuilding.burgId}:${inspectedBuilding.plotId}`}
               worldSeed={worldforgeSeed}
               burgId={inspectedBuilding.burgId}
@@ -1995,7 +2134,7 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
               eventLog={getTownBuildingHistory?.(inspectedBuilding.burgId, inspectedBuilding.plotId)}
               retainedSource={groundState?.townSim?.[inspectedBuilding.burgId]?.buildingSources?.[inspectedBuilding.plotId]}
               life={getTownLife?.(inspectedBuilding.burgId)}
-              onClose={() => setInspectedBuilding(null)}
+              onClose={() => {setBuildingDetailsOpen(false); setTownMapToolsOpen(false);}}
               onKeeperAction={(kind) => onTownKeeperAction?.(inspectedBuilding.burgId, inspectedBuilding.plotId, kind)}
             />}
             {mapNotice ? (
@@ -2022,7 +2161,9 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
         <p
           className="text-xs text-center mt-2 mx-auto max-w-3xl rounded bg-black/70 px-3 py-1.5 text-slate-100"
         >
-          {allowTravel || allow3DEntry
+          {readerMode
+            ? 'Local survey: time and movement are held while you inspect. Walk here closes the map and requests ordinary walking to the selected point.'
+            : allowTravel || allow3DEntry
             ? 'World map: use Pan/Zoom to explore. Click a cell to inspect its submap. Choose and review a route in Travel to move the party. 3D at My Location returns to your accepted location.'
             : 'World preview: use Pan/Zoom and layer controls to inspect world generation before starting a game. Click cells to drill deeper.'}
         </p>

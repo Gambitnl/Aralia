@@ -19,9 +19,9 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 09/09/2026, 14:39:58
- * Dependents: services/saveLoad/saveLoadCore.ts, services/saveLoad/saveLoadHelpers.ts, services/saveLoad/saveSlotIndex.ts, services/saveLoad/saveStorageInit.ts, services/saveLoadService.ts
- * Imports: 1 files
+ * Last Sync: 09/11/2026, 15:15:12
+ * Dependents: services/saveLoad/emergencySnapshot.ts, services/saveLoad/playSession.ts, services/saveLoad/saveLoadCore.ts, services/saveLoad/saveLoadHelpers.ts, services/saveLoad/saveSlotIndex.ts, services/saveLoad/saveStorageInit.ts, services/saveLoadService.ts
+ * Imports: 2 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -31,6 +31,7 @@
 // @dependencies-end
 
 import type { GameState, NotificationType } from '../../types';
+import type { SaveIdentity } from './playSession';
 
 //
 // Save slot configuration
@@ -43,6 +44,14 @@ import type { GameState, NotificationType } from '../../types';
 export interface SaveSlotSummary {
   slotId: string;
   slotName: string;
+  campaignId?: string;
+  sessionId?: string;
+  saveId?: string;
+  characterName?: string;
+  journeyName?: string;
+  lastPlayed?: number;
+  lastPlayedPolicy?: SaveIdentity['lastPlayedPolicy'];
+  contextRevision?: number;
   lastSaved: number;
   isAutoSave?: boolean;
   isCheckpoint?: boolean;
@@ -59,6 +68,9 @@ export type SavePreview = {
 };
 
 export interface StoredSavePayload {
+  /** Envelope metadata never changes the saved world or its checksum. */
+  identity?: SaveIdentity;
+  sourceChronicleId?: string;
   version: string;
   slotId: string;
   slotName: string;
@@ -73,6 +85,9 @@ export interface SaveGameOptions {
   displayName?: string;
   isAutoSave?: boolean;
   thumbnail?: string;
+  /** Normal current-run saves may read the committed live resident owner.
+   * Omit this for purpose-built defeat or retained-history snapshots. */
+  captureLiveResidents?: boolean;
 }
 
 export const SAVE_GAME_VERSION = "0.1.0"; // Current version of the save format

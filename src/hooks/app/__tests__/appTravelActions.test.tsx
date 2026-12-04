@@ -17,6 +17,44 @@ import { useAppTravelActions } from '../useAppTravelActions';
 const cell: WorldCellView = { cellId: 42, x: 0, y: 0, biomeId: 'plains', discovered: true, isPlayerCurrent: false };
 
 describe('App travel commit boundary', () => {
+  it('resolves all newly earned cumulative hours once and records their saved debt', () => {
+    const dice=vi.spyOn(rollers,'rollD20').mockReturnValueOnce(1).mockReturnValue(20);
+    try {
+      const dispatch=vi.fn(),message=vi.fn();
+      const state=createMockGameState({currentLocationId:makeCellLocationId(1),travelFatigue:{minutes:525,restCompletedAt:null},party:[createMockPlayerCharacter({id:'marcher'})]});
+      const {result}=renderHook(()=>useAppTravelActions(state,dispatch,message));
+      result.current.handleTileClick(0,0,cell,{seconds:4*3600,destinationCell:{cellId:42,anchor:{cellId:42}},routeLineage:{fromCellId:1,intendedCellId:42,cells:[1,42]}});
+      expect(dice).toHaveBeenCalledTimes(4);
+      expect(dispatch).toHaveBeenCalledWith({type:'RECORD_TRAVEL_FATIGUE',payload:{minutes:765,restCompletedAt:null}});
+      expect(dispatch.mock.calls.filter(([a])=>a.type==='SET_CHARACTER_CONDITION')).toHaveLength(1);
+      expect(message).toHaveBeenCalledWith(expect.stringContaining('since the last long rest'),'system');
+      expect(state.travelFatigue?.minutes).toBe(525);
+    } finally {dice.mockRestore();}
+  });
+  it('leaves an ambiguous older fatigue history untouched and refuses departure', () => {
+    const dispatch=vi.fn(),message=vi.fn();
+    const state=createMockGameState({travelFatigue:undefined,lastLongRestAt:'0351-01-01T00:00:00Z',gameTime:new Date('0351-01-03T00:00:00Z'),travelMinutesRemainder:0});
+    const before=JSON.stringify(state);
+    const {result}=renderHook(()=>useAppTravelActions(state,dispatch,message));
+    expect(result.current.handleTileClick(0,0,cell,{seconds:60,destinationCell:{cellId:42,anchor:{cellId:42}}})).toBe(false);
+    expect(dispatch.mock.calls.map(([a])=>a.type)).toEqual(['ADD_NOTIFICATION']);
+    expect(message).toHaveBeenCalledWith(expect.stringContaining('could not be verified'),'system');
+    expect(JSON.stringify(state)).toBe(before);
+  });
+  // Played Bjordalsa arrival only reported an empty encounter result. The
+  // destination and elapsed time must also be legible after an accepted move.
+  it('announces the reached destination and elapsed travel including delays', () => {
+    const dispatch = vi.fn(); const message = vi.fn();
+    const state = createMockGameState({ currentLocationId: makeCellLocationId(1), discoveryLog: [] });
+    const { result } = renderHook(() => useAppTravelActions(state, dispatch, message));
+    expect(result.current.handleTileClick(0, 0, cell, {
+      seconds: 3600, destinationCell: { cellId: 42, anchor: { cellId: 42 }, name: 'Bjordalsa' },
+      navDrift: { lost: true, extraSeconds: 1800, driftDirection: 'north', cause: 'wilds' },
+      tripEvent: { extraSeconds: 900, message: 'Weather delays your arrival.' },
+    })).toBe(true);
+    expect(message).toHaveBeenCalledWith('You arrive in Bjordalsa after 1h 45m of travel.', 'system');
+    expect(dispatch).toHaveBeenCalledWith({ type: 'ADVANCE_TIME', payload: { seconds: 6300 } });
+  });
   it('carries actual arrival time through the full hook and reducer journal chain', async () => {
     const {appReducer}=await import('../../../state/appState');
     const departure=createMockGameState({currentLocationId:makeCellLocationId(1),gameTime:new Date('0351-01-01T23:00:00Z'),discoveryLog:[],adventureLog:[]});
@@ -27,10 +65,12 @@ describe('App travel commit boundary', () => {
     expect(reached.gameTime.toISOString()).toBe('0351-01-02T02:47:00.000Z');
     expect(reached.discoveryLog[0].gameTime).toBe(reached.gameTime.toISOString());
     expect(reached.adventureLog.map(e=>({kind:e.kind,time:e.time}))).toEqual([{kind:'travel',time:'02:47'},{kind:'discovery',time:'02:47'}]);
-    expect(dispatch.mock.calls.map(([a])=>a.type)).toEqual(['MOVE_PLAYER','ADD_DISCOVERY_ENTRY','ADVANCE_TIME','TOGGLE_MAP_VISIBILITY']);
+    expect(dispatch.mock.calls.map(([a])=>a.type)).toEqual(['MOVE_PLAYER','ADD_DISCOVERY_ENTRY','ADVANCE_TIME','TOGGLE_MAP_VISIBILITY','RECORD_TRAVEL_FATIGUE']);
     const loaded=appReducer(createMockGameState(),{type:'LOAD_GAME_SUCCESS',payload:reached});
     expect(loaded.adventureLog).toEqual(reached.adventureLog);
     expect(loaded.discoveryLog).toEqual(reached.discoveryLog);
+    expect(reached.travelFatigue).toEqual({minutes:227,restCompletedAt:null});
+    expect(loaded.travelFatigue).toEqual(reached.travelFatigue);
     expect(departure.adventureLog).toEqual([]);
   });
 
@@ -40,7 +80,7 @@ describe('App travel commit boundary', () => {
     const { result } = renderHook(() => useAppTravelActions(state, dispatch, message));
     const destinationCell = { cellId: 42, anchor: { cellId: 42 } };
     result.current.handleTileClick(0, 0, cell, { seconds: 90, destinationCell, ferryFareGp: 3 });
-    expect(dispatch.mock.calls.map(([action]) => action.type)).toEqual(['MOVE_PLAYER', 'ADD_DISCOVERY_ENTRY', 'ADVANCE_TIME', 'TOGGLE_MAP_VISIBILITY', 'MODIFY_GOLD']);
+    expect(dispatch.mock.calls.map(([action]) => action.type)).toEqual(['MOVE_PLAYER', 'ADD_DISCOVERY_ENTRY', 'ADVANCE_TIME', 'TOGGLE_MAP_VISIBILITY', 'MODIFY_GOLD', 'RECORD_TRAVEL_FATIGUE']);
     expect(dispatch.mock.calls[0][0].payload.destinationCell).toBe(destinationCell);
     expect(dispatch.mock.calls[2][0].payload).toEqual({ seconds: 90 });
     expect(dispatch.mock.calls[4][0].payload).toEqual({ amount: -3 });
@@ -109,6 +149,7 @@ describe('App travel commit boundary', () => {
         'ADD_DISCOVERY_ENTRY',
         'ADVANCE_TIME',
         'TOGGLE_MAP_VISIBILITY',
+        'RECORD_TRAVEL_FATIGUE',
       ]);
 
       // Wait for the async encounter startup to settle

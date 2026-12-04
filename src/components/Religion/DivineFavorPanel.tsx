@@ -1,3 +1,12 @@
+/**
+ * Displays the player's standing ("Divine Favor") with discovered and active
+ * deities across the pantheon, including favor bars, rank badges, commandments,
+ * and recent favor history.
+ *
+ * Called by: src/components/layout/GameModals.tsx (when isDivineFavorVisible is true)
+ * Opened from: TempleModal ("View All Deities") or TOGGLE_DIVINE_FAVOR UI action
+ * Depends on: GameContext (state.religion / state.divineFavor), DEITIES catalog, WindowFrame
+ */
 import React from 'react';
 import { motion } from 'framer-motion';
 import { Activity } from 'lucide-react';
@@ -26,9 +35,9 @@ const FavorBar = ({ favor }: { favor: number }) => {
       {/* Center Marker */}
       <div className="absolute left-1/2 top-0 bottom-0 w-0.5 bg-white z-[var(--z-index-content-overlay-low)] opacity-50" />
 
-      {/* Bar */}
+      {/* Bar: anchored at the 50% center line so positive favor grows right and negative grows left */}
       <motion.div
-        className={`h-full ${colorClass}`}
+        className={`absolute top-0 h-full ${colorClass}`}
         initial={{ width: '0%' }}
         animate={{
             width: `${Math.abs(favor) / 2}%`,
@@ -43,16 +52,19 @@ const FavorBar = ({ favor }: { favor: number }) => {
 
 export const DivineFavorPanel: React.FC<DivineFavorPanelProps> = ({ isOpen, onClose }) => {
   const { state } = useGameState();
+  const favorMap = state.religion?.divineFavor || state.divineFavor || {};
   const knownDeityIds = state.religion?.discoveredDeities || [];
 
   // Also include any deities we have non-zero favor with, even if not explicitly "known"
-  const activeFavorIds = Object.keys(state.religion?.divineFavor || {});
+  const activeFavorIds = Object.keys(favorMap).filter(
+    id => (favorMap[id]?.score ?? favorMap[id]?.favor ?? 0) !== 0
+  );
   const allDisplayIds = Array.from(new Set([...knownDeityIds, ...activeFavorIds]));
 
   const displayDeities = allDisplayIds
     .map(id => {
       const def = DEITIES.find(d => d.id === id);
-      const favor = state.religion?.divineFavor[id];
+      const favor = favorMap[id];
       return { def, favor };
     })
     .filter((item) => item.def) as { def: import('../../types/religion').Deity; favor: import('../../types/religion').DivineFavor | undefined }[];

@@ -6,7 +6,7 @@
  * player-created chronicles distinct while preserving load and delete actions.
  */
 import React from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SaveSlotSummary } from '../../../services/saveLoadService';
 import LoadGameModal from '../LoadGameModal';
@@ -42,6 +42,43 @@ describe('LoadGameModal recovery groups', () => {
   const onDeleteSlot = vi.fn();
 
   beforeEach(() => vi.clearAllMocks());
+
+  it('copies the exact selected slot without loading, deleting or closing the journey',async()=>{
+    const onDownloadSlot=vi.fn(async()=>{});
+    render(<LoadGameModal slots={slots} onClose={onClose} onLoadSlot={onLoadSlot}
+      onDeleteSlot={onDeleteSlot} onDownloadSlot={onDownloadSlot}/>);
+    fireEvent.click(screen.getByRole('button',{name:'Download copy of Rapid Auto-Save'}));
+    expect(await screen.findByRole('status')).toHaveTextContent('Download started for Rapid Auto-Save.');
+    expect(onDownloadSlot).toHaveBeenCalledWith('aralia_rpg_autosave');
+    expect(onLoadSlot).not.toHaveBeenCalled();expect(onDeleteSlot).not.toHaveBeenCalled();expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('keeps a pending copy distinct and prevents duplicate copies or loading during the read',async()=>{
+    let finish!:()=>void;
+    const onDownloadSlot=vi.fn(()=>new Promise<void>(resolve=>{finish=resolve;}));
+    render(<LoadGameModal slots={slots} onClose={onClose} onLoadSlot={onLoadSlot}
+      onDeleteSlot={onDeleteSlot} onDownloadSlot={onDownloadSlot}/>);
+    const button=screen.getByRole('button',{name:'Download copy of Rapid Auto-Save'});
+    fireEvent.click(button);fireEvent.click(button);
+    expect(onDownloadSlot).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByRole('button',{name:'Load'}).every(button=>button.hasAttribute('disabled'))).toBe(true);
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    await act(async()=>{finish();});
+    expect(button).not.toBeDisabled();
+  });
+
+  it('shows a failed copy without claiming success and permits a safe retry',async()=>{
+    const onDownloadSlot=vi.fn().mockRejectedValueOnce(new Error('Primary read unavailable')).mockResolvedValue(undefined);
+    render(<LoadGameModal slots={slots} onClose={onClose} onLoadSlot={onLoadSlot}
+      onDeleteSlot={onDeleteSlot} onDownloadSlot={onDownloadSlot}/>);
+    const button=screen.getByRole('button',{name:'Download copy of Rapid Auto-Save'});
+    fireEvent.click(button);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Primary read unavailable');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    fireEvent.click(button);expect(await screen.findByRole('status')).toHaveTextContent('Download started');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(onLoadSlot).not.toHaveBeenCalled();expect(onDeleteSlot).not.toHaveBeenCalled();
+  });
 
   it('separates checkpoints, rapid autosaves, and manual chronicles', () => {
     render(<LoadGameModal slots={slots} onClose={onClose} onLoadSlot={onLoadSlot} onDeleteSlot={onDeleteSlot} />);

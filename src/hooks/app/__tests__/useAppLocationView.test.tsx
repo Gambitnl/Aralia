@@ -4,7 +4,7 @@ import {cleanup,renderHook} from '@testing-library/react';
 import {createMockGameState} from '../../../utils/core/factories';
 import {FEET_PER_FMG_PIXEL} from '../../../systems/worldforge/adapter/atlasArtifact';
 import {useAppLocationView} from '../useAppLocationView';
-vi.mock('../../../systems/worldforge/bridge/legacySubmapBridge',()=>({getBridgeAtlas:()=>({pack:{cells:{burg:{42:1}},burgs:[null,{i:1,x:10,y:20,population:10}]}})}));
+vi.mock('../../../systems/worldforge/bridge/legacySubmapBridge',()=>({getBridgeAtlas:()=>({pack:{cells:{burg:{42:1}},burgs:[null,{i:1,name:'Oyalurfug',x:10,y:20,population:10}]}})}));
 vi.mock('../../../systems/worldforge/local/biomeForCell',()=>({biomeIdForCell:()=> 'forest'}));
 afterEach(cleanup);
 function state(offset:number){return createMockGameState({
@@ -26,5 +26,29 @@ describe('accepted Local NPC projection',()=>{
  it('restores the same saved keeper at accepted town coordinates',()=>{
   const {result}=renderHook(()=>useAppLocationView(state(0)));
   expect(result.current.getCurrentNPCs().map(n=>n.id)).toEqual(['source_stranger','keeper']);
+ });
+});
+
+describe('current place follows accepted town presence',()=>{
+ it('names a macro arrival from the canonical town without mutating the saved state',()=>{
+  const s=state(0);s.playerGroundPos=null;s.atlasGroundAddress=null;
+  const before=JSON.stringify(s);
+  const {result}=renderHook(()=>useAppLocationView(s));
+  expect(result.current.getCurrentLocation().name).toBe('Oyalurfug');
+  expect(result.current.getCurrentLocation().id).toBe('cell_42');
+  expect(JSON.stringify(s)).toBe(before);
+ });
+ it('names accepted town ground but keeps a remote Local as wilderness',()=>{
+  const {result,rerender}=renderHook(({game})=>useAppLocationView(game),{initialProps:{game:state(0)}});
+  expect(result.current.getCurrentLocation().name).toBe('Oyalurfug');
+  rerender({game:state(10000)});
+  expect(result.current.getCurrentLocation().name).toContain('sector');
+  expect(result.current.getCurrentLocation().name).not.toContain('Oyalurfug');
+ });
+ it('keeps the existing biome label where no town owns the cell',()=>{
+  const s=state(0);s.currentLocationId='cell_43';s.playerCell={cellId:43,localeCoords:null};
+  s.playerGroundPos=null;s.atlasGroundAddress=null;
+  const {result}=renderHook(()=>useAppLocationView(s));
+  expect(result.current.getCurrentLocation().name).toContain('sector');
  });
 });

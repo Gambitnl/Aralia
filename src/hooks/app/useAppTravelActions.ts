@@ -26,7 +26,7 @@ import { LOCATIONS } from "../../data/world/locations";
 import { determineActiveDynamicNpcsForLocation } from "@/utils/spatial";
 import { makeCellLocationId } from "../../utils/location/cellLocationId";
 import { buildProvisionActions } from "../../systems/travel/applyProvision";
-import { resolveForcedMarch } from "../../systems/travel/forcedMarch";
+import { resolveForcedMarch, readTravelFatigue, planForcedMarch } from "../../systems/travel/forcedMarch";
 import { rollD20 } from "../../systems/dice/rollers";
 import { formatTravelTime } from "../../systems/travel/travelReadout";
 import { prepareTravelBattlefield } from "../../systems/travel/prepareTravelBattlefield";
@@ -64,9 +64,17 @@ export function useAppTravelActions(
           : 3600) +
         driftSeconds +
         tripEventSeconds;
+      const fatigue = readTravelFatigue(gameState);
       // Reducer actions retain their original order. Give arrival records their
       // reached time now, including delays, without advancing the clock twice.
       const arrivalGameTime = new Date(gameState.gameTime.getTime() + travelSeconds * 1000).toISOString();
+      // Report only a move the existing admission checks accepted. The message
+      // names the reached map location and total clock cost, including delays;
+      // it does not claim an inn threshold, new discovery or a second trip.
+      const announceArrival = (locationId: string) => {
+        const name = travelMeta?.destinationCell?.name ?? LOCATIONS[locationId]?.name ?? targetBiome.name.toLowerCase() + ' country';
+        addMessage('You arrive in ' + name + ' after ' + formatTravelTime(Math.ceil(travelSeconds / 60)) + ' of travel.', 'system');
+      };
       const announceEncounter = () => {
         if (travelMeta?.encounterMessage)
           addMessage(travelMeta.encounterMessage, "system");
@@ -167,52 +175,64 @@ export function useAppTravelActions(
           "system",
         );
       };
-      // Forced-march exhaustion (travel G1). MapPane stamped `forcedMarch` only when
-      // the committed leg pushed past the safe 8-hour day, carrying the derived Con
-      // save DC. Here each party member rolls a Constitution save vs that DC; a party
-      // whose members buckle takes the 'exhaustion' condition (the same party-wide
-      // condition path as travel's 'fatigued'/'starving'). Fired after the move so
-      // the leg and its toll stay atomic.
+      // Accepted travel adds to the unwrapped since-rest ledger once. Each new
+      // whole hour beyond eight uses the existing save/condition system; a
+      // failed earlier hour affects later saves without rerolling old hours.
       const applyForcedMarch = () => {
-        const fm = travelMeta?.forcedMarch;
+        if (!fatigue.known || travelSeconds <= 0) return;
+        dispatch({ type: 'RECORD_TRAVEL_FATIGUE', payload: {
+          minutes: fatigue.minutes + travelSeconds / 60,
+          restCompletedAt: gameState.lastLongRestAt ?? null,
+        } });
+        // Legacy explicitly prepared singleton checks keep their contract.
+        // New World/Local quotes and unquoted travel derive newly crossed hours
+        // from authoritative departure debt, never a stale preview's counter.
+        const fm = travelMeta?.forcedMarch && !travelMeta.forcedMarch.checks
+          ? travelMeta.forcedMarch : planForcedMarch(fatigue.minutes, travelSeconds);
         if (!fm) return;
-        // Match the route preview instead of rounding elapsed hours into a
-        // threshold the party never passed. Only future feedback changes;
-        // saved accounts, dice, clock cost and exhaustion remain untouched.
-        const duration = formatTravelTime(fm.hours * 60);
-        const outcome = resolveForcedMarch(gameState.party, fm.saveDC, () =>
-          rollD20(),
-        );
-        // Show the save that actually resolved, including proficiency in its
-        // combined bonus. Never roll again for the log or reconstruct old saves.
-        // Existing duration summaries and condition application remain below.
-        for (const save of outcome.results) {
-          const bonus = save.total - save.roll;
-          addMessage(
-            `${save.name}: Constitution save — d20 ${save.roll} ${bonus < 0 ? "-" : "+"} ${Math.abs(bonus)} = ${save.total} vs DC ${save.dc} — ${save.failed ? "failed" : "passed"}.`,
-            "system",
+        let checkedParty = gameState.party;
+        for (const check of fm.checks ?? [{ hour: fm.hours, saveDC: fm.saveDC }]) {
+          // New checks name the completed cumulative hour. Earlier explicit
+          // singleton receipts retain their original duration and one check.
+          const duration = formatTravelTime(check.hour * 60);
+          const restQualifier = fm.checks ? " since the last long rest" : "";
+          const outcome = resolveForcedMarch(checkedParty, check.saveDC, () =>
+            rollD20(),
           );
-        }
-        if (!outcome.anyFailed) {
-          addMessage(
-            `After ${duration} of travel, the party endures the forced march (DC ${fm.saveDC} Constitution saves).`,
-            "system",
-          );
-          return;
-        }
-        for (const res of outcome.results) {
-          if (res.failed && res.id) {
-            dispatch({
-              type: "SET_CHARACTER_CONDITION",
-              payload: { characterId: res.id, condition: "exhaustion" },
-            });
+          // Show the save that actually resolved, including proficiency in its
+          // combined bonus. Never roll again for the log or reconstruct old saves.
+          // Existing duration summaries and condition application remain below.
+          for (const save of outcome.results) {
+            const bonus = save.total - save.roll;
+            addMessage(
+              `${save.name}: Constitution save — d20 ${save.roll} ${bonus < 0 ? "-" : "+"} ${Math.abs(bonus)} = ${save.total} vs DC ${save.dc} — ${save.failed ? "failed" : "passed"}.`,
+              "system",
+            );
           }
+          if (!outcome.anyFailed) {
+            addMessage(
+              `After ${duration} of travel${restQualifier}, the party endures the forced march (DC ${check.saveDC} Constitution saves).`,
+              "system",
+            );
+            continue;
+          }
+          for (const res of outcome.results) {
+            if (res.failed && res.id && !checkedParty.find(pc => pc.id === res.id)?.conditions?.includes('exhaustion')) {
+              dispatch({
+                type: "SET_CHARACTER_CONDITION",
+                payload: { characterId: res.id, condition: "exhaustion" },
+              });
+            }
+          }
+          checkedParty = checkedParty.map(pc => outcome.results.some(res => res.failed && res.id === pc.id)
+            && !pc.conditions?.includes('exhaustion')
+            ? { ...pc, conditions: [...(pc.conditions ?? []), 'exhaustion'] } : pc);
+          const worn = outcome.failedNames.join(", ");
+          addMessage(
+            `After ${duration} of travel${restQualifier}, the forced march takes its toll — ${worn} fail a DC ${check.saveDC} Constitution save and grow exhausted.`,
+            "system",
+          );
         }
-        const worn = outcome.failedNames.join(", ");
-        addMessage(
-          `After ${duration} of travel, the forced march takes its toll — ${worn} fail a DC ${fm.saveDC} Constitution save and grow exhausted.`,
-          "system",
-        );
       };
 
       // A reached atlas cell becomes durable player knowledge exactly once. The
@@ -264,6 +284,11 @@ export function useAppTravelActions(
         return;
       }
 
+      if (travelSeconds > 0 && !fatigue.known) {
+        addMessage(fatigue.reason, 'system');
+        dispatch({ type: 'ADD_NOTIFICATION', payload: { type: 'info', message: fatigue.reason } });
+        return false;
+      }
       // Resolve an older destination before any cost, roll or movement. A town
       // must not render today's streets beneath yesterday's recorded people.
       // No arrival feet are chosen here; normal ground entry still owns them.
@@ -355,6 +380,7 @@ export function useAppTravelActions(
         applyProvisionEffects();
         applyFerryFare();
         applyForcedMarch();
+        announceArrival(cell.locationId);
         announceNavDrift();
         announceTripEvent();
         announceEncounter();
@@ -396,6 +422,7 @@ export function useAppTravelActions(
           applyProvisionEffects();
           applyFerryFare();
           applyForcedMarch();
+          if (moved) announceArrival(targetLocId);
           announceNavDrift();
           announceTripEvent();
           announceEncounter();

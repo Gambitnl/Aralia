@@ -139,6 +139,10 @@ describe('characterReducer', () => {
     it('should apply racial rest choices (e.g. Astral Knowledge) on long rest', () => {
         const character = createMockPlayerCharacter({
             id: 'long-rest-githyanki',
+            // Custom fixture training has an explicit owner; arbitrary payload
+            // keys must not grant racial benefits to an ordinary human.
+            race: { id: 'rest-fixture', name: 'Rest fixture', description: '', traits: [],
+                restChoices: [{ id: 'astral_knowledge', traitName: 'Astral Knowledge', options: [{ type: 'skill' }, { type: 'weaponOrTool' }] }] },
             skills: [{ name: 'Athletics', proficiencyLevel: 'proficient' } as any],
             weaponProficiencies: ['Shortsword']
         });

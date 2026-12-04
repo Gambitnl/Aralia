@@ -3,7 +3,9 @@ import { ItemType } from '../../../types';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import ActionPane from '../index';
-import { Action, Item, Location, NPC } from '../../../types';
+import { Action, GameState, Item, Location, NPC } from '../../../types';
+import { GameProvider } from '../../../state/GameContext';
+import type { WorldBusiness } from '../../../types/business';
 
 // Mock framer-motion to avoid animation issues and hoisting errors
 vi.mock('framer-motion', async (importOriginal) => {
@@ -414,5 +416,43 @@ describe('ActionPane', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Menu$/i }));
     // Assert the menu entry specifically to avoid the standalone Dev Menu action button.
     expect(screen.getByRole('menuitem', { name: 'Dev Menu' })).toBeInTheDocument();
+  });
+
+  it('renders formatted single-column shop cards while dispatching the untouched OPEN_DYNAMIC_MERCHANT action', () => {
+    const onAction = vi.fn();
+    const keeper = { id: 'npc_burg_1_plot_2', name: 'Bram', baseDescription: '', initialPersonalityPrompt: '', role: 'merchant' } as unknown as NPC;
+    const shop: WorldBusiness = {
+      id: 'biz_burg_1_plot_2',
+      name: 'The Silver Anvil',
+      ownerId: keeper.id,
+      burgId: 1,
+      businessType: 'tavern',
+    } as unknown as WorldBusiness;
+    const state = {
+      worldSeed: 12345,
+      playerCell: { cellId: 0 },
+      generatedNpcs: { [keeper.id]: keeper as unknown as GameState['generatedNpcs'][string] },
+      worldBusinesses: { [shop.id]: shop },
+    } as unknown as GameState;
+
+    render(
+      <GameProvider state={state} dispatch={vi.fn()}>
+        <ActionPane
+          {...defaultProps}
+          npcsInLocation={[keeper]}
+          onAction={onAction}
+        />
+      </GameProvider>
+    );
+
+    const shopBtn = screen.getByRole('button', { name: 'Browse Goods — The Silver Anvil (Tavern)' });
+    expect(shopBtn).toHaveTextContent('The Silver Anvil');
+    expect(shopBtn).toHaveTextContent('Tavern');
+    fireEvent.click(shopBtn);
+    expect(onAction).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'OPEN_DYNAMIC_MERCHANT',
+      label: 'Browse Goods — The Silver Anvil (Tavern)',
+      payload: { merchantType: 'shop_tavern', buildingId: keeper.id, seedKey: shop.id },
+    }));
   });
 });

@@ -30,6 +30,65 @@ function fixture(){
 const qualified={status:'qualified',burgId:8,revision:1,terrainRevision:2,observations:1,founders:1,surfaceY:2} as const;
 
 describe('saved-town one-shot load transaction',()=>{
+ it('qualifies missing founder links even when both source revisions are known',async()=>{
+  const state=fixture(),worker=new FakeWorker();state.townSim[8].layoutRevision=1;
+  const before=JSON.stringify(state);
+  const pending=loadHistoricalTownSource(state,{workerFactory:()=>worker as unknown as Worker});
+  worker.emit({...qualified,founderHouseholdLinks:[{occupantId:1,memberId:'b1:head',name:'Mara'}]} as HistoricalTownLoadResult);
+  const admitted=await pending;
+  expect(worker.sent).toHaveLength(1);
+  expect(admitted.result.status).toBe('qualified');
+  expect(admitted.state.townSim[8].villagers[1]).toEqual({...state.townSim[8].villagers[1],householdMemberId:'b1:head'});
+  for(const key of Object.keys(state) as Array<keyof typeof state>){
+   if(key!=='townSim')expect(admitted.state[key]).toBe(state[key]);
+  }
+  expect(JSON.stringify(state)).toBe(before);
+  const again=vi.fn();
+  expect((await loadHistoricalTownSource(admitted.state,{workerFactory:again})).result.status).toBe('not-needed');
+  expect(again).not.toHaveBeenCalled();
+ });
+ it.each(['name','recorded-link','missing-person','duplicate-id','duplicate-member','blank-key','null-entry'] as const)
+ ('refuses conflicting qualified founder metadata: %s',async kind=>{
+  const state=fixture(),worker=new FakeWorker();
+  state.townSim[8].villagers[2]={...state.townSim[8].villagers[1],occupantId:2,name:'Bram',homePlotId:2};
+  const link={occupantId:1,memberId:'b1:head',name:'Mara'};
+  let links:unknown[]=[link];
+  if(kind==='name')link.name='Someone else';
+  if(kind==='recorded-link')state.townSim[8].villagers[1].householdMemberId='retained:head';
+  if(kind==='missing-person')link.occupantId=9999;
+  if(kind==='duplicate-id')links.push({...link,memberId:'b2:head'});
+  if(kind==='duplicate-member')links.push({...link,occupantId:2,name:'Bram'});
+  if(kind==='blank-key')link.memberId=' ';
+  if(kind==='null-entry')links=[null];
+  const before=JSON.stringify(state),pending=loadHistoricalTownSource(state,{workerFactory:()=>worker as unknown as Worker});
+  worker.emit({...qualified,founders:2,founderHouseholdLinks:links} as HistoricalTownLoadResult);
+  const admitted=await pending;
+  expect(admitted.result.status).toBe('unresolved');expect(admitted.state).toBe(state);
+  expect(JSON.stringify(state)).toBe(before);expect(worker.terminated).toBe(true);
+ });
+ it('leaves dated births unlinked instead of treating them as unresolved founders on every reload',async()=>{
+  const state=fixture();state.townSim[8].layoutRevision=1;
+  state.townSim[8].villagers[1].householdMemberId='b1:head';
+  state.townSim[8].villagers[2]={...state.townSim[8].villagers[1],occupantId:2,name:'New child',bornDay:5,parentIds:[1]};
+  delete state.townSim[8].villagers[2].householdMemberId;
+  state.townSim[8].chronicle.events.push({kind:'birth',subjectId:2,day:5,relatedIds:[1]} as never);
+  const before=JSON.stringify(state),factory=vi.fn();
+  expect((await loadHistoricalTownSource(state,{workerFactory:factory})).result.status).toBe('not-needed');
+  expect(factory).not.toHaveBeenCalled();expect(JSON.stringify(state)).toBe(before);
+ });
+ it('does not invent a household key for a source founder whose qualified receipt has none',async()=>{
+  const state=fixture(),worker=new FakeWorker();state.townSim[8].layoutRevision=1;
+  state.townSim[8].villagers[2]={...state.townSim[8].villagers[1],occupantId:2,name:'Bram',homePlotId:2};
+  const before=JSON.stringify(state),unjoined=state.townSim[8].villagers[2];
+  const pending=loadHistoricalTownSource(state,{workerFactory:()=>worker as unknown as Worker});
+  worker.emit({...qualified,founders:2,founderHouseholdLinks:[{occupantId:1,memberId:'b1:head',name:'Mara'}]});
+  const admitted=await pending;
+  expect(admitted.result.status).toBe('qualified');
+  expect(admitted.state.townSim[8].villagers[1].householdMemberId).toBe('b1:head');
+  expect(admitted.state.townSim[8].villagers[2]).toBe(unjoined);
+  expect(admitted.state.townSim[8].villagers[2].householdMemberId).toBeUndefined();
+  expect(JSON.stringify(state)).toBe(before);
+ });
  it.each([3,4] as const)('copies qualified source %i metadata without changing the campaign or body',async terrainRevision=>{
   const state=fixture(),worker=new FakeWorker();delete state.worldforgeTerrainRevision;
   const before=JSON.stringify(state);

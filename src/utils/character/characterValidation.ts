@@ -1,11 +1,17 @@
+/**
+ * @file src/utils/characterValidation.ts
+ * Utilities for validating character data and detecting missing choices
+ * that may result from AI generation or legacy saves.
+ */
+
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 27/02/2026, 09:30:42
- * Dependents: character/index.ts
- * Imports: 4 files
+ * Last Sync: 08/11/2026, 17:55:53
+ * Dependents: utils/character/index.ts
+ * Imports: 8 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -14,16 +20,12 @@
  */
 // @dependencies-end
 
-/**
- * @file src/utils/characterValidation.ts
- * Utilities for validating character data and detecting missing choices
- * that may result from AI generation or legacy saves.
- */
 import { PlayerCharacter, MissingChoice } from '../../types';
 import { DRAGONBORN_ANCESTRIES_DATA } from '../../data/races/dragonborn';
 import { getRacialSpellCastingAbilityChoicesForRace, getRacialChoiceRequirementsForRace } from '../../data/races';
 import { RELEVANT_SPELLCASTING_ABILITIES } from '../../data/dndData';
 import { SKILLS_DATA } from '../../data/skills';
+import { racialRestChoiceDefinitions } from '../../systems/gameplay/racialRestChoices';
 import { FEATS_DATA } from '../../data/feats/featsData';
 import { getRacialSpellGrantsForCharacter } from './characterUtils';
 
@@ -37,6 +39,9 @@ export const validateCharacterChoices = (character: PlayerCharacter): MissingCho
   // This uses the expanded parser in racialTraits.ts to find all choice requirements
   const racialChoiceRequirements = getRacialChoiceRequirementsForRace(race.id);
   racialChoiceRequirements.forEach(req => {
+    // Rest-owned training is not a missing permanent creation choice. Old saved
+    // creation picks remain historical data and grant nothing on load.
+    if (racialRestChoiceDefinitions(character).some(choice => choice.traitName === req.sourceTraitName)) return;
     if (req.type === 'skillChoice') {
       const selections = racialSelections?.[race.id];
       const selectedSkillIds = selections?.skillIds || [];

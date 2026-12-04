@@ -1,19 +1,3 @@
-// @dependencies-start
-/**
- * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
- *
- * Last Sync: 09/09/2026, 10:58:40
- * Dependents: components/layout/DebugModals.tsx
- * Imports: 9 files
- *
- * MULTI-AGENT SAFETY:
- * If you modify exports/imports, re-run the sync tool to update this header:
- * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
- * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
- */
-// @dependencies-end
-
 /**
  * @file DevMenu.tsx
  * This file renders the shared developer tools modal used from both gameplay and
@@ -32,6 +16,23 @@
  * Depends on: GameContext for direct dispatch-only tools, App.tsx for high-level
  * dev actions, and the central UI reducer for the actual Dev Mode state.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 07/11/2026, 06:18:22
+ * Dependents: components/layout/DebugModals.tsx
+ * Imports: 11 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import React, { useEffect, useRef, useState } from 'react';
 import { GEMINI_TEXT_MODEL_FALLBACK_CHAIN } from '../../config/geminiConfig';
 import { useGameState } from '../../state/GameContext';
@@ -338,12 +339,18 @@ const DevMenu: React.FC<DevMenuProps> = ({
           ) : (
             <ul className="space-y-1 max-h-40 overflow-y-auto text-sm">
               {[...debugLog].reverse().map((entry, i) => (
-                <li key={`${entry.time}-${i}`} className="flex gap-2 items-baseline">
+                <li key={`${entry.time}-${i}`} className="flex flex-wrap gap-2 items-baseline">
                   <span className={`shrink-0 rounded px-1.5 py-0.5 text-xs font-semibold ${DEBUG_LOG_BADGE[entry.category] ?? 'bg-gray-700 text-gray-300'}`}>
                     {entry.category}
                   </span>
                   <span className="text-gray-200">{entry.message}</span>
                   <span className="text-gray-500 shrink-0">{new Date(entry.time).toLocaleString()}</span>
+                  {/* Rare refusals carry measured evidence. Keep it available
+                      beside the original event without changing game state. */}
+                  {entry.data && <details className="basis-full min-w-0 pl-2 text-gray-300">
+                    <summary className="cursor-pointer">Diagnostic details</summary>
+                    <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-gray-950 p-2 text-xs">{JSON.stringify(entry.data, null, 2)}</pre>
+                  </details>}
                 </li>
               ))}
             </ul>

@@ -351,6 +351,12 @@ export function uiReducer(state: GameState, action: AppAction): Partial<GameStat
         isDevMenuVisible: false,
       };
 
+    case 'TOGGLE_DIVINE_FAVOR':
+      return {
+        isDivineFavorVisible: !state.isDivineFavorVisible,
+        isDevMenuVisible: false,
+      };
+
     case 'SET_VISUAL_DICE_ENABLED':
       return { visualDiceEnabled: action.payload };
 
@@ -371,6 +377,9 @@ export function uiReducer(state: GameState, action: AppAction): Partial<GameStat
           // Preserved through the modal state so MerchantModal can price and
           // haggle against the same NPC the handlers read (UI-3, 2026-09-09).
           merchantId: action.payload.merchantId,
+          physicalContactId: action.payload.physicalContactId,
+          stockLocationId: action.payload.stockLocationId,
+          marketVisitId: action.payload.marketVisitId,
           merchantName: action.payload.merchantName,
           merchantInventory: action.payload.inventory,
           initialTab: action.payload.initialTab,

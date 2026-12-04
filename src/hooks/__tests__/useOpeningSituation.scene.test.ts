@@ -81,4 +81,41 @@ describe('useOpeningSituation — opening scene illustration', () => {
     expect(generateScene).not.toHaveBeenCalled();
     expect(dispatched.some(a => a.type === 'SCENE_IMAGE_REQUEST_START')).toBe(false);
   });
+
+  it('ignores late generation results and errors once the player skips out of generating', async () => {
+    let resolvePending!: (value: OpeningSituation) => void;
+    let rejectSecond!: (error: Error) => void;
+    const dispatched: Array<{ type: string; payload?: unknown }> = [];
+    const dispatch = (a: { type: string; payload?: unknown }) => { dispatched.push(a); };
+
+    const generateResolve = vi.fn().mockImplementation(
+      () => new Promise<OpeningSituation>((resolve) => { resolvePending = resolve; }),
+    );
+    const first = renderHook(
+      ({ state }) => useOpeningSituation(state, dispatch as never, { generate: generateResolve, enableScene: false }),
+      { initialProps: { state: generatingState() } },
+    );
+
+    // Player skips before the model answers.
+    first.rerender({ state: { ...generatingState(), gameEntry: INITIAL_GAME_ENTRY_STATE } });
+    resolvePending(SITUATION);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(dispatched).toEqual([]);
+
+    // Same guarantee if the abandoned model call rejects after the skip.
+    const generateReject = vi.fn().mockImplementation(
+      () => new Promise<OpeningSituation>((_, reject) => { rejectSecond = reject; }),
+    );
+    const second = renderHook(
+      ({ state }) => useOpeningSituation(state, dispatch as never, { generate: generateReject, enableScene: false }),
+      { initialProps: { state: generatingState() } },
+    );
+
+    second.rerender({ state: { ...generatingState(), gameEntry: INITIAL_GAME_ENTRY_STATE } });
+    rejectSecond(new Error('late timeout'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(dispatched).toEqual([]);
+  });
 });

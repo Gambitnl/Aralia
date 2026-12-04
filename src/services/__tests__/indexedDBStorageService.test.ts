@@ -8,7 +8,7 @@ afterEach(()=>vi.unstubAllGlobals());
 
 function storage(){
  const transaction={error:null as DOMException|null,oncomplete:null as null|(()=>void),
-  onerror:null as null|(()=>void),onabort:null as null|(()=>void),objectStore:()=>({put:vi.fn()})};
+  onerror:null as null|(()=>void),onabort:null as null|(()=>void),objectStore:()=>({put:vi.fn(),delete:vi.fn()})};
  const db={transaction:()=>transaction};
  vi.stubGlobal('indexedDB',{open:()=>{
   const request={onsuccess:null as null|((e:unknown)=>void)};
@@ -32,4 +32,14 @@ it('reports success only after the entire save transaction commits',async()=>{
  let committed=false;const pending=putSave('fixture','unchanged-payload').then(()=>{committed=true});
  await vi.waitFor(()=>expect(tx.oncomplete).toBeTypeOf('function'));
  expect(committed).toBe(false);tx.oncomplete?.();await pending;expect(committed).toBe(true);
+});
+
+it('rejects an aborted Chronicle deletion so maintenance reports failure and releases writers',async()=>{
+ const tx=storage(),{deleteSave}=await import('../indexedDBStorageService');
+ const pending=deleteSave('disposable-expiration-fixture');
+ const observed=pending.then(()=> 'deleted',error=>error);
+ await vi.waitFor(()=>expect(tx.oncomplete).toBeTypeOf('function'));
+ tx.error=new DOMException('Deletion was interrupted','AbortError');tx.onabort?.();
+ const outcome=await Promise.race([observed,new Promise(resolve=>setTimeout(()=>resolve('still pending'),30))]);
+ expect(outcome).toBe(tx.error);
 });

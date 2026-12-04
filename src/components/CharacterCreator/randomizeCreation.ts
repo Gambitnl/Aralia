@@ -39,6 +39,8 @@ import { SKILLS_DATA } from '../../data/skills';
 import { evaluateFeatPrerequisites, getAbilityModifierValue } from '../../utils/character';
 import { filterSpellsForRequirement } from '../../utils/character';
 import type { RacialChoiceData } from './Race/RaceDetailPane';
+import { appearanceOptionsForRace, randomAppearance } from '../../systems/entities3d/appearance';
+import { getAgeDataForRace } from '../../systems/character/characterAssembly';
 import {
   buildSkillsForSubmit,
   getKeenSensesOptions,
@@ -579,6 +581,18 @@ function randomEligibleFeat(state: CharacterCreationState, rng: RandomNumberGene
 // name so the review screen is immediately submittable (still editable).
 // ============================================================================
 
+/**
+ * Pick an adult age inside the chosen race's zero-penalty band so Auto-Fill
+ * creates ready-to-play adventurers without surprising age penalties or
+ * sidebar-vs-sheet stat drift.
+ */
+function randomAdultAge(raceId: string, rng: RandomNumberGenerator): number {
+  const ageData = getAgeDataForRace(raceId);
+  const adultMin = ageData.categories.adolescent.max + 1;
+  const adultMax = ageData.categories.adult.max;
+  return adultMin + Math.floor(rng() * (adultMax - adultMin + 1));
+}
+
 export function randomizeCreation(input: RandomizeCreationInput): RandomizedCreationPlan {
   const rng = input.rng ?? seededRandomRng(input.seed ?? Date.now());
   const rulesEdition = input.rulesEdition ?? DEFAULT_RULES_EDITION;
@@ -595,12 +609,14 @@ export function randomizeCreation(input: RandomizeCreationInput): RandomizedCrea
   dispatch({ type: 'SELECT_RACE', payload: race });
   for (const action of raceChoicesToSelections(race.id, raceChoices)) dispatch(action);
 
-  dispatch({ type: 'SET_CHARACTER_AGE', payload: Math.floor(rng() * 62) + 18 });
+  dispatch({ type: 'SET_CHARACTER_AGE', payload: randomAdultAge(race.id, rng) });
   dispatch({ type: 'SET_STEP', payload: CreationStep.BackgroundSelection });
   dispatch({ type: 'SELECT_BACKGROUND', payload: pickOne(Object.keys(BACKGROUNDS), rng, 'background') });
   dispatch({ type: 'SET_STEP', payload: CreationStep.Visuals });
   const gender = pickOne(['Male', 'Female'] as const, rng, 'appearance gender');
   dispatch({ type: 'SELECT_VISUALS', payload: { gender } });
+  // race appearance customizer: a full random 3D look inside the race's options
+  dispatch({ type: 'SET_APPEARANCE', payload: randomAppearance(appearanceOptionsForRace(race.id), rng) });
   dispatch({ type: 'SET_STEP', payload: CreationStep.Class });
 
   const charClass = pickOne(Object.values(CLASSES_DATA), rng, 'class');

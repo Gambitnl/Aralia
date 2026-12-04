@@ -79,19 +79,18 @@ function renderActionHarness(initialOverrides: Partial<GameState> = {}) {
 
   // Unrelated action services use inert deterministic values because these tests only
   // exercise lifecycle orchestration, not authored narrative or world lookup behavior.
+  const currentLocation = vi.fn(() => ({
+    id: 'test-clearing', name: 'Test Clearing', baseDescription: 'A quiet place used to verify action lifecycle behavior.',
+    exits: {}, biomeId: 'plains',
+  }));
+  const currentNPCs = vi.fn(() => []);
   const hook = renderHook(() => useGameActions({
     gameState: visibleState,
     dispatch,
     addMessage: vi.fn(),
     playPcmAudio: vi.fn(async () => undefined),
-    getCurrentLocation: vi.fn(() => ({
-      id: 'test-clearing',
-      name: 'Test Clearing',
-      baseDescription: 'A quiet place used to verify action lifecycle behavior.',
-      exits: {},
-      biomeId: 'plains',
-    })),
-    getCurrentNPCs: vi.fn(() => []),
+    getCurrentLocation: currentLocation,
+    getCurrentNPCs: currentNPCs,
     getTileTooltipText: vi.fn(() => ''),
   }));
 
@@ -99,6 +98,8 @@ function renderActionHarness(initialOverrides: Partial<GameState> = {}) {
     ...hook,
     dispatch,
     dispatchedActions,
+    currentLocation,
+    currentNPCs,
     getVisibleState: () => visibleState,
   };
 }
@@ -250,6 +251,27 @@ describe('useGameActions loading lifecycle', () => {
     });
     expect(handlerMock).toHaveBeenCalledTimes(1);
     expect(harness.getVisibleState()).toMatchObject({isLoading: false, loadingMessage: null});
+  });
+
+  it('closes the map immediately even when unrelated world context cannot be read', async () => {
+    const harness = renderActionHarness({isMapVisible: true, error: 'Old map error', lastInteractedNpcId: 'keeper'});
+    harness.currentLocation.mockImplementation(() => {throw new Error('World context unavailable');});
+    harness.currentNPCs.mockImplementation(() => {throw new Error('NPC context unavailable');});
+    let pending!: Promise<void>;
+    act(() => {
+      pending = harness.result.current.processAction({type: 'toggle_map', label: 'Close Map'});
+      expect(harness.getVisibleState().isMapVisible).toBe(false);
+    });
+    await pending;
+    expect(harness.dispatchedActions).toEqual([
+      {type: 'SET_ERROR', payload: null},
+      {type: 'TOGGLE_MAP_VISIBILITY'},
+      {type: 'RESET_NPC_INTERACTION_CONTEXT'},
+    ]);
+    expect(harness.currentLocation).not.toHaveBeenCalled();
+    expect(harness.currentNPCs).not.toHaveBeenCalled();
+    expect(buildActionHandlersMock).not.toHaveBeenCalled();
+    expect(handlerMock).not.toHaveBeenCalled();
   });
 
   it('keeps synchronous interface toggles spinner-free while still clearing stale errors', async () => {

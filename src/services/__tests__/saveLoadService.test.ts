@@ -1,3 +1,5 @@
+import { installBrowserLocksFixture } from '../saveLoad/__tests__/browserLocksFixture';
+import { ensurePlaySession, releasePlaySession, releaseSupportingChronicle } from '../saveLoad/playSession';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as SaveLoadService from '../saveLoadService';
 import * as IDBStorage from '../indexedDBStorageService';
@@ -171,16 +173,20 @@ const createDiscoveryEntry = (id: string, overrides: Partial<DiscoveryEntry> = {
 });
 
 describe('SaveLoadService', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
+        releasePlaySession();
+        installBrowserLocksFixture();
         localStorage.clear();
         sessionStorage.clear();
         vi.clearAllMocks();
         setIndexedDbAvailable(false);
         // Reset internal cache by refreshing
         SaveLoadService.refreshSaveSlotIndex();
+        await ensurePlaySession();
     });
 
     afterEach(() => {
+        releasePlaySession();
         vi.restoreAllMocks();
     });
 
@@ -406,6 +412,20 @@ describe('SaveLoadService', () => {
 
             expect(result.success).toBe(true);
             expect(result.data?.worldHistory).toEqual({ events: [] });
+        });
+
+
+        it('round-trips optional admitted facing and exact supported feet through the real save service',async()=>{
+            const playerGroundPos={tileX:44,tileY:18,xM:321.25,zM:654.5,yM:9.93947104032156,yawRad:1.2566370614359172};
+            // Use the existing load normalizer's explicit class defaults so
+            // this assertion measures preservation, not legacy enrichment.
+            const state={...mockGameState,party:mockGameState.party.map(member=>({...member,classLevels:{},hitPointDice:[]})),playerGroundPos};
+            await SaveLoadService.saveGame(state,'ground_facing_slot');
+            const result=await SaveLoadService.loadGame('ground_facing_slot');
+            expect(result.success).toBe(true);
+            expect(JSON.stringify(result.data?.playerGroundPos)).toBe(JSON.stringify(playerGroundPos));
+            expect(result.data?.party).toEqual(state.party);
+            expect(result.data?.inventory).toEqual(state.inventory);
         });
 
         it('round-trips worldforgeDeltas and playerGroundPos byte-equal through the real save service path', async () => {
@@ -802,7 +822,11 @@ describe('SaveLoadService', () => {
             await SaveLoadService.saveGame(mockGameState, 'slot_delete');
             expect(SaveLoadService.hasSaveGame('slot_delete')).toBe(true);
 
-            SaveLoadService.deleteSaveGame('slot_delete');
+            // Deletion cannot remove the record supporting active play. Explicitly
+            // release that source, then await the real asynchronous deletion.
+            await expect(SaveLoadService.deleteSaveGame('slot_delete')).rejects.toThrow('active session');
+            await releaseSupportingChronicle();
+            await SaveLoadService.deleteSaveGame('slot_delete');
 
             expect(SaveLoadService.hasSaveGame('slot_delete')).toBe(false);
             expect(SaveLoadService.getSaveSlots()).toHaveLength(0);
@@ -1016,6 +1040,7 @@ describe('SaveLoadService', () => {
             const payload = await IDBStorage.getSave(storageKey);
             localStorage.setItem(storageKey, payload!);
 
+            await releaseSupportingChronicle();
             await SaveLoadService.deleteSaveGame('idb_delete');
 
             expect(IDBStorage.deleteSave).toHaveBeenCalledWith(storageKey);

@@ -12,6 +12,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import DevMenu from '../DevMenu';
 import { GamePhase } from '../../../types';
+import { appendDebugLog, clearDebugLog } from '../../../utils/debugLog';
 import {
   STANDARD_UNLOCK_FLAGS,
   createEmptyUnlockRegistry,
@@ -62,6 +63,21 @@ describe('DevMenu', () => {
 
     expect(screen.getByText('Dev Mode State')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Enable Dev Mode' })).toBeInTheDocument();
+  });
+
+  it('makes recorded refusal evidence readable without a game action', () => {
+    clearDebugLog();
+    appendDebugLog('market-route', 'A keeper is waiting.', {routeIndex: 29, currentBodyClear: false});
+    mockDispatch.mockClear();
+    try {
+      render(<DevMenu {...baseProps} />);
+      const summary = screen.getByText('Diagnostic details');
+      const details = summary.closest('details')!;
+      expect(details.open).toBe(false);
+      expect(details).toHaveTextContent('"routeIndex": 29');
+      expect(details).toHaveTextContent('"currentBodyClear": false');
+      expect(mockDispatch).not.toHaveBeenCalled();
+    } finally { clearDebugLog(); }
   });
 
   it('shows the disable toggle when Dev Mode is currently on', () => {

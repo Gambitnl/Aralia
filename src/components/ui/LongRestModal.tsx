@@ -3,9 +3,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 29/10/2026, 13:21:36
+ * Last Sync: 08/11/2026, 17:55:53
  * Dependents: components/layout/GameModals.tsx
- * Imports: 6 files
+ * Imports: 10 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -27,6 +27,8 @@ import { PlayerCharacter, RacialRestChoiceData, Item } from '../../types';
 import { getRulesEdition, type RulesEdition } from '../../config/rulesEdition';
 import { preparationPlanError, preparationMinutes } from '../../systems/gameplay/spellPreparation';
 import { ModalDialog } from './ModalDialog';
+import { racialRestChoiceDefinitions, racialRestChoiceError, restChoiceOptions } from '../../systems/gameplay/racialRestChoices';
+import { getLongRestDurationSeconds } from '../../systems/gameplay/restTiming';
 // GG-378: shared button style and control roles.
 import { Button } from './Button';
 import { BTN_ICON } from '../../styles/buttonStyles';
@@ -74,6 +76,8 @@ const LongRestModal: React.FC<LongRestModalProps> = ({ isOpen, party, onClose, o
   const noEligibleMembers = party.length === 0 || party.every(member => member.hp <= 0);
   const close = () => { if (!isResting) onClose(); };
   const meals = planRestMeals({ party, inventory, companions });
+  const trainingError = racialRestChoiceError(party, choices);
+  const restHours = getLongRestDurationSeconds(party) / 3600;
 
   useEffect(() => {
     if (isOpen) {
@@ -99,7 +103,7 @@ const LongRestModal: React.FC<LongRestModalProps> = ({ isOpen, party, onClose, o
   };
 
   const handleConfirm = async () => {
-    if (pending.current || waitHours > 0 || noEligibleMembers || locationError) return;
+    if (pending.current || waitHours > 0 || noEligibleMembers || locationError || trainingError) return;
     pending.current = true;
     setIsResting(true);
     setError(null);
@@ -137,7 +141,7 @@ const LongRestModal: React.FC<LongRestModalProps> = ({ isOpen, party, onClose, o
   };
 
   const charactersNeedingChoice = party.filter(c =>
-    c.race?.restChoices && c.race.restChoices.length > 0
+    c.hp > 0 && racialRestChoiceDefinitions(c).length > 0
   );
 
   // Keep the emergency close affordance separate from the footer's ordinary
@@ -181,7 +185,7 @@ const LongRestModal: React.FC<LongRestModalProps> = ({ isOpen, party, onClose, o
           <Button
             type="button"
             onClick={handleConfirm}
-            disabled={isResting || waitHours > 0 || noEligibleMembers || Boolean(locationError)}
+            disabled={isResting || waitHours > 0 || noEligibleMembers || Boolean(locationError) || Boolean(trainingError)}
             variant="primary" className="min-h-11"
           >
             {isResting ? (isWaiting ? "Waiting…" : "Resting…") : "Confirm Long Rest"}
@@ -191,7 +195,7 @@ const LongRestModal: React.FC<LongRestModalProps> = ({ isOpen, party, onClose, o
     >
         <div className="mb-4 text-sm text-gray-300">
           {lodgingName && <p className="mb-2 text-amber-200">Reserved guest bed at {lodgingName}. Completing this rest uses the paid night; no additional room fee is charged.</p>}
-          A long rest takes 8 hours at your current location. Eligible members recover Hit Points,
+          A long rest takes {restHours} hours at your current location. Eligible members recover Hit Points,
           Spell Slots and rest-based abilities. {getRulesEdition({rulesEdition}) === '2024'
             ? 'All spent Hit Point Dice return, and exhaustion decreases by one level.'
             : 'Up to half your total Hit Point Dice return (at least one); exhaustion decreases by one level for members who eat.'}
@@ -229,6 +233,7 @@ const LongRestModal: React.FC<LongRestModalProps> = ({ isOpen, party, onClose, o
           {restWarning && <p className="mt-2 text-amber-200">{restWarning}</p>}
           {locationError && <p role="status" className="mt-2 text-amber-200">{locationError}</p>}
           {waitLocationError && waitLocationError !== locationError && <p role="status" className="mt-2 text-amber-200">{waitLocationError}</p>}
+          {trainingError && <p role="status" className="mt-2 text-amber-200">{trainingError}</p>}
           {error && <p role="alert" className="mt-2 text-red-300">{error}</p>}
           {charactersNeedingChoice.length > 0 && (
              <div className="mt-2 text-amber-200">
@@ -245,75 +250,36 @@ const LongRestModal: React.FC<LongRestModalProps> = ({ isOpen, party, onClose, o
             return (
               <div key={charId} className="bg-gray-900/50 rounded p-4 border border-gray-700">
                 <h3 className="font-semibold text-white mb-2">{member.name}'s Racial Traits</h3>
-                {member.race.restChoices?.map((choice: any) => (
+                {racialRestChoiceDefinitions(member).map(choice => (
                   <div key={choice.id} className="mb-4 last:mb-0">
                     <p className="text-sm text-gray-400 mb-2">{choice.traitName}</p>
-                    {choice.options.map((opt: any, i: number) => (
+                    {choice.description && <p className="text-sm text-gray-400 mb-2">{choice.description}</p>}
+                    {choice.options.map((opt, i) => (
                       <div key={i} className="mt-2">
-                        <label className="block text-xs font-medium text-gray-400 mb-1 capitalize">
-                          Select {opt.type} Proficiency
+                        <label htmlFor={`rest-${charId}-${choice.id}-${i}`} className="block text-xs font-medium text-gray-400 mb-1 capitalize">
+                          Select {opt.type === 'weaponOrTool' ? 'weapon or tool' : opt.type} proficiency
                         </label>
                         <select
+                          id={`rest-${charId}-${choice.id}-${i}`}
+                          aria-label={`${member.name}: ${choice.traitName} ${opt.type === 'weaponOrTool' ? 'weapon or tool' : opt.type}`}
                           className="min-h-11 w-full bg-gray-800 border border-gray-600 rounded px-3 py-2 text-sm text-gray-200"
                           value={
-                            (opt.type === 'skill' ? choices[charId]?.[choice.id]?.skillIds?.[0] : 
+                            (opt.type === 'weaponOrTool' ? (choices[charId]?.[choice.id]?.toolIds?.[0] ? `tool:${choices[charId][choice.id].toolIds![0]}` : choices[charId]?.[choice.id]?.weaponIds?.[0] ? `weapon:${choices[charId][choice.id].weaponIds![0]}` : '') :
+                             opt.type === 'skill' ? choices[charId]?.[choice.id]?.skillIds?.[0] :
                              opt.type === 'tool' || opt.type === 'weapon' ? (choices[charId]?.[choice.id]?.toolIds?.[0] || choices[charId]?.[choice.id]?.weaponIds?.[0]) : 
                              choices[charId]?.[choice.id]?.season) || ""
                           }
                           onChange={(e) => {
                             const val = e.target.value;
-                            if (opt.type === 'skill') updateChoice(charId, choice.id, { skillIds: [val] });
+                            if (opt.type === 'weaponOrTool') updateChoice(charId, choice.id, { toolIds: val.startsWith('tool:') ? [val.slice(5)] : [], weaponIds: val.startsWith('weapon:') ? [val.slice(7)] : [] });
+                            else if (opt.type === 'skill') updateChoice(charId, choice.id, { skillIds: [val] });
                             else if (opt.type === 'tool') updateChoice(charId, choice.id, { toolIds: [val] });
                             else if (opt.type === 'weapon') updateChoice(charId, choice.id, { weaponIds: [val] });
                             else if (opt.type === 'season') updateChoice(charId, choice.id, { season: val } as any);
                           }}
                         >
                           <option value="">-- Choose --</option>
-                          {opt.type === 'skill' && (
-                            <>
-                              <option value="Acrobatics">Acrobatics</option>
-                              <option value="Animal Handling">Animal Handling</option>
-                              <option value="Arcana">Arcana</option>
-                              <option value="Athletics">Athletics</option>
-                              <option value="Deception">Deception</option>
-                              <option value="History">History</option>
-                              <option value="Insight">Insight</option>
-                              <option value="Intimidation">Intimidation</option>
-                              <option value="Investigation">Investigation</option>
-                              <option value="Medicine">Medicine</option>
-                              <option value="Nature">Nature</option>
-                              <option value="Perception">Perception</option>
-                              <option value="Performance">Performance</option>
-                              <option value="Persuasion">Persuasion</option>
-                              <option value="Religion">Religion</option>
-                              <option value="Sleight of Hand">Sleight of Hand</option>
-                              <option value="Stealth">Stealth</option>
-                              <option value="Survival">Survival</option>
-                            </>
-                          )}
-                          {(opt.type === 'tool' || opt.type === 'weapon') && (
-                            <>
-                              <optgroup label="Tools">
-                                <option value="Thieves' Tools">Thieves' Tools</option>
-                                <option value="Smith's Tools">Smith's Tools</option>
-                                <option value="Tinker's Tools">Tinker's Tools</option>
-                              </optgroup>
-                              <optgroup label="Weapons">
-                                <option value="Longsword">Longsword</option>
-                                <option value="Shortsword">Shortsword</option>
-                                <option value="Greatsword">Greatsword</option>
-                                <option value="Rapier">Rapier</option>
-                              </optgroup>
-                            </>
-                          )}
-                          {opt.type === 'season' && (
-                            <>
-                              <option value="Autumn">Autumn</option>
-                              <option value="Winter">Winter</option>
-                              <option value="Spring">Spring</option>
-                              <option value="Summer">Summer</option>
-                            </>
-                          )}
+                          {restChoiceOptions(opt.type).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
                         </select>
                       </div>
                     ))}

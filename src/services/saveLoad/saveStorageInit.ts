@@ -18,9 +18,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 28/10/2026, 12:52:12
+ * Last Sync: 09/11/2026, 15:15:12
  * Dependents: services/saveLoad/saveLoadCore.ts, services/saveLoadService.ts
- * Imports: 6 files
+ * Imports: 9 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -29,6 +29,7 @@
  */
 // @dependencies-end
 
+import { currentPlaySession, ensurePlaySession, rememberSavedChronicle, isSessionSave, publishSaveNotice, sessionSaveKey, withInactiveChronicle, withSaveMutation } from './playSession';
 import type { GameState } from '../../types';
 import { SafeStorage, logger, safeJSONParse, simpleHash } from '../../utils/core';
 import * as IDBStorage from '../indexedDBStorageService';
@@ -43,6 +44,9 @@ import {
 } from './saveLoadConstants';
 import { getIndexedDbAvailability, setIndexedDbAvailable } from './saveLoadHelpers';
 import { writeEmergencySnapshot } from './emergencySnapshot';
+import {captureResidentPhysicalGameState} from './residentPhysicalCapture';
+import { getSaveSlots, recoverIndexedDbSlotMetadata } from './saveSlotIndex';
+import type { SaveIdentity } from './playSession';
 
 // Tracks whether the one-time localStorage→IndexedDB migration has completed.
 let migrationDone = false;
@@ -84,7 +88,9 @@ async function initializeStorageBackend(): Promise<void> {
   setIndexedDbAvailable(available);
   logger.info('Save storage initialized', { indexedDB: available });
 
-  if (!available) return;
+  await ensurePlaySession();
+  await withSaveMutation(async () => {
+  if (!available) { await recoverEmergencySave(); return; }
   // Check if we've already migrated saves from localStorage.
   if (SafeStorage.getItem(MIGRATION_FLAG_KEY) === 'true') {
     migrationDone = true;
@@ -98,6 +104,11 @@ async function initializeStorageBackend(): Promise<void> {
   if (!migrationDone) {
     await migrateLocalStorageToIndexedDB();
   }
+  // A chronicle payload can survive a lost or stale menu index. Rebuild its
+  // listing from those stored bytes after recovery/migration, without loading
+  // a character, advancing time or reconstructing any campaign state.
+  await recoverIndexedDbSlotMetadata();
+  });
 }
 
 /**
@@ -113,7 +124,7 @@ async function migrateLocalStorageToIndexedDB(): Promise<void> {
       key === DEFAULT_SAVE_SLOT ||
       key === AUTO_SAVE_SLOT ||
       key.startsWith(SLOT_PREFIX) ||
-      key.startsWith(CHECKPOINT_PREFIX)
+      key.startsWith(CHECKPOINT_PREFIX) || (isSessionSave(key) && !key.endsWith('_emergency'))
     );
 
     if (saveKeys.length === 0) {
@@ -152,14 +163,29 @@ async function migrateLocalStorageToIndexedDB(): Promise<void> {
  * Moves the emergency save into IndexedDB and removes it from localStorage.
  */
 async function recoverEmergencySave(): Promise<void> {
+  // Each tab recovers only its own unload record. The original shared backup
+  // remains a legacy recovery source, never a peer session destination.
+  for (const emergencyKey of [EMERGENCY_SAVE_KEY, sessionSaveKey('emergency')]) {
   try {
-    const emergencyData = SafeStorage.getItem(EMERGENCY_SAVE_KEY);
-    if (!emergencyData) return;
+    const emergencyData = SafeStorage.getItem(emergencyKey);
+    if (!emergencyData) continue;
 
     // The emergency save is a full StoredSavePayload JSON string.
     // Parse it just enough to get the slotId so we know where to put it.
-    const parsed = safeJSONParse<{ slotId?: string }>(emergencyData);
+    const parsed = safeJSONParse<{ slotId?: string; identity?: SaveIdentity }>(emergencyData);
     const slotId = parsed?.slotId || AUTO_SAVE_SLOT;
+    if (emergencyKey !== EMERGENCY_SAVE_KEY && slotId !== sessionSaveKey('autosave')) {
+      logger.warn('Kept emergency snapshot with mismatched session destination'); continue;
+    }
+
+    const ownEmergency = emergencyKey !== EMERGENCY_SAVE_KEY;
+    const owner = currentPlaySession()!;
+    if (ownEmergency && (!parsed?.identity || parsed.identity.sessionId !== owner.sessionId
+      || parsed.identity.campaignId !== owner.campaignId
+      || (parsed.identity.contextRevision ?? 0) !== (owner.contextRevision ?? 0))) {
+      publishSaveNotice('Kept an emergency snapshot from an earlier selected moment. The current session was not changed.');
+      continue;
+    }
 
     // A beforeunload snapshot can be written just before an IndexedDB save
     // finishes. Keep the target when it is valid and at least as new; legacy
@@ -169,23 +195,54 @@ async function recoverEmergencySave(): Promise<void> {
       // A damaged modern snapshot is evidence to preserve, not a candidate to
       // overwrite the current save with or silently discard during startup.
       logger.warn('Kept invalid emergency save for diagnosis', { slotId });
-      return;
+      continue;
     }
 
-    const existingData = await IDBStorage.getSave(slotId);
+    // A retained legacy session may still be playing this original record.
+    await withInactiveChronicle(slotId, async () => {
+    const existingData = getIndexedDbAvailability() ? await IDBStorage.getSave(slotId) : SafeStorage.getItem(slotId);
     const existing = inspectSaveTimestamp(existingData);
-    if (existing.valid && existing.timestamp !== null && emergency.timestamp !== null && existing.timestamp >= emergency.timestamp) {
-      clearEmergencyIfCurrent(emergencyData);
+    const existingIdentity = safeJSONParse<{ identity?: SaveIdentity }>(existingData ?? '')?.identity;
+    if (ownEmergency && existing.valid && (!existingIdentity || existingIdentity.sessionId !== owner.sessionId
+      || existingIdentity.campaignId !== owner.campaignId)) {
+      publishSaveNotice('Emergency recovery found a differently owned target. Both original records were retained.'); return;
+    }
+    const existingRevision = existingIdentity?.contextRevision ?? 0;
+    const wantedRevision = owner.contextRevision ?? 0;
+    if (ownEmergency && existing.valid && existingRevision > wantedRevision) {
+      publishSaveNotice('Kept recovery records from different selections without replacing either moment.'); return;
+    }
+    if ((!ownEmergency || existingRevision === wantedRevision) && existing.valid && existing.timestamp !== null && emergency.timestamp !== null && existing.timestamp >= emergency.timestamp) {
+      if (ownEmergency) await selectRecoveredTarget(slotId, existing.timestamp);
+      clearEmergencyIfCurrent(emergencyData, emergencyKey);
       logger.info('Kept newer or equally recent IndexedDB save over emergency snapshot', { slotId });
       return;
     }
 
     // Write to IndexedDB and clean up localStorage.
-    await IDBStorage.putSave(slotId, emergencyData);
-    clearEmergencyIfCurrent(emergencyData);
+    if (getIndexedDbAvailability()) await IDBStorage.putSave(slotId, emergencyData);
+    else SafeStorage.setItem(slotId, emergencyData);
+    if (ownEmergency) await selectRecoveredTarget(slotId, emergency.timestamp);
+    clearEmergencyIfCurrent(emergencyData, emergencyKey);
     logger.info('Recovered emergency save from localStorage', { slotId });
+    });
   } catch (error) {
     logger.error('Failed to recover emergency save', { error });
+    publishSaveNotice('Emergency recovery could not finish. The original emergency snapshot was retained.');
+  }
+  }
+}
+
+/** Recovery may produce a newer owned autosave while Continue still names a
+ * checkpoint. Move only this session's pointer, never the global newest save or
+ * a manual moment saved later in the same explicit load context. */
+async function selectRecoveredTarget(slotId: string, timestamp: number | null): Promise<void> {
+  const own = currentPlaySession()!;
+  const selected = getSaveSlots().find(slot => slot.slotId === own.continueSlotId);
+  if (!selected || selected.sessionId !== own.sessionId || selected.campaignId !== own.campaignId
+    || (selected.contextRevision ?? -1) < (own.contextRevision ?? 0)
+    || (timestamp !== null && timestamp >= selected.lastSaved)) {
+    await rememberSavedChronicle(slotId, false, own);
   }
 }
 
@@ -224,9 +281,9 @@ function inspectSaveTimestamp(raw: string | null): { valid: boolean; timestamp: 
 }
 
 /** An awaited IndexedDB operation must not erase a newer synchronous snapshot. */
-function clearEmergencyIfCurrent(recoveredBytes: string): void {
-  if (SafeStorage.getItem(EMERGENCY_SAVE_KEY) === recoveredBytes) {
-    SafeStorage.removeItem(EMERGENCY_SAVE_KEY);
+function clearEmergencyIfCurrent(recoveredBytes: string, key: string): void {
+  if (SafeStorage.getItem(key) === recoveredBytes) {
+    SafeStorage.removeItem(key);
   }
 }
 
@@ -237,6 +294,13 @@ function clearEmergencyIfCurrent(recoveredBytes: string): void {
  * save is moved to IndexedDB via recoverEmergencySave().
  */
 export function emergencySaveSync(gameState: GameState): void {
-  // Same autosave target and envelope as before; defeat uses a separate owned key.
-  writeEmergencySnapshot(gameState, {slotId: AUTO_SAVE_SLOT, slotName: 'Auto-Save', isAutoSave: true});
+  // This normal unload backup takes the same synchronous physical snapshot
+  // as autosave. Defeat still calls its explicit envelope writer directly.
+  try {
+    const captured=captureResidentPhysicalGameState(gameState);
+    writeEmergencySnapshot(captured, {slotId: sessionSaveKey('autosave'), slotName: 'Auto-Save', isAutoSave: true});
+  } catch(error) {
+    logger.error('Emergency resident capture failed; previous backup kept', {error});
+    publishSaveNotice(error instanceof Error ? error.message + ' Previous backup kept.' : 'Emergency capture failed. Previous backup kept.');
+  }
 }

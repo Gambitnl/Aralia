@@ -2,6 +2,23 @@
  * @file src/hooks/actions/handleSystemAndUi.ts
  * Handles system and UI actions like saving, main menu, and toggling UI panes.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 08/11/2026, 22:55:35
+ * Dependents: hooks/actions/actionHandlers.ts, hooks/useGameActions.ts
+ * Imports: 5 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import React from 'react';
 import { GameState, GamePhase } from '../../types';
 import { AppAction } from '../../state/actionTypes';
@@ -33,7 +50,7 @@ export async function handleSaveGame({
   }
 
   dispatch({ type: 'SET_LOADING', payload: { isLoading: true, message: "Saving your progress..." } });
-  const result = await SaveLoadService.saveGame(gameState);
+  const result = await SaveLoadService.saveGame(gameState, undefined, undefined, {captureLiveResidents:true});
   if (result.success) {
     // agora-f821.63: keep the in-memory counter level with the one just written,
     // so the next save advances instead of rewriting the same dice stream.
@@ -57,7 +74,7 @@ export async function handleGoToMainMenu({
 }: Omit<HandleSystemAndUiProps, 'action'>): Promise<void> {
   addMessage("Returning to Main Menu...", 'system');
   if (!canUseDevTools()) {
-    const result = await SaveLoadService.saveGame(gameState);
+    const result = await SaveLoadService.saveGame(gameState, undefined, undefined, {captureLiveResidents:true});
     if (!result.success) {
       dispatch({ type: 'ADD_NOTIFICATION', payload: { type: 'error', message: "Failed to save game on exit." } });
     } else if (typeof result.diceSaveCounter === 'number') {

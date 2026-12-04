@@ -259,7 +259,7 @@ describe("worldReducer", () => {
 
   it("REVEAL_HIDDEN_SITE records a discovered hidden place (by cell), deduped by id", () => {
     const a = { id: "hp:2", cellId: 34, name: "Cave", kind: "cave" };
-    const b = { id: "hp:5", cellId: 71, name: "Ruins", kind: "ruin" };
+    const b = { id: "hp:2", cellId: 71, name: "Ruins", kind: "ruin" };
     const baseState = createMockGameState({ discoveredHiddenSites: [] });
     const first = worldReducer(baseState, {
       type: "REVEAL_HIDDEN_SITE",
@@ -274,7 +274,7 @@ describe("worldReducer", () => {
     );
     expect(again.discoveredHiddenSites).toBeUndefined();
 
-    // A different id appends.
+    // The same local ID in another cell is a distinct earned place.
     const second = worldReducer(
       { ...baseState, discoveredHiddenSites: [a] },
       { type: "REVEAL_HIDDEN_SITE", payload: b },

@@ -29,9 +29,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 29/10/2026, 09:38:09
+ * Last Sync: 08/11/2026, 05:24:53
  * Dependents: components/layout/AppShell.tsx
- * Imports: 62 files
+ * Imports: 64 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -67,6 +67,7 @@ import { useSeaEncounter } from '../../hooks/useSeaEncounter';
 
 import ErrorBoundary from '../ui/ErrorBoundary';
 import DebugModals from './DebugModals';
+import {requestTerrainSurvey} from '../Worldforge/mapFocusSignal';
 
 // Lazy load heavy/conditional components to improve initial bundle size
 const MapPane = lazy(() => import('../MapPane'));
@@ -85,6 +86,7 @@ const MerchantModal = lazy(() => import('../Trade/MerchantModal'));
 const GameGuideModal = lazy(() => import('../ui/GameGuideModal'));
 const MissingChoiceModal = lazy(() => import('../ui/MissingChoiceModal'));
 const TempleModal = lazy(() => import('../Religion/TempleModal'));
+const DivineFavorPanel = lazy(() => import('../Religion/DivineFavorPanel').then(module => ({ default: module.DivineFavorPanel })));
 // Verified 2026-09-09: DialogueInterface.tsx exports ONLY `export const DialogueInterface` (no default export),
 // so the `.then(module => ({ default: module.DialogueInterface }))` shim below is required and correct.
 // Preserved as a note rather than deleted: if that module ever gains a default export, this shim must be dropped.
@@ -426,6 +428,15 @@ const GameModals: React.FC<GameModalsProps> = ({
                         <ErrorBoundary fallbackMessage="Error displaying the World Map.">
                             <MapPane
                                 groundState={gameState}
+                                onInspectTerrain={(cellId,sourceBurgId)=>{
+                                  // This switches only the inspection surface. The existing
+                                  // cartographer owns measured Region/Local generation and
+                                  // reviewed travel; accepted feet and discoveries stay put.
+                                  requestTerrainSurvey({worldSeed:gameState.worldSeed??0,cellId,sourceBurgId});
+                                  dispatch({type:'SET_MAP_SURFACE',payload:'worldforge'});
+                                  dispatch({type:'SET_WORLD_VIEW_MODE',payload:'atlas'});
+                                  onAction({type:'toggle_map',label:'Inspect terrain'});
+                                }}
                                 getTownBusinessName={(burgId, plotId) => gameState.worldBusinesses?.['biz_burg_' + burgId + '_plot_' + plotId]?.name}
                                 getTownLodging={(burgId, plotId) => [...(gameState.lodgingReservations ?? [])].reverse().find(stay => stay.worldSeed === gameState.worldSeed && stay.burgId === burgId && stay.plotId === plotId)}
                                 getTownBuildingHistory={(burgId, plotId) => gameState.townSim?.[burgId]?.buildingEvents?.[plotId]}
@@ -631,6 +642,7 @@ const GameModals: React.FC<GameModalsProps> = ({
                                 metNpcIds={gameState.metNpcIds}
                                 npcMemory={gameState.npcMemory}
                                 allNpcs={NPCS}
+                                companions={gameState.companions}
                             />
                         </ErrorBoundary>
                     </Suspense>
@@ -722,6 +734,18 @@ const GameModals: React.FC<GameModalsProps> = ({
                             playerGold={gameState.gold}
                             onClose={() => dispatch({ type: 'CLOSE_TEMPLE' })}
                             onAction={onAction}
+                        />
+                    </ErrorBoundary>
+                </Suspense>
+            )}
+
+            {/* Divine Favor / Pantheon Panel */}
+            {gameState.isDivineFavorVisible && (
+                <Suspense key="divine-favor" fallback={<LoadingSpinner />}>
+                    <ErrorBoundary fallbackMessage="Error in Divine Favor Panel.">
+                        <DivineFavorPanel
+                            isOpen={gameState.isDivineFavorVisible}
+                            onClose={() => dispatch({ type: 'TOGGLE_DIVINE_FAVOR' })}
                         />
                     </ErrorBoundary>
                 </Suspense>

@@ -28,6 +28,7 @@ import {
 } from './state/characterCreatorState';
 import { isStepCompleted } from './config/sidebarSteps';
 import { randomizeCreation, seededRng } from './randomizeCreation';
+import { getAgeAdjustmentSummary } from '../../systems/character/characterAssembly';
 
 // ============================================================================
 // Spell Fixtures
@@ -278,5 +279,14 @@ describe('randomizeCreation', () => {
       illegalFeatChoices: 0,
       incompletePriorSteps: 0,
     });
+  });
+
+  it('picks race-appropriate Adult ages with zero unintended stat penalties across seeds', () => {
+    const seeds = Array.from({ length: 30 }, (_, index) => index + 1);
+    for (const seed of seeds) {
+      const state = replayPlan(seed);
+      const raceId = state.selectedRace?.id ?? 'human';
+      expect(getAgeAdjustmentSummary(raceId, state.characterAge)).toBeNull();
+    }
   });
 });

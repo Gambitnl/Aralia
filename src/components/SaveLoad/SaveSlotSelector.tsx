@@ -3,9 +3,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 28/10/2026, 10:33:23
+ * Last Sync: 09/11/2026, 15:15:13
  * Dependents: components/SaveLoad/index.ts
- * Imports: 6 files
+ * Imports: 9 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -14,6 +14,7 @@
  */
 // @dependencies-end
 
+import { CHRONICLE_POLICY, currentPlaySession } from '../../services/saveLoad/playSession';
 import React, { useCallback, useMemo, useState, useEffect, useRef } from 'react';
 import { AUTO_SAVE_SLOT_KEY, SaveSlotSummary, getSlotStorageKey } from '../../services/saveLoadService';
 import { ConfirmationModal } from '../ui/ConfirmationModal';
@@ -68,7 +69,7 @@ const SaveSlotSelector: React.FC<SaveSlotSelectorProps> = ({
   } | null>(null);
 
   const manualSlots = useMemo(
-    () => slots.filter(slot => !slot.isAutoSave),
+    () => slots.filter(slot => !slot.isAutoSave && !slot.isCheckpoint && (!slot.sessionId || slot.sessionId === currentPlaySession()?.sessionId)),
     [slots],
   );
 
@@ -148,6 +149,10 @@ const SaveSlotSelector: React.FC<SaveSlotSelectorProps> = ({
 
   const renderPreview = (slot: SaveSlotSummary) => (
     <div className="text-xs text-gray-300 mt-1">
+      <div>Character: {slot.characterName || 'Unknown legacy character'}</div>
+      <div>Journey: {slot.journeyName || 'Unknown legacy journey'}</div>
+      <div>Session: {slot.sessionId || 'Legacy — unassigned'}</div>
+      <div>Last played: {slot.lastPlayed ? new Date(slot.lastPlayed).toLocaleString() : 'Unknown — protected'}</div>
       <div className="flex items-center justify-between">
         <span>Location</span>
         <span>{slot.locationName || 'Unknown'}</span>
@@ -172,7 +177,7 @@ const SaveSlotSelector: React.FC<SaveSlotSelectorProps> = ({
     >
       <div ref={rootRef} className="flex flex-col h-full text-gray-100">
         <div className="shrink-0 px-6 pt-6 pb-3">
-          <p className="text-sm text-gray-400">Preserve your current state in the archives.</p>
+          <p className="text-sm text-gray-400">{CHRONICLE_POLICY}</p>
           {isSaving && <p role="status" className="mt-2 text-sm text-sky-200">Saving the journey…</p>}
           {saveError && <p role="alert" className="mt-2 text-sm text-red-300">{saveError}</p>}
         </div>
@@ -198,7 +203,7 @@ const SaveSlotSelector: React.FC<SaveSlotSelectorProps> = ({
             >
               <div className="flex items-center justify-between">
                 <span className="text-lg font-semibold text-emerald-200">{slot.slotName}</span>
-                <span className="text-xs text-gray-400">{new Date(slot.lastSaved).toLocaleString()}</span>
+                <span className="text-xs text-gray-400">{slot.lastSaved ? new Date(slot.lastSaved).toLocaleString() : 'Saved time unknown'}</span>
               </div>
               {renderPreview(slot)}
             </button>
@@ -220,7 +225,7 @@ const SaveSlotSelector: React.FC<SaveSlotSelectorProps> = ({
               onClick={() => {
                 const trimmed = newSlotName.trim();
                 if (!trimmed) return;
-                handleSave(trimmed, trimmed);
+                finalizeSave('aralia_rpg_slot_' + crypto.randomUUID(), trimmed);
               }}
               disabled={!newSlotName.trim() || isSavingDisabled}
             >

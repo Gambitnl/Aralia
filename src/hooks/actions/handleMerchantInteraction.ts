@@ -9,9 +9,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 28/10/2026, 19:49:57
+ * Last Sync: 07/11/2026, 04:54:01
  * Dependents: hooks/actions/actionHandlers.ts
- * Imports: 24 files
+ * Imports: 27 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -24,6 +24,9 @@ import React from 'react';
 import { getPartyFundsGp, payPartyFunds } from '../../systems/economy/partyFunds';
 import { isCurrencyItemId } from '../../utils/character/coinPurseUtils';
 import { businessAttendance } from '../../systems/economy/businessAttendance';
+import {businessTradingStock,marketStockAcceptanceError} from '../../systems/economy/businessMarketVisit';
+import { physicalMerchantContactError } from '../../systems/economy/physicalMerchantContact';
+import { settleBusinessTrade } from '../../systems/economy/businessTradeAccounts';
 import { GameState, Action, VillageActionContext, PlayerCharacter, Skill } from '../../types';
 import { AppAction } from '../../state/actionTypes';
 import * as GeminiService from '../../services/geminiService';
@@ -310,7 +313,7 @@ export async function handleOpenDynamicMerchant({
   addGeminiLog,
   generalActionContext,
 }: HandleMerchantInteractionProps): Promise<void> {
-  const payload = action.payload as { merchantType: string; villageContext?: VillageActionContext; buildingId?: string; seedKey?: string; hire?: boolean; initialTab?: 'gossip' };
+  const payload = action.payload as Extract<Action, {type: 'OPEN_DYNAMIC_MERCHANT'}>['payload'];
   const { merchantType, villageContext, buildingId, seedKey, hire } = payload || {};
   if (!merchantType) {
     addMessage("Invalid merchant data.", "system");
@@ -318,6 +321,23 @@ export async function handleOpenDynamicMerchant({
   }
 
   dispatch({ type: 'SET_LOADING', payload: { isLoading: true, message: `Entering ${merchantType}...` } });
+
+  // The 3D contact supplies a transient reader, not a saved permission. Check
+  // it before registry/meeting/stock side effects, and again after attendance's
+  // async source read. Existing map and authored merchants omit this reader.
+  const refuseLostContact = () => {
+    let reason: string | null;
+    try { reason = payload.physicalContactId
+      ? physicalMerchantContactError(payload.physicalContactId, payload.buildingId)
+      : payload.checkPhysicalAccess?.() ?? null; }
+    catch { reason = 'The keeper’s physical location could not be verified.'; }
+    if (!reason) return false;
+    addMessage(reason, 'system');
+    dispatch({type: 'ADD_NOTIFICATION', payload: {type: 'warning', message: reason}});
+    dispatch({type: 'SET_LOADING', payload: {isLoading: false}});
+    return true;
+  };
+  if (refuseLostContact()) return;
 
   // --- NPC Population Logic ---
   // If we have a stable buildingId, we check if an NPC lives here.
@@ -327,7 +347,12 @@ export async function handleOpenDynamicMerchant({
     (typeof (villageContext as VillageActionContext)?.buildingId === 'string' ? (villageContext as VillageActionContext).buildingId : undefined);
 
   const sourceBusiness = resolveMerchantBusiness(gameState, resolvedBuildingId);
-  const availability = sourceBusiness ? await businessAttendance(gameState, sourceBusiness) : undefined;
+  if((payload.stockLocationId||payload.marketVisitId)&&(!sourceBusiness||!payload.physicalContactId)){
+    addMessage('Approach the keeper at the stall before browsing its goods.','system');
+    dispatch({type:'SET_LOADING',payload:{isLoading:false}});return;
+  }
+  const availability = sourceBusiness ? await businessAttendance(gameState, sourceBusiness,payload) : undefined;
+  if (refuseLostContact()) return;
   if (availability && !availability.open) {
     const reason = availability.reason ?? 'This business cannot serve you right now.';
     addMessage(reason, 'system');
@@ -441,7 +466,9 @@ export async function handleOpenDynamicMerchant({
     : undefined;
   if (linkedBusiness && Array.isArray(linkedBusiness.stock)) {
     const regionId = (gameState as { currentRegionId?: string }).currentRegionId;
-    const stockInventory = buildInventoryFromStock(linkedBusiness, gameState.economy, regionId);
+    const stock=businessTradingStock(linkedBusiness,payload,gameState.worldSeed,gameState.gameTime.getTime());
+    if(!stock){addMessage('These goods are not available at this counter.','system');dispatch({type:'SET_LOADING',payload:{isLoading:false}});return;}
+    const stockInventory = buildInventoryFromStock({...linkedBusiness,stock}, gameState.economy, regionId);
     {
       dispatch({
         type: 'OPEN_MERCHANT',
@@ -451,6 +478,9 @@ export async function handleOpenDynamicMerchant({
           // the modal is what makes the UI's Haggle buttons and price display
           // address a real merchant instead of an anonymous shop.
           merchantId: resolvedBuildingId,
+          stockLocationId:payload.stockLocationId,
+          marketVisitId:payload.marketVisitId,
+          ...(payload.physicalContactId ? {physicalContactId: payload.physicalContactId} : {}),
           merchantName,
           inventory: stockInventory,
           // The owned business still passes ordinary attendance and stock checks.
@@ -480,6 +510,8 @@ export async function handleOpenDynamicMerchant({
     gameState.devModelOverride ?? null,
     resolvedSeedKey
   );
+
+  if (refuseLostContact()) return;
 
   addGeminiLog('generateMerchantInventory', inventoryResult.data?.promptSent || inventoryResult.metadata?.promptSent || "", inventoryResult.data?.rawResponse || inventoryResult.metadata?.rawResponse || inventoryResult.error || "");
 
@@ -514,6 +546,7 @@ export async function handleOpenDynamicMerchant({
       type: 'OPEN_MERCHANT',
       payload: {
         merchantId: resolvedBuildingId, // see the stock path above
+        ...(payload.physicalContactId ? {physicalContactId: payload.physicalContactId} : {}),
         merchantName: merchantName,
         inventory: inventory,
         economy: gameState.economy // Prioritize global world state
@@ -556,9 +589,25 @@ export async function handleMerchantAction({
 }: HandleMerchantInteractionProps): Promise<void> {
   const payload = action.payload as import('../../types').MerchantActionPayload;
   const { strategy, transaction, merchantId, priceMultiplier } = payload;
+  // A physical window keeps a reference, never permission to keep serving an
+  // absent keeper. Re-read before and after the awaited attendance source.
+  // Legacy map/authored windows have no physical reference and keep their path.
+  const refuseLostContact = () => {
+    const contactId = gameState.merchantModal?.physicalContactId;
+    if (!contactId) return false;
+    const reason = !gameState.merchantModal.isOpen || gameState.merchantModal.merchantId !== merchantId
+      ? 'This trade does not match the reached keeper. Approach the keeper again.'
+      : physicalMerchantContactError(contactId, merchantId);
+    if (!reason) return false;
+    addMessage(reason, 'system');
+    dispatch({type: 'ADD_NOTIFICATION', payload: {type: 'warning', message: reason}});
+    return true;
+  };
+  if (refuseLostContact()) return;
   // An already-open window cannot keep an absent keeper serving after a shift.
   const sourceBusiness = resolveMerchantBusiness(gameState, merchantId);
-  const availability = sourceBusiness ? await businessAttendance(gameState, sourceBusiness) : undefined;
+  const availability = sourceBusiness ? await businessAttendance(gameState, sourceBusiness,gameState.merchantModal) : undefined;
+  if (refuseLostContact()) return;
   if (availability && !availability.open) {
     const reason = availability.reason ?? 'This business cannot serve you right now.';
     addMessage(reason, 'system');
@@ -694,7 +743,7 @@ export async function handleMerchantAction({
       addMessage('You already own this information. Read the note you purchased.', 'system');
       return;
     }
-    const stockLine = merchantBusiness?.stock?.find(line => line.itemId === item.id);
+    const stockLine = merchantBusiness&&businessTradingStock(merchantBusiness,gameState.merchantModal,gameState.worldSeed,gameState.gameTime.getTime())?.find(line => line.itemId === item.id);
     if (merchantBusiness && !isService && (!stockLine || stockLine.quantity < 1 || !ALL_ITEMS[item.id])) {
       addMessage('That item is no longer in stock. Please browse the shop again.', 'system');
       return;
@@ -713,6 +762,16 @@ export async function handleMerchantAction({
       ? payload.priceMultiplier
       : haggleMultiplier;
     const finalCost = roundToCopper(unitCost * activePriceMultiplier);
+    // Refusal must reach the player before a success message is announced.
+    // The reducer repeats this proposal against its latest state and commits
+    // the account with goods/coin; this preflight grants no trade permission.
+    if (!isService && merchantBusiness && !settleBusinessTrade(merchantBusiness,
+      gameState.generatedNpcs?.[merchantBusiness.ownerId], merchantId, item.id, finalCost, 'sale', gameState.gameTime)) {
+      const reason = 'The shop cannot settle this trade account. No goods or coin have changed hands.';
+      addMessage(reason, 'system');
+      dispatch({type:'ADD_NOTIFICATION',payload:{type:'warning',message:reason}});
+      return;
+    }
     const validation = validateMerchantTransaction('buy', { item, cost: finalCost }, gameState);
     if (validation.valid) {
       // Buy ONE unit for the single-unit price. Stocked items carry a stack
@@ -742,6 +801,17 @@ export async function handleMerchantAction({
     }
     if (selected.type === 'service' && selected.id.startsWith('rumor_')) {
       addMessage('Purchased information is yours to keep; its note cannot be sold back.', 'system');
+      return;
+    }
+    const business = resolveMerchantBusiness(gameState, merchantId);
+    const loadError=business&&marketStockAcceptanceError(business,gameState.merchantModal,itemId,gameState.worldSeed,gameState.gameTime.getTime());
+    if(loadError){addMessage(loadError,'system');dispatch({type:'ADD_NOTIFICATION',payload:{type:'warning',message:loadError}});return;}
+    const retainedGoods = business && (business.stock?.some(line => line.itemId === itemId) || (ALL_ITEMS[itemId] && selected.type !== 'service'));
+    if (business && retainedGoods && !settleBusinessTrade(business, gameState.generatedNpcs?.[business.ownerId],
+      merchantId, itemId, value, 'purchase', gameState.gameTime)) {
+      const reason = 'The shop cannot settle this trade account. No goods or coin have changed hands.';
+      addMessage(reason, 'system');
+      dispatch({type:'ADD_NOTIFICATION',payload:{type:'warning',message:reason}});
       return;
     }
     const validation = validateMerchantTransaction('sell', { itemId, value }, gameState);

@@ -29,8 +29,10 @@ describe('accepted ground service boundary',()=>{
   expect(addMessage).toHaveBeenCalledWith(expect.stringContaining('not at your current position'),'system');
  });
  it('keeps ordinary map inspection available',async()=>{
-  const {result}=setup();await act(async()=>result.current.processAction({type:'toggle_map',label:'Map'}));
-  expect(mocks.handle).toHaveBeenCalledOnce();
+  const {result,dispatch}=setup();await act(async()=>result.current.processAction({type:'toggle_map',label:'Map'}));
+  expect(dispatch).toHaveBeenCalledWith({type:'TOGGLE_MAP_VISIBILITY'});
+  expect(dispatch).toHaveBeenCalledWith({type:'RESET_NPC_INTERACTION_CONTEXT'});
+  expect(mocks.handle).not.toHaveBeenCalled();
  });
  it('allows talking to a proprietor independently placed here without granting their distant shop',async()=>{
   const {result}=setup([{id:'keeper',name:'Traveling keeper'} as NPC]);

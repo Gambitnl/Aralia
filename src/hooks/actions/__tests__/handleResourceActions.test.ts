@@ -14,6 +14,7 @@ import type { GameState } from '../../../types';
 import type { AppAction } from '../../../state/actionTypes';
 import { createInitialJournalState } from '../../../types/journal';
 import type { AddMessageFn } from '../../actions/actionHandlerTypes';
+import { ASTRAL_ELF_DATA } from '../../../data/races/astral_elf';
 
 vi.mock('../../../systems/planar/rest', async () => ({
   ...await vi.importActual<typeof import('../../../systems/planar/rest')>('../../../systems/planar/rest'),
@@ -33,6 +34,18 @@ vi.mock('../handleWorldEvents', () => ({
 }));
 
 describe('authored planar rest eligibility', () => {
+  it('refuses incomplete training before overnight mutations and charges four hours for a complete solo trance', async () => {
+    const dispatch = vi.fn(), addMessage = vi.fn();
+    const state = createMockGameState({party: [createMockPlayerCharacter({id:'olma',hp:9,race:ASTRAL_ELF_DATA})], lastLongRestAt:null});
+    await handleLongRest({gameState:state,dispatch,addMessage,addGeminiLog:vi.fn(),racialRestChoices:{olma:{astral_trance:{skillIds:['survival']}}}});
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(addMessage).toHaveBeenCalledWith(expect.stringContaining('weapon or tool'), 'system');
+    dispatch.mockClear();
+    await handleLongRest({gameState:state,dispatch,addMessage,addGeminiLog:vi.fn(),racialRestChoices:{olma:{astral_trance:{skillIds:['survival'],toolIds:["Cartographer's Tools"]}}}});
+    expect(dispatch).toHaveBeenCalledWith({type:'ADVANCE_TIME',payload:{seconds:4*3600}});
+    expect(addMessage).toHaveBeenCalledWith('Long rest complete after 4 hours.', 'system');
+    expect(state.party[0].skills.some(skill=>skill.id==='survival')).toBe(false);
+  });
   it('refuses an Astral long rest before any overnight mutation', async () => {
     const dispatch = vi.fn(), addMessage = vi.fn();
     const state = createMockGameState({
@@ -160,7 +173,9 @@ describe('handleShortRest', () => {
     const gameTime = new Date(Date.UTC(351, 0, 1, 21, 0, 0));
     const restEndMs = gameTime.getTime() + 8 * 3600 * 1000;
     const state = createMockGameState({
-      party: [createMockPlayerCharacter({ id: 'rest-1', hp: 5, maxHp: 10 })],
+      party: [createMockPlayerCharacter({ id: 'rest-1', hp: 5, maxHp: 10,
+        race: {id:'rest-fixture',name:'Rest fixture',description:'',traits:[],
+          restChoices:[{id:'adaptable',traitName:'Adaptable training',options:[{type:'skill'}]}]} })],
       gameTime,
       journal: {
         ...createInitialJournalState(),

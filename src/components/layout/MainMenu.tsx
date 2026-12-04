@@ -1,3 +1,22 @@
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 09/11/2026, 15:15:13
+ * Dependents: components/screens/MainMenuScreen.tsx
+ * Imports: 9 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
+import { SafeSession } from '../../utils/core';
+import { getContinueSlot } from '../../services/saveLoad/playSession';
+import { expireInactiveChronicles, initializeStorage, refreshSaveSlotIndex } from '../../services/saveLoadService';
 /**
  * @file MainMenu.tsx
  * This component renders the main menu screen for the Aralia RPG.
@@ -17,25 +36,9 @@
  * for Confirm and Cancel below the fold.
  */
 
-// @dependencies-start
-/**
- * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
- *
- * Last Sync: 28/10/2026, 10:33:23
- * Dependents: components/screens/MainMenuScreen.tsx
- * Imports: 8 files
- *
- * MULTI-AGENT SAFETY:
- * If you modify exports/imports, re-run the sync tool to update this header:
- * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
- * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
- */
-// @dependencies-end
-
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { LoadGameModal, SaveSlotSelector } from '../SaveLoad';
-import { deleteSaveGame, getSaveSlots, SaveSlotSummary } from '../../services/saveLoadService';
+import { deleteSaveGame, getSaveSlots, readStoredSavePayload, SaveSlotSummary } from '../../services/saveLoadService';
 import { VersionDisplay } from '../ui/VersionDisplay';
 import { CreditsModal } from '../ui/CreditsModal';
 import { canUseDevTools } from '../../utils/core';
@@ -153,6 +156,7 @@ const MainMenu: React.FC<MainMenuProps> = ({
   onCycleRulesEdition,
   onToggleSaveScum,
 }) => {
+  const [maintenanceMessage, setMaintenanceMessage] = useState(SafeSession.getItem('aralia_rpg_maintenance_notice') ?? '');
   const [isLoadModalOpen, setIsLoadModalOpen] = useState(false);
   const [isSaveModalOpen, setIsSaveModalOpen] = useState(false);
   const [isCreditsOpen, setIsCreditsOpen] = useState(false);
@@ -182,16 +186,29 @@ const MainMenu: React.FC<MainMenuProps> = ({
     return () => window.cancelAnimationFrame(frame);
   }, [pendingConfirm]);
 
-  const refreshSlots = () => {
-    setSaveSlots(getSaveSlots());
-  };
+  const refreshSlots = () => { setSaveSlots(refreshSaveSlotIndex()); };
+  useEffect(() => {
+    let live = true;
+    const maintain = async () => {
+      try {
+        await initializeStorage();
+        const report = await expireInactiveChronicles();
+        if (!live) return;
+        setSaveSlots(getSaveSlots());
+        if (report.expired.length || report.failures.length) setMaintenanceMessage(
+          (report.expired.length ? 'Expired inactive Chronicles: ' + report.expired.join(', ') + '. ' : '')
+          + (report.failures.length ? 'Could not expire: ' + report.failures.join(', ') + '.' : ''));
+      } catch (error) { if (live) setMaintenanceMessage(error instanceof Error ? error.message : 'Save maintenance failed. Existing records are preserved.'); }
+    };
+    void maintain();
+    const timer = window.setInterval(() => { void maintain(); }, 60_000);
+    const changed = () => { if (live) { refreshSlots(); setMaintenanceMessage(SafeSession.getItem('aralia_rpg_maintenance_notice') ?? ''); } };
+    window.addEventListener('storage', changed);
+    window.addEventListener('aralia-saves-changed', changed);
+    return () => { live = false; clearInterval(timer); window.removeEventListener('storage', changed); window.removeEventListener('aralia-saves-changed', changed); };
+  }, []);
 
-  const latestSlot = useMemo(() => {
-    if (saveSlots.length > 0) {
-      return [...saveSlots].sort((a, b) => b.lastSaved - a.lastSaved)[0];
-    }
-    return null;
-  }, [saveSlots]);
+  const latestSlot = useMemo(() => getContinueSlot(saveSlots), [saveSlots]);
 
   const formatTimestamp = (timestamp: number | null): string => {
     if (!timestamp) return '';
@@ -203,7 +220,7 @@ const MainMenu: React.FC<MainMenuProps> = ({
       hour: '2-digit',
       minute: '2-digit',
     }).format(date);
-    return t('main_menu.last_played', { date: formattedDate });
+    return 'Saved ' + formattedDate;
   };
 
   const handleLoadSlot = (slotId?: string) => {
@@ -211,8 +228,27 @@ const MainMenu: React.FC<MainMenuProps> = ({
     setIsLoadModalOpen(false);
   };
 
-  const handleDeleteSlot = (slotId: string) => {
-    deleteSaveGame(slotId);
+  // A recovery copy uses the stored text, before any Load can migrate a world.
+  // Reuse the existing local Blob-download pattern; all journey mutations stay
+  // in the separate Load/Save/Delete owners. No new save or source is admitted.
+  const handleDownloadSlot = async (slotId: string) => {
+    const payload=await readStoredSavePayload(slotId);
+    if(payload===null)throw new Error('This saved moment is no longer available.');
+    const url=URL.createObjectURL(new Blob([payload],{type:'application/json'}));
+    const link=document.createElement('a');
+    try {
+      link.href=url;
+      link.download=slotId.replace(/[^a-z0-9_-]/gi,'_')+'.json';
+      document.body.appendChild(link);
+      link.click();
+    } finally {
+      link.remove();
+      URL.revokeObjectURL(url);
+    }
+  };
+
+  const handleDeleteSlot = async (slotId: string) => {
+    await deleteSaveGame(slotId);
     refreshSlots();
   };
 
@@ -221,7 +257,8 @@ const MainMenu: React.FC<MainMenuProps> = ({
       // Await the wipe before re-reading slots: the save service clears its
       // slot-index cache only after the async IndexedDB wipe finishes, so a
       // synchronous refresh would re-render the menu from stale data.
-      await onClearAllSaves?.();
+      try { await onClearAllSaves?.(); }
+      catch (error) { setMaintenanceMessage(error instanceof Error ? error.message : 'Some session records could not be cleared.'); return; }
       refreshSlots();
     } else if (pendingConfirm === 'abandon') {
       onAbandonRun?.();
@@ -263,12 +300,14 @@ const MainMenu: React.FC<MainMenuProps> = ({
             first viewport readable while the page remains scrollable if more
             options appear later. */}
         <div className="space-y-2 sm:space-y-4">
-          {(hasSaveGame || !!latestSlot) && (
+          {!!latestSlot && (
             <button
               onClick={() => handleLoadSlot(latestSlot?.slotId)}
               className={BTN_SECONDARY}
             >
               {t('main_menu.continue')}
+              <span className="block text-xs text-gray-300">{latestSlot.characterName || latestSlot.slotName} · {latestSlot.journeyName || 'Legacy journey'}</span>
+              <span className="block text-xs text-gray-400">Session {latestSlot.sessionId || 'legacy — explicitly selected'}</span>
               {(latestSlot?.lastSaved || latestSaveTimestamp) && (
                 <span className="block text-xs text-gray-400 mt-1">
                   {formatTimestamp(latestSlot?.lastSaved || latestSaveTimestamp)}
@@ -336,7 +375,12 @@ const MainMenu: React.FC<MainMenuProps> = ({
             </>
           )}
           <button
-            onClick={() => setIsSaveModalOpen(true)}
+            onClick={() => {
+              // Recovery may add an older chronicle without changing the
+              // newest timestamp. Read the service again when opening a list.
+              refreshSlots();
+              setIsSaveModalOpen(true);
+            }}
             disabled={!onSaveGame}
             className={btnSecondary(!onSaveGame)}
             title={onSaveGame ? t('main_menu.save_to_slot') : 'Chronicle Journey is unavailable until a run is active.'}
@@ -365,7 +409,7 @@ const MainMenu: React.FC<MainMenuProps> = ({
             </>
           )}
           <button
-            onClick={() => setIsLoadModalOpen(true)}
+            onClick={() => { refreshSlots(); setIsLoadModalOpen(true); }}
             disabled={!hasSaveGame && saveSlots.length === 0}
             className={btnSecondary(!hasSaveGame && saveSlots.length === 0)}
             title={hasSaveGame || saveSlots.length > 0 ? t('main_menu.load_game') : t('main_menu.load_game_empty_title')}
@@ -393,7 +437,7 @@ const MainMenu: React.FC<MainMenuProps> = ({
           {(hasSaveGame || saveSlots.length > 0) && (
             pendingConfirm === 'wipe' ? (
               <div ref={pendingConfirmRef} data-testid="main-menu-wipe-confirm" className="w-full scroll-mb-4 rounded-lg bg-gray-700 p-3 space-y-2">
-                <p className="text-sm text-red-300 text-center">{t('main_menu.clear_save_confirm')}</p>
+                <p className="text-sm text-red-300 text-center">{'Clear only this session’s saves? Chronicles supporting another active session remain protected.'}</p>
                 <div className="flex gap-2">
                   <button onClick={handleConfirm} className="min-h-11 flex-1 rounded-lg bg-red-700 px-3 py-2 text-sm font-bold text-red-50 transition-colors hover:bg-red-600">Confirm</button>
                   <button onClick={() => setPendingConfirm(null)} className="min-h-11 flex-1 rounded-lg bg-slate-600 px-3 py-2 text-sm font-bold text-gray-100 transition-colors hover:bg-slate-500">Cancel</button>
@@ -404,7 +448,7 @@ const MainMenu: React.FC<MainMenuProps> = ({
                 onClick={() => setPendingConfirm('wipe')}
                 className={BTN_DANGER}
               >
-                {t('main_menu.clear_save')}
+                Clear This Session’s Saves
               </button>
             )
           )}
@@ -445,12 +489,15 @@ const MainMenu: React.FC<MainMenuProps> = ({
           slots={saveSlots}
           onLoadSlot={handleLoadSlot}
           onDeleteSlot={handleDeleteSlot}
+          onDownloadSlot={handleDownloadSlot}
+          maintenanceMessage={maintenanceMessage}
           onClose={() => setIsLoadModalOpen(false)}
         />
       )}
 
       <CreditsModal isOpen={isCreditsOpen} onClose={() => setIsCreditsOpen(false)} />
 
+      {maintenanceMessage && <p role="status" className="mt-3 max-w-lg text-sm text-amber-200">{maintenanceMessage}</p>}
       <VersionDisplay position="main-menu" />
     </main>
   );

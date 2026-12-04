@@ -91,8 +91,9 @@ const TrollSVG: React.FC<{ isEating?: boolean; isPooping?: boolean }> = ({ isEat
             animate={{ scale: isEating ? [1, 1.3, 1] : 1 }}
             transition={{ duration: 0.2 }}
         />
-        {/* Mouth */}
+        {/* Mouth: explicit initial path prevents framer-motion from animating from undefined on mount */}
         <motion.path
+            initial={{ d: "M 24 38 Q 32 44 40 38" }}
             d={isEating
                 ? "M 22 40 Q 32 52 42 40" // Open wide
                 : "M 24 38 Q 32 44 40 38" // Content smile

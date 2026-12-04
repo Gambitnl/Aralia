@@ -90,7 +90,8 @@ const DebugModals: React.FC<DebugModalsProps> = ({
                 </div>
             )}
 
-            {/* Agent-sim live dev overlay (dev mode, in-game only) — demo burg on the game clock. */}
+            {/* Resident inspector reads the mounted town and dated physical owner;
+                its separate timetable preview cannot move a person or the game clock. */}
             {/* Developer inspectors stay available during ordinary exploration, but
                 disappear while a conversation owns the lower-right interaction area.
                 Their fixed buttons otherwise sit over the player's Send button and make

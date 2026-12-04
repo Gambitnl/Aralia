@@ -14,6 +14,7 @@ import ReactDOM from 'react-dom/client';
 import './src/index.css';
 // Root App component - contains all game logic and UI (next execution point: src/App.tsx)
 import App from './src/App';
+import { ReactRenderBoundary } from './src/devtools/perf/reactRenderProbe';
 
 // Find the <div id="root"></div> element from index.html where React will mount
 const rootElement = document.getElementById('root');
@@ -31,6 +32,6 @@ const root = ReactDOM.createRoot(rootElement);
 // Note: StrictMode only runs in development, not production builds
 root.render(
   <React.StrictMode>
-    <App />
+    <ReactRenderBoundary id="app-root"><App /></ReactRenderBoundary>
   </React.StrictMode>,
 );

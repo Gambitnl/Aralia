@@ -41,6 +41,8 @@ describe('useAutoSave checkpoint tiers', () => {
     vi.useRealTimers();
   });
 
+  // Every normal recovery horizon requests synchronous live resident capture;
+  // exact options also prevent accidentally reverting to a lagging state-only save.
   it('writes the one-minute checkpoint when its recovery horizon becomes due', async () => {
     renderHook(() => useAutoSave(playingState(), true));
 
@@ -52,7 +54,7 @@ describe('useAutoSave checkpoint tiers', () => {
       expect.objectContaining({ phase: GamePhase.PLAYING }),
       'aralia_rpg_checkpoint_1min',
       undefined,
-      { displayName: '1 Minute Checkpoint' },
+      { displayName: '1 Minute Checkpoint', captureLiveResidents: true },
     );
     expect(saveGameMock).not.toHaveBeenCalledWith(
       expect.anything(),
@@ -76,7 +78,7 @@ describe('useAutoSave checkpoint tiers', () => {
       const tierWrites = saveGameMock.mock.calls.filter(([, slotId]) => slotId === tier.slotKey);
       expect(tierWrites).toHaveLength(Math.floor(3_600 / tier.intervalSeconds));
       expect(tierWrites.every(([, slotId]) => slotId === tier.slotKey)).toBe(true);
-      expect(tierWrites.at(-1)?.[3]).toEqual({ displayName: tier.displayLabel });
+      expect(tierWrites.at(-1)?.[3]).toEqual({ displayName: tier.displayLabel, captureLiveResidents: true });
     }
   });
 
@@ -129,10 +131,10 @@ describe('useAutoSave checkpoint tiers', () => {
     );
     expect(rollingWrites).toHaveLength(4);
     expect(rollingWrites.map(([, , , options]) => options)).toEqual([
-      { displayName: 'Auto-Save', isAutoSave: true },
-      { displayName: 'Auto-Save', isAutoSave: true },
-      { displayName: 'Auto-Save', isAutoSave: true },
-      { displayName: 'Auto-Save', isAutoSave: true },
+      { displayName: 'Auto-Save', isAutoSave: true, captureLiveResidents: true },
+      { displayName: 'Auto-Save', isAutoSave: true, captureLiveResidents: true },
+      { displayName: 'Auto-Save', isAutoSave: true, captureLiveResidents: true },
+      { displayName: 'Auto-Save', isAutoSave: true, captureLiveResidents: true },
     ]);
     expect(rollingWrites.at(-1)?.[0]).toEqual(expect.objectContaining({ gameTime: new Date(30_000) }));
   });
@@ -163,7 +165,7 @@ describe('useAutoSave checkpoint tiers', () => {
       expect.objectContaining({ phase: GamePhase.COMBAT }),
       SaveLoadService.AUTO_SAVE_SLOT_KEY,
       undefined,
-      { displayName: 'Pre-Combat Checkpoint', isAutoSave: true },
+      { displayName: 'Pre-Combat Checkpoint', isAutoSave: true, captureLiveResidents: true },
     );
 
     await act(async () => {
@@ -188,5 +190,46 @@ describe('useAutoSave checkpoint tiers', () => {
     });
 
     expect(saveGameMock).not.toHaveBeenCalled();
+  });
+
+  it('waits until the opening situation gate finishes before auto-saving', async () => {
+    let state = {
+      ...playingState(),
+      gameEntry: {
+        status: 'generating' as const,
+        situation: null,
+        sceneImage: { status: 'idle' as const, url: null, error: null },
+        error: null,
+      },
+    };
+    const { rerender } = renderHook(() => useAutoSave(state, true));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(saveGameMock).not.toHaveBeenCalled();
+
+    state = {
+      ...state,
+      gameEntry: { ...state.gameEntry, status: 'model-unavailable' as const, error: 'offline' },
+    };
+    rerender();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(saveGameMock).not.toHaveBeenCalled();
+
+    // Once the player skips or enters the world, normal auto-saving begins.
+    state = {
+      ...state,
+      gameEntry: { ...state.gameEntry, status: 'idle' as const, error: null },
+    };
+    rerender();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(saveGameMock).toHaveBeenCalledTimes(1);
   });
 });

@@ -20,9 +20,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 02/11/2026, 18:02:39
+ * Last Sync: 09/11/2026, 19:34:18
  * Dependents: services/saveLoadService.ts
- * Imports: 18 files
+ * Imports: 21 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -31,7 +31,9 @@
  */
 // @dependencies-end
 
+import { adoptLoadedChronicle, anotherSessionUsesChronicle, beginNewPlayCampaign, confirmedPlaySession, createSaveIdentity, currentPlaySession, ensurePlaySession, getContinueSlot, isChronicleExpired, isSessionSave, matchesPlayContext, ownsSessionSave, playedAt, PLAYED_PREFIX, publishSaveNotice, releaseSupportingChronicle, rememberSavedChronicle, sessionSaveKey, withChronicleRead, withInactiveChronicle, withSaveMutation } from './playSession';
 import { GameState, GamePhase } from '../../types';
+import {captureResidentPhysicalGameState,ResidentPhysicalCaptureError} from './residentPhysicalCapture';
 import { needsHistoricalTownLoad } from '../../systems/worldforge/town/historicalTownLoadContract';
 import { requireTerrainSourceRevision } from '../../systems/worldforge/region/terrainSource';
 import { buildHitPointDicePools, normalizeClassLevels } from '../../utils/character';
@@ -93,14 +95,64 @@ import {
  * @param {string} [slotName=DEFAULT_SAVE_SLOT] - The name of the save slot.
  * @returns {Promise<SaveLoadResult>} Result object with success status and message.
  */
+/** Every writer joins the same origin lock, while its recovery keys belong only
+ * to its own play session. Snapshot capture still happens before any async wait. */
 export async function saveGame(
+  gameState: GameState, slotName: string = DEFAULT_SAVE_SLOT,
+  notify?: NotifyFn, options?: SaveGameOptions,
+): Promise<SaveLoadResult> {
+  try {
+    const requestedSession = confirmedPlaySession();
+    if (options?.captureLiveResidents) gameState = captureResidentPhysicalGameState(gameState, true);
+    await waitForStorageInitialization();
+    const established = await ensurePlaySession();
+    const expected = requestedSession ?? established;
+    const recovery = slotName === AUTO_SAVE_SLOT || options?.isAutoSave;
+    const key = recovery ? sessionSaveKey('autosave')
+      : slotName.startsWith(CHECKPOINT_PREFIX) ? sessionSaveKey(slotName.slice('aralia_rpg_'.length))
+      : slotName === DEFAULT_SAVE_SLOT ? 'aralia_rpg_slot_' + crypto.randomUUID() : resolveSlotKey(slotName);
+    if (isSessionSave(key) && !ownsSessionSave(key)) throw new Error('This recovery record belongs to another session.');
+    return await withSaveMutation(async () => {
+      if (!matchesPlayContext(expected))
+        throw new Error('The previous session changed before its save could commit. Its records are preserved.');
+      const current = getSaveSlots().find(slot => slot.slotId === key);
+      if (current?.sessionId && current.sessionId !== currentPlaySession()?.sessionId)
+        throw new Error('This save belongs to another session. Create a new Chronicle instead.');
+      if (current && key === currentPlaySession()?.sourceChronicleId && await anotherSessionUsesChronicle(key))
+        throw new Error('Another active session uses this Chronicle. Create a new entry instead.');
+      if (current && key !== currentPlaySession()?.sourceChronicleId) {
+        const available = await withInactiveChronicle(key, async () => true);
+        if (!available) throw new Error('An active session protects this Chronicle. Create a new entry instead.');
+      }
+      if (!matchesPlayContext(expected)) throw new Error('The selected play context changed before this save could commit.');
+      const result = await saveGameUnlocked(gameState, key, undefined,
+        { ...options, displayName: options?.displayName ?? (slotName === DEFAULT_SAVE_SLOT ? 'Chronicle — ' + (gameState.party?.[0]?.name ?? 'Journey') : slotName), captureLiveResidents: false });
+      if (result.success) await rememberSavedChronicle(key, !isSessionSave(key) && !recovery && !key.includes('_checkpoint_'), expected);
+      notify?.({ message: result.message ?? 'Save failed.', type: result.success ? 'success' : 'error' });
+      return result;
+    });
+  } catch (error) {
+    const message = error instanceof DOMException && error.name === 'QuotaExceededError'
+      ? 'Failed to save: browser storage is full. Existing saves are preserved.'
+      : error instanceof Error ? error.message : 'The journey could not be saved. Existing saves are preserved.';
+    notify?.({ message, type: 'error' });
+    return { success: false, message };
+  }
+}
+
+async function saveGameUnlocked(
   gameState: GameState,
   slotName: string = DEFAULT_SAVE_SLOT,
   notify?: NotifyFn,
   options?: SaveGameOptions,
 ): Promise<SaveLoadResult> {
   try {
-    await waitForStorageInitialization();
+    // Freeze the current committed journey and accepted resident receipts
+    // before storage can yield to another movement frame. Explicit snapshots
+    // keep their supplied state and never borrow a live campaign.
+    if(options?.captureLiveResidents)gameState=captureResidentPhysicalGameState(gameState,true);
+    // The public writer awaited startup before taking the mutation lock.
+    // Awaiting a new maintenance pass here could deadlock against our own lock.
     // Sanitization: create a clean copy where transient flags (isLoading, isError)
     // are reset. We don't want to load into a broken state.
     // agora-f821.63: every save advances the campaign's dice counter. With
@@ -143,13 +195,16 @@ export async function saveGame(
     const checksum = simpleHash(serializedStateForHash);
 
     // Mark checkpoint slots so the UI can distinguish them from manual saves.
-    const isCheckpoint = storageKey.startsWith(CHECKPOINT_PREFIX);
+    const isCheckpoint = storageKey.startsWith(CHECKPOINT_PREFIX) || (isSessionSave(storageKey) && storageKey.includes('_checkpoint_'));
 
+    const identity = createSaveIdentity(stateToSave);
     const payload: StoredSavePayload = {
+      identity,
+      sourceChronicleId: currentPlaySession()?.sourceChronicleId,
       version: SAVE_GAME_VERSION,
       slotId: storageKey,
       slotName: slotLabel,
-      isAutoSave: options?.isAutoSave || storageKey === AUTO_SAVE_SLOT || isCheckpoint,
+      isAutoSave: options?.isAutoSave || storageKey === AUTO_SAVE_SLOT || storageKey.endsWith('_autosave') || isCheckpoint,
       thumbnail: options?.thumbnail,
       preview: extractPreview(stateToSave, playtimeSeconds),
       state: stateToSave,
@@ -167,7 +222,8 @@ export async function saveGame(
 
     // Slot metadata always goes to localStorage for fast synchronous reads.
     // The Load/Save UI reads metadata on render and can't await IndexedDB.
-    upsertSlotMetadata({
+    const indexPersisted = upsertSlotMetadata({
+      ...identity,
       slotId: storageKey,
       slotName: slotLabel,
       lastSaved: stateToSave.saveTimestamp!,
@@ -189,11 +245,22 @@ export async function saveGame(
       timestamp: new Date(stateToSave.saveTimestamp!).toISOString()
     });
 
-    const result = { success: true, message: "Game saved successfully.", diceSaveCounter } as const;
-    notify?.({ message: result.message, type: 'success' });
+    const message = indexPersisted ? 'Game saved successfully.'
+      : 'The save payload is safely stored, but browser storage could not retain its menu listing. Startup can recover the listing from the payload.';
+    if (!indexPersisted) publishSaveNotice(message);
+    // A durable payload with a failed listing is a partial failure. Keep those
+    // bytes recoverable, but do not let normal callers announce Game Saved or
+    // close the chooser as if every required storage write succeeded.
+    const result = { success: indexPersisted, message, diceSaveCounter } as const;
+    notify?.({ message: result.message, type: result.success ? 'success' : 'error' });
     return result;
   } catch (error) {
     logger.error("Error saving game", { error, slotName });
+    if(error instanceof ResidentPhysicalCaptureError){
+      const failure={success:false,message:error.message} as const;
+      notify?.({message:failure.message,type:'error'});
+      return failure;
+    }
 
     // Handle potential errors like storage being full
     if (error instanceof DOMException && (error.name === 'QuotaExceededError' || error.code === 22)) {
@@ -208,12 +275,41 @@ export async function saveGame(
   }
 }
 
+/** Read the stored text for a backup before loading an unknown or old source.
+ * Do not hydrate, validate/rewrite, capture live residents or advance dice here.
+ * Even malformed/empty primary text is original evidence. Only an absent primary
+ * permits the existing legacy-store fallback; a failed read must stay a failure.
+ */
+export async function readStoredSavePayload(slotName:string):Promise<string|null> {
+  await waitForStorageInitialization();
+  const storageKey=resolveSlotKey(slotName);
+  if(isUsingIndexedDB()){
+    const primary=await IDBStorage.getSave(storageKey);
+    if(primary!==null)return primary;
+  }
+  return SafeStorage.getItem(storageKey);
+}
+
 /**
  * Loads game state from Local Storage.
  * @param {string} [slotName=DEFAULT_SAVE_SLOT] - The name of the save slot.
  * @returns {Promise<SaveLoadResult>} Result object with success status, message, and loaded data.
  */
-export async function loadGame(slotName: string = DEFAULT_SAVE_SLOT, notify?: NotifyFn): Promise<SaveLoadResult> {
+export async function loadGame(slotName?: string, notify?: NotifyFn): Promise<SaveLoadResult> {
+  try {
+    await waitForStorageInitialization();
+    await ensurePlaySession();
+    const key = slotName ?? getContinueSlot(getSaveSlots())?.slotId;
+    if (!key) return { success: false, message: 'Choose a Chronicle or session in Resume Journey.' };
+    return await withChronicleRead(resolveSlotKey(key), () => loadGameUnlocked(key, notify));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'The saved journey could not be read.';
+    notify?.({ message, type: 'error' });
+    return { success: false, message };
+  }
+}
+
+async function loadGameUnlocked(slotName: string, notify?: NotifyFn): Promise<SaveLoadResult> {
   try {
     // Unknown storage is still starting, not a decision to use a legacy save.
     // Wait before selecting the payload so fast Continue preserves the journey.
@@ -356,9 +452,13 @@ export async function loadGame(slotName: string = DEFAULT_SAVE_SLOT, notify?: No
     // Dungeon expedition saves are keyed by the canonical entrance id. Legacy saves become an
     // empty ledger; malformed cross-key receipts are dropped rather than attaching progress to a
     // different world site. Completed receipts also heal the older ecology cleared-path list.
-    loadedState.dungeonExpeditions = normalizeDungeonExpeditionLedger(
-      loadedState.dungeonExpeditions,
-    );
+    try {
+      loadedState.dungeonExpeditions = normalizeDungeonExpeditionLedger(loadedState.dungeonExpeditions);
+    } catch {
+      const message = 'The saved dungeon source cannot be read by this version. Your Chronicle and discoveries are unchanged; no replacement dungeon has been loaded.';
+      notify?.({message, type: 'warning'});
+      return {success: false, message};
+    }
     const completedDungeonPaths = Object.values(loadedState.dungeonExpeditions)
       .filter((expedition) => expedition.completion === 'completed')
       .map((expedition) => expedition.identity.seedPath);
@@ -401,6 +501,16 @@ export async function loadGame(slotName: string = DEFAULT_SAVE_SLOT, notify?: No
         return failure;
       }
     }
+    // Dungeon source admission runs after the town source is prepared but before dice/session
+    // adoption. A known square alone cannot authorize replacing the rest of an explored dungeon.
+    if (loadedState.phase !== GamePhase.GAME_OVER && Object.keys(loadedState.dungeonExpeditions ?? {}).length) {
+      const {dungeonLoadSourceError} = await import('../../systems/worldforge/dungeon/world/dungeonLoadAdmission');
+      const message = dungeonLoadSourceError(loadedState);
+      if (message) {
+        notify?.({message, type: 'warning'});
+        return {success: false, message};
+      }
+    }
     // Ensure new rest pacing fields exist when loading older saves.
     const restTrackerSeedTime = loadedState.gameTime instanceof Date
       ? loadedState.gameTime
@@ -416,17 +526,11 @@ export async function loadGame(slotName: string = DEFAULT_SAVE_SLOT, notify?: No
     // call does nothing and the log keeps its clock seed.
     applyCampaignDiceStream(loadedState);
 
-    upsertSlotMetadata({
-      slotId: storageKey,
-      slotName: (parsedData as StoredSavePayload).slotName || storageKey,
-      lastSaved: loadedState.saveTimestamp || Date.now(),
-      isAutoSave: (parsedData as StoredSavePayload).isAutoSave,
-      isCheckpoint: storageKey.startsWith(CHECKPOINT_PREFIX),
-      thumbnail: (parsedData as StoredSavePayload).thumbnail,
-      locationName: (parsedData as StoredSavePayload).preview?.locationName,
-      partyLevel: (parsedData as StoredSavePayload).preview?.partyLevel,
-      playtimeSeconds: (parsedData as StoredSavePayload).preview?.playtimeSeconds,
-    });
+    await adoptLoadedChronicle(storageKey, parsedData as StoredSavePayload, loadedState);
+    // Loading does not rewrite the shared listing or old payload. Startup
+    // recovers verified IDB envelopes and local listing reads merge legacy saves.
+    // Waiting for an index write here would deadlock a pending emergency save.
+
 
     logger.info("Game loaded", {
       slotId: storageKey,
@@ -440,7 +544,9 @@ export async function loadGame(slotName: string = DEFAULT_SAVE_SLOT, notify?: No
     return result;
   } catch (error) {
     logger.error("Error loading game", { error });
-    const failure = { success: false, message: "Failed to load game. Data corrupted." } as const;
+    const failure = { success: false, message: error instanceof DOMException && error.name === 'QuotaExceededError'
+      ? 'Cannot resume: browser session storage is full. Stored Chronicles are preserved.'
+      : 'Failed to load game. Data corrupted.' } as const;
     notify?.({ message: failure.message, type: 'error' });
     return failure;
   }
@@ -475,7 +581,7 @@ export function getLatestSaveTimestamp(slotName: string = DEFAULT_SAVE_SLOT): nu
     if (slots.length === 0) return null;
 
     if (slotName === DEFAULT_SAVE_SLOT) {
-      return slots.sort((a, b) => b.lastSaved - a.lastSaved)[0]?.lastSaved ?? null;
+      return getContinueSlot(slots)?.lastSaved ?? null;
     }
 
     const storageKey = resolveSlotKey(slotName);
@@ -490,51 +596,69 @@ export function getLatestSaveTimestamp(slotName: string = DEFAULT_SAVE_SLOT): nu
  * Deletes a save game from the specified slot.
  * @param {string} [slotName=DEFAULT_SAVE_SLOT] - The name of the save slot to delete.
  */
+/** Deletion is refused for every active source and for peer recovery lanes. */
 export async function deleteSaveGame(slotName: string = DEFAULT_SAVE_SLOT): Promise<void> {
-  try {
-    const storageKey = resolveSlotKey(slotName);
-    // Delete from both IndexedDB and localStorage to cover all cases
-    // (migrated saves, emergency saves, fallback-mode saves).
-    if (isUsingIndexedDB()) {
-      await IDBStorage.deleteSave(storageKey);
+  await waitForStorageInitialization();
+  await ensurePlaySession();
+  const storageKey = resolveSlotKey(slotName);
+  if (isSessionSave(storageKey) && !ownsSessionSave(storageKey)) throw new Error('Another session owns this recovery record.');
+  await withSaveMutation(async () => {
+    const removed = await withInactiveChronicle(storageKey, async () => {
+      if (isUsingIndexedDB()) await IDBStorage.deleteSave(storageKey);
+      localStorage.removeItem(storageKey);
+      localStorage.removeItem(PLAYED_PREFIX + storageKey);
+      removeSlotMetadata(storageKey);
+      return true;
+    });
+    if (!removed) throw new Error('An active session protects this Chronicle.');
+  });
+}
+
+/** Expiration never infers play from a saved timestamp. Unknown legacy dates
+ * stay indefinitely. The date is re-read under the active-source/deletion lock. */
+export async function expireInactiveChronicles(now = Date.now()): Promise<{ expired: string[]; failures: string[] }> {
+  await waitForStorageInitialization();
+  const report = { expired: [] as string[], failures: [] as string[] };
+  await withSaveMutation(async () => {
+    for (const slot of getSaveSlots()) {
+      if (slot.isAutoSave || slot.isCheckpoint || isSessionSave(slot.slotId)) continue;
+      try {
+        await withInactiveChronicle(slot.slotId, async () => {
+          if (!isChronicleExpired(playedAt(slot.slotId) ?? slot.lastPlayed, now)) return;
+          if (isUsingIndexedDB()) await IDBStorage.deleteSave(slot.slotId);
+          localStorage.removeItem(slot.slotId);
+          localStorage.removeItem(PLAYED_PREFIX + slot.slotId);
+          removeSlotMetadata(slot.slotId);
+          report.expired.push(slot.slotName);
+        });
+      } catch { report.failures.push(slot.slotName); }
     }
-    SafeStorage.removeItem(storageKey);
-    removeSlotMetadata(storageKey);
-    logger.info("Save game deleted", { slotId: storageKey });
-  } catch (error) {
-    logger.error("Error deleting save game", { error });
-  }
+  });
+  return report;
 }
 
 /**
- * Deletes ALL save games and clears the metadata index.
+ * Clears only the current session's saves, retaining peer records and active sources.
  */
 export async function clearAllSaves(): Promise<void> {
-  try {
-    const slots = getSaveSlots();
-    for (const slot of slots) {
-      SafeStorage.removeItem(slot.slotId);
+  await waitForStorageInitialization();
+  const previous = await ensurePlaySession();
+  // Rotate the writer first. An already queued save from the cleared session
+  // must fail its identity check rather than recreate a just-deleted record.
+  await beginNewPlayCampaign();
+  const protectedNames: string[] = [];
+  await withSaveMutation(async () => {
+    for (const slot of getSaveSlots()) {
+      if (slot.sessionId !== previous.sessionId) continue;
+      const removed = await withInactiveChronicle(slot.slotId, async () => {
+        if (isUsingIndexedDB()) await IDBStorage.deleteSave(slot.slotId);
+        localStorage.removeItem(slot.slotId);
+        localStorage.removeItem(PLAYED_PREFIX + slot.slotId);
+        removeSlotMetadata(slot.slotId);
+        return true;
+      });
+      if (!removed) protectedNames.push(slot.slotName);
     }
-    // Also ensure legacy slots are cleared from localStorage
-    SafeStorage.removeItem(DEFAULT_SAVE_SLOT);
-    SafeStorage.removeItem(AUTO_SAVE_SLOT);
-    SafeStorage.removeItem(EMERGENCY_SAVE_KEY);
-    // Clear checkpoint slots from localStorage too
-    for (const tier of CHECKPOINT_TIERS) {
-      SafeStorage.removeItem(tier.slotKey);
-    }
-
-    // Wipe all saves from IndexedDB
-    if (isUsingIndexedDB()) {
-      await IDBStorage.clearAllSaves();
-    }
-    
-    SafeStorage.removeItem(SLOT_INDEX_KEY);
-    SafeSession.removeItem(SESSION_CACHE_KEY);
-    clearSlotIndexCache();
-    
-    logger.info("All save games cleared");
-  } catch (error) {
-    logger.error("Error clearing all save games", { error });
-  }
+  });
+  if (protectedNames.length) throw new Error('Retained Chronicles supporting another active session: ' + protectedNames.join(', '));
 }

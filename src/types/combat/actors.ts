@@ -423,6 +423,12 @@ export interface CombatCharacter {
     followDistance?: number;
     hoverHeight?: number;
     carriedWeightPounds?: number;
+    /** 5e variant encumbrance tier for this combatant (none/light/medium/heavy).
+     *  Precomputed from the source character's carrying capacity and carried
+     *  weight at combat-build time (reuse getCharacterEncumbrance; do not add a
+     *  second capacity formula). Absent for monsters and unencumbered actors.
+     *  Movement speed factor application is gated on Remy's ruling (BLOCKER 1). */
+    encumbranceLevel?: 'none' | 'light' | 'medium' | 'heavy';
     telepathyRange?: number;
     sharedSenses?: boolean;
     sharedSensesCost?: "action" | "bonus_action" | "free" | "none";

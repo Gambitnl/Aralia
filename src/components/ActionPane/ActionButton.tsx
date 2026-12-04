@@ -1,3 +1,19 @@
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 09/11/2026, 16:20:45
+ * Dependents: components/ActionPane/SystemMenu.tsx, components/ActionPane/index.tsx
+ * Imports: 2 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import React from 'react';
 import { motion, type MotionProps } from 'framer-motion';
 import { Action } from '../../types';
@@ -110,9 +126,11 @@ export const ActionButton: React.FC<ActionButtonProps> = ({
     whileTap: { scale: 0.95 },
   };
 
+  // Save retention reads action semantics, never localized button labels.
   return (
     <motion.button
       {...motionProps}
+      data-action-type={action.type}
       onClick={handleClick}
       disabled={disabled}
       className={`${baseClasses} ${colorClasses} ${className}`}

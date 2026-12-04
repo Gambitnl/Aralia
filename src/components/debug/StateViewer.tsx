@@ -13,7 +13,10 @@ interface StateViewerProps {
 
 const StateViewer: React.FC<StateViewerProps> = ({ state }) => {
   const [isOpen, setIsOpen] = useState(false);
-  const [selectedPath, setSelectedPath] = useState<string>('');
+  // Opening a large campaign at root can freeze the inspector before a path
+  // can be selected. Keep accepted feet as the default; Clear browses field
+  // names without reading their values. Exact custom paths and presets remain.
+  const [selectedPath, setSelectedPath] = useState<string>('playerGroundPos');
 
   const getValueAtPath = (obj: unknown, path: string): unknown => {
     if (!path) return obj;
@@ -41,7 +44,8 @@ const StateViewer: React.FC<StateViewerProps> = ({ state }) => {
     { label: 'Generated NPCs', path: 'generatedNpcs' },
   ];
 
-  const currentValue = getValueAtPath(state, selectedPath);
+  const currentValue = selectedPath ? getValueAtPath(state, selectedPath) : undefined;
+  const rootFields = !selectedPath ? Object.keys(state).sort() : [];
 
   return (
     <div className="mt-4 pt-4 border-t border-gray-600">
@@ -78,6 +82,7 @@ const StateViewer: React.FC<StateViewerProps> = ({ state }) => {
           <div className="flex gap-2">
             <input
               type="text"
+              aria-label="State path"
               value={selectedPath}
               onChange={(e) => setSelectedPath(e.target.value)}
               placeholder="state.path (e.g., npcMemory.merchant_1)"
@@ -96,19 +101,28 @@ const StateViewer: React.FC<StateViewerProps> = ({ state }) => {
             <div className="text-xs text-gray-500 mb-2">
               Path: <span className="text-sky-400">{selectedPath || 'root'}</span>
             </div>
-            <pre className="text-xs text-green-400 font-mono whitespace-pre-wrap break-all">
+            {selectedPath ? <pre className="text-xs text-green-400 font-mono whitespace-pre-wrap break-all">
               {JSON.stringify(currentValue, null, 2)}
-            </pre>
+            </pre> : <>
+              <p className="mb-2 text-xs text-gray-300">Choose a field to inspect. The full world is not expanded here.</p>
+              <div aria-label="State fields" className="flex flex-wrap gap-2">
+                {rootFields.map(field => <button key={field} type="button" aria-label={`Inspect ${field}`}
+                  onClick={() => setSelectedPath(field)}
+                  className={`${BTN_FOCUS_VISIBLE} rounded bg-gray-700 px-2 py-1 text-xs text-sky-200 hover:bg-gray-600`}>
+                  {field}
+                </button>)}
+              </div>
+            </>}
           </div>
 
           {/* Copy to Clipboard */}
           <button
             onClick={() => {
-              navigator.clipboard.writeText(JSON.stringify(currentValue, null, 2));
+              navigator.clipboard.writeText(JSON.stringify(selectedPath ? currentValue : rootFields, null, 2));
             }}
             className={`${BTN_FOCUS_VISIBLE} w-full py-1 text-xs bg-gray-700 text-gray-300 rounded hover:bg-gray-600`}
           >
-            Copy to Clipboard
+            {selectedPath ? 'Copy to Clipboard' : 'Copy field list'}
           </button>
         </div>
       )}

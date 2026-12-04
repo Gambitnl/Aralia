@@ -102,8 +102,10 @@ export const SystemMenu: React.FC<SystemMenuProps> = ({
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [menuAnchorStyle, setMenuAnchorStyle] = useState<{
     right: number;
-    bottom: number;
+    bottom?: number;
+    top?: number;
     maxHeight: number;
+    maxWidth: number;
   } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuContainerRef = useRef<HTMLDivElement>(null);
@@ -137,15 +139,26 @@ export const SystemMenu: React.FC<SystemMenuProps> = ({
     if (!triggerRef.current) return;
 
     const rect = triggerRef.current.getBoundingClientRect();
-    const availableAbove = Math.max(160, rect.top - MENU_VIEWPORT_GAP * 2);
+    const viewportHeight = window.innerHeight;
+    const top = Math.max(MENU_VIEWPORT_GAP, Math.min(viewportHeight - MENU_VIEWPORT_GAP, rect.bottom + MENU_VIEWPORT_GAP));
+    const bottom = Math.max(MENU_VIEWPORT_GAP, Math.min(viewportHeight - MENU_VIEWPORT_GAP, viewportHeight - rect.top + MENU_VIEWPORT_GAP));
+    const availableAbove = Math.max(0, viewportHeight - bottom - MENU_VIEWPORT_GAP);
+    const availableBelow = Math.max(0, viewportHeight - top - MENU_VIEWPORT_GAP);
+    // Bottom HUD menus keep opening upward. A top atlas trigger needs the
+    // space below it; inventing 160px above the viewport hid Save and Exit.
+    const opensBelow = availableAbove < 160 && availableBelow > availableAbove;
+    const maxWidth = Math.max(0, window.innerWidth - MENU_VIEWPORT_GAP * 2);
+    const menuWidth = Math.min(focusTrapRef.current?.offsetWidth || 224, maxWidth);
 
     // The dropdown portals to the document root so root-level widgets like
     // Party Chat cannot cover it. Anchor it to the rendered trigger instead of
     // relying on parent stacking contexts that differ across layouts.
     setMenuAnchorStyle({
-      right: Math.max(MENU_VIEWPORT_GAP, window.innerWidth - rect.right),
-      bottom: Math.max(MENU_VIEWPORT_GAP, window.innerHeight - rect.top + MENU_VIEWPORT_GAP),
-      maxHeight: availableAbove,
+      right: Math.min(Math.max(MENU_VIEWPORT_GAP, window.innerWidth - rect.right),
+        Math.max(MENU_VIEWPORT_GAP, window.innerWidth - menuWidth - MENU_VIEWPORT_GAP)),
+      ...(opensBelow ? {top} : {bottom}),
+      maxHeight: opensBelow ? availableBelow : availableAbove,
+      maxWidth,
     });
   }, []);
 

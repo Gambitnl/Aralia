@@ -430,6 +430,14 @@ export function buildActionHandlers({
     TOGGLE_QUEST_LOG: () => {
       handleToggleQuestLog(dispatch);
     },
+    // Open or close the lead adventurer's character sheet from HUD buttons.
+    TOGGLE_CHARACTER_SHEET: () => {
+      if (gameState.characterSheetModal?.isOpen) {
+        dispatch({ type: 'CLOSE_CHARACTER_SHEET' });
+      } else if (gameState.party.length > 0) {
+        dispatch({ type: 'OPEN_CHARACTER_SHEET', payload: gameState.party[0] });
+      }
+    },
     TOGGLE_COMMERCE_DESK: () => {
       // Commerce Desk — dedicated non-debug home for businesses, trade routes,
       // ventures, and courier intel (economy E-G1).

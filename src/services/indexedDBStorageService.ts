@@ -21,6 +21,22 @@
  *   check lets callers fall back to localStorage gracefully.
  */
 
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 09/11/2026, 15:15:12
+ * Dependents: services/saveLoad/saveLoadCore.ts, services/saveLoad/saveSlotIndex.ts, services/saveLoad/saveStorageInit.ts
+ * Imports: 1 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import { logger } from '../utils/core';
 
 // ============================================================================
@@ -215,6 +231,9 @@ export async function deleteSave(slotId: string): Promise<void> {
     store.delete(slotId);
 
     tx.oncomplete = () => resolve();
+    // Expiration holds the origin mutation lock. An aborted transaction must
+    // reject promptly, keeping the old record and allowing other sessions to save.
+    tx.onabort = () => reject(tx.error ?? new DOMException('Chronicle deletion aborted', 'AbortError'));
     tx.onerror = () => {
       logger.error('IndexedDB: Failed to delete save', { slotId, error: tx.error });
       reject(tx.error);

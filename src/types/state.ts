@@ -3,8 +3,8 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 02/11/2026, 18:02:39
- * Dependents: components/ConversationPanel/CompanionGoalDestinationChoices.tsx, components/ConversationPanel/CompanionGoalWorkChoices.tsx, components/ConversationPanel/CompanionPreparationChoices.tsx, components/ConversationPanel/CompanionRumorChoices.tsx, components/ConversationPanel/CompanionTravelChoices.tsx, components/MapPane.tsx, components/World3D/GuestBedRestAction.tsx, components/World3D/entryCellIdentity.ts, components/World3D/initialTownEntry.ts, components/World3D/partyJourneyArrival.ts, components/World3D/publicBuildingDiscovery.ts, components/Worldforge/AtlasDemo.tsx, components/layout/AppShell.tsx, components/screens/AppPhaseContent.tsx, components/screens/GameOverScreen.tsx, components/screens/PlayingScreen.tsx, components/ui/LongRestModal.tsx, hooks/actions/handleLodging.ts, hooks/app/useAppAmbientDialogue.ts, hooks/app/useAppAtlasEntry.ts, hooks/app/useAppAtlasRuntime.ts, hooks/app/useAppCharacterEntry.ts, hooks/app/useAppDeveloperCombatFixtures.ts, hooks/app/useAppDeveloperMenu.ts, hooks/app/useAppDeveloperProbe.ts, hooks/app/useAppLoadingWatchdog.ts, hooks/app/useAppLocationView.ts, hooks/app/useAppPhaseClock.ts, hooks/app/useAppPreferences.ts, hooks/app/useAppTravelActions.ts, hooks/app/useAppWorldGeneration.ts, hooks/useBusinessAttendance.ts, services/combatDefeatService.ts, state/appState.ts, state/reducers/companionGoalDestinationReducer.ts, state/reducers/companionGoalWorkReducer.ts, state/reducers/companionPreparationReducer.ts, state/reducers/companionRumorReducer.ts, state/reducers/companionTravelReducer.ts, state/reducers/craftingReducer.ts, systems/adventureLog/adventureLog.ts, systems/adventureLog/oraclePrompt.ts, systems/combat/worldScenario/surfaceHostileContinuity.ts, systems/companions/companionGoalDestinations.ts, systems/companions/companionGoalWork.ts, systems/companions/companionJourney.ts, systems/companions/companionJourneyReadiness.ts, systems/companions/companionPreparations.ts, systems/companions/companionRumors.ts, systems/companions/companionSiteRisk.ts, systems/companions/companionWhereabouts.ts, systems/companions/companionWorldActivities.ts, systems/economy/businessAttendance.ts, systems/gameplay/lodging.ts, systems/gameplay/restMeals.ts, systems/party/recruitConsent.ts, systems/social/npcDialogueMemory.ts, systems/social/npcInstitutionStatements.ts, systems/social/npcLifeReactions.ts, systems/social/npcPersonalStatements.ts, systems/travel/learnedLibraryDestinations.ts, systems/travel/npcLocalDirections.ts, systems/travel/partyMeal.ts, systems/travel/partyProvisions.ts, systems/travel/prepareTravelBattlefield.ts, systems/worldforge/dungeon/world/dungeonCombatResolution.ts, systems/worldforge/dungeon/world/dungeonObjectResolution.ts, systems/worldforge/interior/libraryCollection.ts, systems/worldforge/local/gridAtlasBridge.ts, systems/worldforge/town/townMapPosition.ts, systems/worldforge/townsim/chronicleForLocation.ts, systems/worldforge/travel/localGroundJourney.ts, types/index.ts, types/rest.ts, types/travelMeta.ts, utils/world/sceneUtils.ts
+ * Last Sync: 09/11/2026, 00:29:42
+ * Dependents: components/ConversationPanel/CompanionGoalDestinationChoices.tsx, components/ConversationPanel/CompanionGoalWorkChoices.tsx, components/ConversationPanel/CompanionPreparationChoices.tsx, components/ConversationPanel/CompanionRumorChoices.tsx, components/ConversationPanel/CompanionTravelChoices.tsx, components/MapPane.tsx, components/World3D/GuestBedRestAction.tsx, components/World3D/buildingEntranceAdmission.ts, components/World3D/entryCellIdentity.ts, components/World3D/initialTownEntry.ts, components/World3D/partyJourneyArrival.ts, components/World3D/physicalMerchantAccess.ts, components/World3D/publicBuildingDiscovery.ts, components/World3D/residentWorldOwner.ts, components/World3D/roofHistoryAdmission.ts, components/World3D/staffWorkplaceAdmission.ts, components/World3D/useBuildingEntranceReview.ts, components/World3D/useResidentMarketLife.ts, components/World3D/useRoofHistoryAdmission.ts, components/World3D/useStaffWorkplaceAdmission.ts, components/Worldforge/AtlasDemo.tsx, components/layout/AppShell.tsx, components/screens/AppPhaseContent.tsx, components/screens/GameOverScreen.tsx, components/screens/PlayingScreen.tsx, components/ui/LongRestModal.tsx, hooks/actions/handleLodging.ts, hooks/app/useAppAmbientDialogue.ts, hooks/app/useAppAtlasEntry.ts, hooks/app/useAppAtlasRuntime.ts, hooks/app/useAppCharacterEntry.ts, hooks/app/useAppDeveloperCombatFixtures.ts, hooks/app/useAppDeveloperMenu.ts, hooks/app/useAppDeveloperProbe.ts, hooks/app/useAppLoadingWatchdog.ts, hooks/app/useAppLocationView.ts, hooks/app/useAppPhaseClock.ts, hooks/app/useAppPreferences.ts, hooks/app/useAppTravelActions.ts, hooks/app/useAppWorldGeneration.ts, hooks/useBusinessAttendance.ts, services/combatDefeatService.ts, services/saveLoad/residentPhysicalCapture.ts, state/appState.ts, state/reducers/companionGoalDestinationReducer.ts, state/reducers/companionGoalWorkReducer.ts, state/reducers/companionPreparationReducer.ts, state/reducers/companionRumorReducer.ts, state/reducers/companionTravelReducer.ts, state/reducers/craftingReducer.ts, systems/adventureLog/adventureLog.ts, systems/adventureLog/oraclePrompt.ts, systems/combat/worldScenario/surfaceHostileContinuity.ts, systems/companions/companionGoalDestinations.ts, systems/companions/companionGoalWork.ts, systems/companions/companionJourney.ts, systems/companions/companionJourneyReadiness.ts, systems/companions/companionPreparations.ts, systems/companions/companionRumors.ts, systems/companions/companionSiteRisk.ts, systems/companions/companionWhereabouts.ts, systems/companions/companionWorldActivities.ts, systems/companions/conversationTranscript.ts, systems/economy/businessAttendance.ts, systems/gameplay/lodging.ts, systems/gameplay/restMeals.ts, systems/party/recruitConsent.ts, systems/social/npcDialogueMemory.ts, systems/social/npcInstitutionStatements.ts, systems/social/npcLifeReactions.ts, systems/social/npcPersonalStatements.ts, systems/travel/learnedLibraryDestinations.ts, systems/travel/npcLocalDirections.ts, systems/travel/partyMeal.ts, systems/travel/partyProvisions.ts, systems/travel/prepareTravelBattlefield.ts, systems/worldforge/dungeon/world/dungeonCombatResolution.ts, systems/worldforge/dungeon/world/dungeonObjectResolution.ts, systems/worldforge/interior/libraryCollection.ts, systems/worldforge/local/gridAtlasBridge.ts, systems/worldforge/town/townMapPosition.ts, systems/worldforge/town/townSourceCustody.ts, systems/worldforge/townsim/chronicleForLocation.ts, systems/worldforge/townsim/residentPhysicalState.ts, systems/worldforge/travel/localGroundJourney.ts, types/index.ts, types/rest.ts, types/travelMeta.ts, utils/world/sceneUtils.ts
  * Imports: 3 files
  *
  * MULTI-AGENT SAFETY:
@@ -219,6 +219,9 @@ export interface PlayerGroundPosition {
   zM: number;
   /** Actual supported foot height; older saves resolve their ground surface. */
   yM?: number;
+  /** Explicit admitted body heading. Older saves have no known facing; this
+   * never selects a new orientation to fit a changed building on reload. */
+  yawRad?: number;
 }
 
 /**
@@ -431,6 +434,12 @@ export interface GameState {
      * Optional: ad-hoc merchants opened without a backing NPC have none.
      */
     merchantId?: string;
+    /** A physical shop must re-read its mounted contact for each transaction.
+     * Readers are never saved; a restored reference requires a new approach. */
+    physicalContactId?: string;
+    /** A reached civic stall's counted goods; absent means the shop shelf. */
+    stockLocationId?: string;
+    marketVisitId?: string;
     merchantName: string;
     merchantInventory: Item[];
     /** A tavern information inquiry starts on its existing paid rumor offers. */
@@ -577,6 +586,8 @@ export interface GameState {
 
   // Dice Roller Modal State
   isDiceRollerVisible: boolean;
+  // Divine Favor / Pantheon Modal State
+  isDivineFavorVisible?: boolean;
 
   // User Preferences
   visualDiceEnabled: boolean;
@@ -614,6 +625,9 @@ export interface GameState {
     lodgingRestAdmission?: LodgingRestAdmission | null;
   /** Elapsed travel minutes accumulated toward the next whole-day ration/water deduction (GG-471). */
   travelMinutesRemainder?: number;
+  /** Actual travel since a completed long rest, without the supply ledger's
+   * 24-hour wrap. The rest stamp prevents stale debt crossing a recovery. */
+  travelFatigue?: { minutes: number; restCompletedAt: string | null } | null;
 
   // 3D World Transition (world-3d-ui)
   /** Current view mode within PLAYING phase. Defaults to 'atlas'. */

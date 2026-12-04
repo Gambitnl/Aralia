@@ -4,9 +4,26 @@
  *
  * Manages persisted volume settings and handles audio context lifecycle.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 07/11/2026, 20:59:44
+ * Dependents: App.tsx
+ * Imports: 2 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import { useRef, useCallback, useEffect } from 'react';
 import { useLocalStorage } from './useLocalStorage';
-import { z } from 'zod';
+import { audioSettingsSchema, DEFAULT_AUDIO_SETTINGS, type AudioSettings } from '../systems/audio/audioSettings';
 
 const AUDIO_CONTEXT_SAMPLE_RATE = 24000;
 const PCM_AUDIO_SAMPLE_RATE = 24000;
@@ -15,19 +32,6 @@ const PCM_NORMALIZATION_FACTOR = 32768.0;
 const NUMBER_OF_CHANNELS = 1;
 
 type AddMessageFn = (text: string, sender?: 'system' | 'player' | 'npc') => void;
-
-// Define schema for audio settings
-const audioSettingsSchema = z.object({
-  volume: z.number().min(0).max(1), // Volume from 0.0 to 1.0
-  isMuted: z.boolean().default(false),
-});
-
-type AudioSettings = z.infer<typeof audioSettingsSchema>;
-
-const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
-  volume: 1.0,
-  isMuted: false,
-};
 
 export function useAudio(addMessage: AddMessageFn) {
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -173,12 +177,20 @@ export function useAudio(addMessage: AddMessageFn) {
     setAudioSettings(prev => ({ ...prev, isMuted: !prev.isMuted }));
   }, [setAudioSettings]);
 
+  // Ambient sound keeps its own level while sharing the saved mute choice.
+  const setAmbientVolume = useCallback((ambientVolume: number) => {
+    if (!Number.isFinite(ambientVolume)) return;
+    setAudioSettings(prev => ({ ...prev, ambientVolume: Math.max(0, Math.min(1, ambientVolume)) }));
+  }, [setAudioSettings]);
+
   return {
     playPcmAudio,
     cleanupAudioContext,
     volume: audioSettings.volume,
     isMuted: audioSettings.isMuted,
+    ambientVolume: audioSettings.ambientVolume,
     setVolume,
+    setAmbientVolume,
     toggleMute
   };
 }
