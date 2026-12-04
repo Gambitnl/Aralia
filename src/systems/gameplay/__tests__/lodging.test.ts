@@ -286,4 +286,15 @@ describe('rest geometry cache source identity',()=>{
     expect(await restEnvironmentError(second)).toBeNull();
     expect(JSON.stringify({first,second})).toBe(before);
   });
+  it('does not reuse a rest verdict from before a frozen entrance revision',async()=>{
+    // These remembered grounds test source isolation, not entrance admission.
+    // An unchanged observation must not alias its later effective geometry.
+    const first={...stateAtSource(),townSim:{1:{...town(2),buildingSources:{4:{planSignature:'same-observation'} as never}}}};
+    const second={...first,townSim:{1:{...town(2),buildingSources:{4:{planSignature:'same-observation',entranceRevision:{planSignature:'wider-entry'}} as never}}}};
+    const before=JSON.stringify({first,second});
+    rememberRestGround(first,wet());rememberRestGround(second,sourceGround());
+    expect(await restEnvironmentError(first)).toContain('below the water');
+    expect(await restEnvironmentError(second)).toBeNull();
+    expect(JSON.stringify({first,second})).toBe(before);
+  });
 });

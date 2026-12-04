@@ -203,7 +203,8 @@ function restGroundKey(state: GameState): string {
   const sources = Object.fromEntries(Object.entries(state.townSim ?? {}).map(([id, town]) => [id, {
     layoutRevision: town.layoutRevision,
     buildings: Object.fromEntries(Object.entries(town.buildingSources ?? {}).map(([plotId, source]) => [plotId,
-      [source.planSignature, source.furnishingRepair?.recipe, source.circulationRepair?.planSignature, source.householdRevision?.planSignature]])),
+      [source.planSignature, source.furnishingRepair?.recipe, source.circulationRepair?.planSignature, source.householdRevision?.planSignature,
+        ...(source.entranceRevision ? [source.entranceRevision.planSignature] : [])]])),
   }]));
   const frame = state.atlasGroundAddress ?? state.entry3DAnchor ?? {cellId: state.playerCell?.cellId};
   return JSON.stringify([state.worldSeed, state.worldforgeTerrainRevision, frame, state.worldforgeDeltas ?? [], history, sources]);

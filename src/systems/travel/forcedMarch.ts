@@ -19,11 +19,11 @@
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 31/10/2026, 06:47:53
- * Dependents: components/MapPane.tsx, hooks/app/useAppTravelActions.ts, systems/worldforge/travel/localGroundJourney.ts
- * Imports: 4 files
+ * Last Sync: 09/11/2026, 00:31:31
+ * Dependents: components/MapPane.tsx, hooks/app/useAppTravelActions.ts, state/reducers/characterReducer.ts, systems/worldforge/travel/localGroundJourney.ts
+ * Imports: 5 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -33,6 +33,7 @@
 // @dependencies-end
 
 import type { PlayerCharacter } from '../../types/character';
+import { calculateForcedMarchStatus } from './TravelCalculations';
 import { getAbilityModifierValue } from '../../utils/character/statUtils';
 import { calculateProficiencyBonus, hasSavingThrowProficiency } from '../../utils/character/savingThrowUtils';
 import {
@@ -43,6 +44,50 @@ import {
 } from '../../utils/combat/physicsUtils';
 
 export { EXHAUSTION_CONDITION };
+
+/** Saved fatigue does not wrap when the supply ledger reaches 24 hours. */
+export type TravelFatigueState = {
+  travelFatigue?: { minutes: number; restCompletedAt: string | null } | null;
+  travelMinutesRemainder?: number;
+  lastLongRestAt?: string | null;
+  gameTime?: Date | string;
+};
+
+/** Read recorded debt without pretending that a wrapped legacy day was zero.
+ * A legacy remainder is exact only inside a known, shorter-than-24-hour rest
+ * window. Older ambiguous saves can still load; a normal long rest starts a
+ * qualified ledger before their next journey. No past penalty is reconstructed. */
+export function readTravelFatigue(state: TravelFatigueState): { known: true; minutes: number } | { known: false; reason: string } {
+  const restCompletedAt = state.lastLongRestAt ?? null;
+  if (state.travelFatigue !== undefined) {
+    const ledger = state.travelFatigue;
+    if (ledger && Number.isFinite(ledger.minutes) && ledger.minutes >= 0 && ledger.restCompletedAt === restCompletedAt)
+      return { known: true, minutes: ledger.minutes };
+  } else {
+    const carry = state.travelMinutesRemainder;
+    const restMs = restCompletedAt ? Date.parse(restCompletedAt) : NaN;
+    const nowMs = state.gameTime instanceof Date ? state.gameTime.getTime() : Date.parse(state.gameTime ?? '');
+    const elapsed = (nowMs - restMs) / 60000;
+    if (Number.isFinite(carry) && carry! >= 0 && carry! < 1440 && elapsed >= 0 && elapsed < 1440 && carry! <= elapsed + 1e-8)
+      return { known: true, minutes: carry! };
+  }
+  return { known: false, reason: 'Travel fatigue since your last long rest could not be verified. Complete a normal long rest before setting out; your saved journey has not changed.' };
+}
+
+/** Each newly completed hour beyond eight owns one existing Constitution check.
+ * Tiny split legs cannot reset the day or repeat a check for the same hour. */
+export function planForcedMarch(previousMinutes: number, seconds: number): { hours: number; saveDC: number; checks: Array<{ hour: number; saveDC: number }> } | undefined {
+  if (!Number.isFinite(previousMinutes) || previousMinutes < 0 || !Number.isFinite(seconds) || seconds <= 0) return undefined;
+  const minutes = previousMinutes + seconds / 60;
+  const firstHour = Math.max(1, Math.floor((previousMinutes + 1e-8) / 60) + 1);
+  const lastHour = Math.floor((minutes + 1e-8) / 60);
+  const checks = [];
+  for (let hour = firstHour; hour <= lastHour; hour++) {
+    const status = calculateForcedMarchStatus(hour);
+    if (status.isForcedMarch && status.constitutionSaveDC > 0) checks.push({ hour, saveDC: status.constitutionSaveDC });
+  }
+  return checks.length ? { hours: minutes / 60, saveDC: checks[checks.length - 1].saveDC, checks } : undefined;
+}
 
 /** One member's forced-march Constitution save outcome. */
 export interface ForcedMarchSaveResult {

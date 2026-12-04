@@ -20,6 +20,14 @@ import type { GameState } from '../../../types/state';
 import type { AppAction } from '../../../state/actionTypes';
 
 describe('formatTravelTime', () => {
+  it('does not understate a fractional-minute route beside its reviewed quote', () => {
+    // Voker -> Bjordalsa showed 5h 41m on the map but 5h 42m in review.
+    // A positive fraction must also carry correctly across the hour boundary.
+    expect(formatTravelTime(341.2)).toBe('5h 42m');
+    expect(formatTravelTime(59.2)).toBe('1h');
+    expect(formatTravelTime(0.2)).toBe('1 min');
+    expect(formatTravelTime(0)).toBe('0 min');
+  });
   it('warns about the real forced-march saves before departure', () => {
     expect(formatForcedMarchWarning(480)).toBeNull();
     expect(formatForcedMarchWarning(510)).toBeNull();

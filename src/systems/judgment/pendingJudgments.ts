@@ -104,4 +104,37 @@ export const PENDING_JUDGMENTS: readonly JudgmentSubject[] = [
       'These are the green blobs Remy reported as painted rocks. The palette is '
       + 'brighter than the canopy and the scale reaches 4.05 m. Not yet fixed.',
   },
+  // Added 2026-11-05 by the five-look-calls question sheet (GG-649). The
+  // tree-trunk-value subject asks about trunk color and the crown, so trunk
+  // THICKNESS needed its own subject: one question per subject.
+  {
+    id: 'broadleaf-trunk-thickness',
+    title: 'Broadleaf trunk thickness against tree height',
+    question: 'Is the broadleaf trunk thick enough for a 7 m tree?',
+    surface: 'judge?subject=broadleaf-trunk-thickness',
+    against: 'Trunk widths x1 (35 cm, today), x1.5 (40 cm), x2 (51 cm) and x3 (74 cm), measured at 0.48 m on the same oak',
+    sources: [
+      'src/systems/worldforge/vegetation/ezTreeMeshSource.ts',
+      'vendor/ez-tree/src/lib/presets/oak_medium.json',
+    ],
+    whyHuman:
+      'The trunk-to-height ratio is measurable (1 : 20 today). Whether a trunk '
+      + 'reads as able to hold its crown is a look.',
+  },
+  // Added 2026-11-05 by the five-look-calls question sheet (GG-650). The
+  // staged fix00000 model is the Emberwing code-sculpt v6, not a placeholder.
+  {
+    id: 'emberwing-hero-dragon',
+    title: 'Emberwing hero dragon (code-sculpt route)',
+    question: 'Is the Emberwing dragon good enough to be the first hero creature?',
+    surface: 'design.html?step=entitydebug',
+    against: 'The reference image public/creatures3d/hero/fix00000/reference.png',
+    sources: [
+      'public/creatures3d/hero/fix00000/hero.json',
+      'src/data/creatures3d/plans/emberwing-dragon-fix00000.json',
+    ],
+    whyHuman:
+      'Triangle count and size are measurable (29,384 tris, 7.88 m long). '
+      + 'Whether it reads as the dragon in the reference is a look.',
+  },
 ];

@@ -11,7 +11,8 @@
  */
 import { describe, it, expect } from 'vitest';
 import { calculateForcedMarchStatus } from '../TravelCalculations';
-import { resolveForcedMarch } from '../forcedMarch';
+import { resolveForcedMarch, readTravelFatigue, planForcedMarch } from '../forcedMarch';
+import { createMockGameState, createMockPlayerCharacter } from '../../../utils/core/factories';
 import { CLASSES_DATA } from '../../../data/classes';
 import type { PlayerCharacter } from '../../../types/character';
 
@@ -111,5 +112,56 @@ describe('resolveForcedMarch — per-member Constitution saves (apply path)', ()
     const outcome = resolveForcedMarch(prof, 11, () => 8);
     expect(outcome.results[0].total).toBe(11);
     expect(outcome.anyFailed).toBe(false);
+  });
+});
+
+
+describe('saved travel fatigue across route legs', () => {
+  it('recovers the actual bounded Olma remainder without mutating old saved fields', () => {
+    const state={travelFatigue:undefined,travelMinutesRemainder:525.2752098224748,lastLongRestAt:'0351-01-02T16:47:20.000Z',gameTime:new Date('0351-01-03T02:00:37Z')};
+    const before=JSON.stringify(state);
+    expect(readTravelFatigue(state)).toEqual({known:true,minutes:525.2752098224748});
+    expect(JSON.stringify(state)).toBe(before);
+  });
+  it('refuses to invent a zero day from an ambiguous wrapped legacy remainder', () => {
+    expect(readTravelFatigue({travelMinutesRemainder:0,lastLongRestAt:'0351-01-01T00:00:00Z',gameTime:new Date('0351-01-03T00:00:00Z')})).toMatchObject({known:false});
+    expect(readTravelFatigue({travelMinutesRemainder:0,lastLongRestAt:null})).toMatchObject({known:false});
+  });
+  it('keeps an unwrapped saved ledger and refuses stale or malformed debt', () => {
+    const base={lastLongRestAt:'0351-01-01T00:00:00Z',travelMinutesRemainder:60};
+    expect(readTravelFatigue({...base,travelFatigue:{minutes:1500,restCompletedAt:base.lastLongRestAt}})).toEqual({known:true,minutes:1500});
+    expect(readTravelFatigue({...base,travelFatigue:{minutes:0,restCompletedAt:null}})).toMatchObject({known:false});
+    expect(readTravelFatigue({...base,travelFatigue:{minutes:NaN,restCompletedAt:base.lastLongRestAt}})).toMatchObject({known:false});
+  });
+  it('owns each new completed hour once regardless of how the route is split', () => {
+    const whole=planForcedMarch(0,12*3600)!;
+    const parts=[planForcedMarch(0,8.75*3600),planForcedMarch(525,15*60),planForcedMarch(540,30*60),planForcedMarch(570,2.5*3600)];
+    expect(parts.flatMap(p=>p?.checks??[])).toEqual(whole.checks);
+    expect(whole.checks).toEqual([{hour:9,saveDC:11},{hour:10,saveDC:12},{hour:11,saveDC:13},{hour:12,saveDC:14}]);
+    expect(planForcedMarch(0,24*3600)?.checks.at(-1)).toEqual({hour:24,saveDC:26});
+  });
+  it('does not repeat the ninth-hour check on another short same-hour leg', () => {
+    expect(planForcedMarch(525,14*60)).toBeUndefined();
+    expect(planForcedMarch(525,15*60)?.checks).toEqual([{hour:9,saveDC:11}]);
+    expect(planForcedMarch(540,10*60)).toBeUndefined();
+    expect(planForcedMarch(550,50*60)?.checks).toEqual([{hour:10,saveDC:12}]);
+  });
+  it('only an eligible completed long rest clears fatigue, using the same completion stamp', async () => {
+    const {appReducer}=await import('../../../state/appState');
+    const anchor='0351-01-01T00:00:00.000Z';
+    const state=createMockGameState({party:[createMockPlayerCharacter({id:'resting-marcher'})],gameTime:new Date('0351-01-02T08:00:00Z'),lastLongRestAt:anchor,travelFatigue:{minutes:900,restCompletedAt:anchor}});
+    const rested=appReducer(state,{type:'LONG_REST'});
+    expect(rested.travelFatigue).toEqual({minutes:0,restCompletedAt:rested.lastLongRestAt});
+    expect(rested.lastLongRestAt).not.toBe(anchor);
+    const denied=createMockGameState({...state,gameTime:new Date('0351-01-01T01:00:00Z')});
+    expect(appReducer(denied,{type:'LONG_REST'}).travelFatigue).toEqual(denied.travelFatigue);
+    const deniedRecovery=appReducer(state,{type:'LONG_REST',payload:{deniedCharacterIds:state.party.map(pc=>pc.id)}});
+    expect(deniedRecovery.travelFatigue?.minutes).toBe(900);
+    const ambiguous=createMockGameState({...state,travelFatigue:null});
+    expect(appReducer(ambiguous,{type:'LONG_REST',payload:{deniedCharacterIds:ambiguous.party.map(pc=>pc.id)}}).travelFatigue).toBeNull();
+    const loaded=appReducer(createMockGameState(),{type:'LOAD_GAME_SUCCESS',payload:JSON.parse(JSON.stringify(state))});
+    expect(loaded.travelFatigue).toEqual(state.travelFatigue);
+    const late=appReducer(rested,{type:'RECORD_TRAVEL_FATIGUE',payload:{minutes:1200,restCompletedAt:anchor}});
+    expect(late.travelFatigue).toEqual(rested.travelFatigue);
   });
 });

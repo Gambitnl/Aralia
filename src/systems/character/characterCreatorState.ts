@@ -3,9 +3,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 02/11/2026, 21:55:43
+ * Last Sync: 05/11/2026, 22:57:44
  * Dependents: components/CharacterCreator/state/characterCreatorState.ts, systems/character/characterAssembly.ts, systems/party/authoredCompanionCapabilities.ts
- * Imports: 6 files
+ * Imports: 7 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -35,6 +35,7 @@ import {
   RacialSelectionData,
 } from '../../types';
 import { CharacterVisualConfig } from '../../services/CharacterAssetService';
+import type { EntityAppearance } from '../entities3d/types';
 import { FEATS_DATA } from '../../data/feats/featsData';
 import { BACKGROUNDS } from '../../data/backgrounds';
 import { calculateFixedRacialBonuses } from '../../utils/character';
@@ -110,6 +111,11 @@ export interface CharacterCreationState {
   selectedBackground: string | null;
   featStepSkipped?: boolean;
   visuals: CharacterVisualConfig;
+  /** The chosen 3D look (race appearance customizer, 2026-11-05). Starts
+   * empty; the Appearance step fills every field the race offers, so the
+   * preview and the in-game body agree. Reset with the other choices when
+   * the race changes (a swatch from one species is wrong for another). */
+  appearance: EntityAppearance;
   visualDescription: string;
   portrait: {
     status: PortraitGenerationStatus;
@@ -136,6 +142,7 @@ export type CharacterCreatorAction =
   | { type: 'SELECT_RACE'; payload: Race }
   | { type: 'SET_RACIAL_SELECTION'; payload: { raceId: string; patch: Partial<RacialSelectionData> } }
   | { type: 'SELECT_VISUALS'; payload: Partial<CharacterVisualConfig> }
+  | { type: 'SET_APPEARANCE'; payload: Partial<EntityAppearance> }
   | { type: 'SELECT_CLASS'; payload: CharClass }
   | { type: 'SET_ABILITY_SCORES'; payload: { baseScores: AbilityScores } }
   | { type: 'SELECT_HUMAN_SKILL'; payload: string }
@@ -192,6 +199,7 @@ export const initialCharacterCreatorState: CharacterCreationState = {
     hairColor: 'Black',
     clothing: 'Shirt',
   },
+  appearance: {},
   visualDescription: '',
   portrait: {
     status: 'idle',
@@ -491,6 +499,9 @@ export function characterCreatorReducer(state: CharacterCreationState, action: C
     case 'SELECT_VISUALS': {
       return { ...state, visuals: { ...state.visuals, ...action.payload } };
     }
+    case 'SET_APPEARANCE': {
+      return { ...state, appearance: { ...state.appearance, ...action.payload } };
+    }
     case 'SELECT_CLASS': {
       const newClass = action.payload;
       if (state.selectedClass?.id === newClass.id) {
@@ -655,6 +666,7 @@ export function characterCreatorReducer(state: CharacterCreationState, action: C
         selectedSpellsL1: [],
         featChoices: {},
         visuals: { ...initialCharacterCreatorState.visuals },
+        appearance: {},
         portrait: { ...initialCharacterCreatorState.portrait },
       };
     }

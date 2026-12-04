@@ -9,9 +9,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 28/10/2026, 23:41:27
- * Dependents: components/ui/RestModal.tsx, hooks/actions/handleResourceActions.ts
- * Imports: 2 files
+ * Last Sync: 08/11/2026, 17:55:53
+ * Dependents: components/ui/LongRestModal.tsx, components/ui/RestModal.tsx, hooks/actions/handleResourceActions.ts
+ * Imports: 3 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -20,7 +20,8 @@
  */
 // @dependencies-end
 
-import type { ShortRestTracker } from '../../types';
+import type { ShortRestTracker, PlayerCharacter } from '../../types';
+import { racialLongRestHours } from './racialRestChoices';
 import { formatDuration, getGameDay } from '../../utils/core/timeUtils';
 
 export const SHORT_REST_DURATION_SECONDS = 3600;
@@ -44,4 +45,11 @@ export function getShortRestTiming(gameTime: Date, tracker?: ShortRestTracker) {
     }
   }
   return { restEndMs, restEndDay, restsTakenToday, blockReason };
+}
+
+/** The party waits for its slowest eligible member. Authored trance duration
+ * changes the same preview/commit clock; no training or recovery is granted here. */
+export function getLongRestDurationSeconds(party: PlayerCharacter[]): number {
+  const eligible = party.filter(member => member.hp > 0);
+  return (eligible.length ? Math.max(...eligible.map(racialLongRestHours)) : 8) * 3600;
 }

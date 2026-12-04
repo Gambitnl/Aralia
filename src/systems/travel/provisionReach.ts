@@ -11,16 +11,38 @@
  * distance order and accumulates each cell's burn-weighted resource-day cost,
  * then returns the cells within a supply budget. Pure: no React/atlas/DOM.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * This file appears to be an ISOLATED UTILITY or ORPHAN.
+ *
+ * Last Sync: 08/11/2026, 18:57:52
+ * Dependents: None (Orphan)
+ * Imports: 3 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import type { TravelTerrain } from '../../types/travel';
 import { terrainBurnFactor, type ProvisionResource } from './provisioning';
+import type { RoutePlan } from './routePlanning';
 
 export interface ReachFieldInput {
   /** Origin cell (cost 0). */
   origin: number;
   /** Minutes-from-origin to every reached cell (RouteField.dist). */
   dist: Map<number, number>;
-  /** Shortest-path predecessor of each reached cell (RouteField.prev). */
+  /** Legacy fastest-path predecessor (RouteField.prev). Pass to as well when
+   * supplying a cautious field, whose destinations may use different prefixes. */
   prev: Map<number, number>;
+  /** Pass RouteField.to when available. Cautious routes can need different
+   * prefixes for different destinations, so prev alone cannot reconstruct them. */
+  to?: (cell: number) => RoutePlan | null;
   /** Travel-terrain class of entering a cell. */
   terrainOf: (cell: number) => TravelTerrain;
   /** Which resource's burn factors to apply (food / water). */
@@ -36,6 +58,24 @@ const MINUTES_PER_DAY = 24 * 60;
  * distance).
  */
 export function burnWeightedDayField(input: ReachFieldInput): Map<number, number> {
+  if (input.to) {
+    const burnDays = new Map<number, number>([[input.origin, 0]]);
+    for (const cell of input.dist.keys()) {
+      if (cell === input.origin) continue;
+      const route = input.to(cell);
+      const elapsed = route?.cumulativeMinutes;
+      // An incomplete path is unknown, never permission to splice another
+      // destination's safer prefix into the reviewed journey's supply cost.
+      if (!route || !elapsed || elapsed.length !== route.cells.length) continue;
+      let cost = 0;
+      for (let i = 1; i < route.cells.length; i++) {
+        cost += Math.max(0, elapsed[i] - elapsed[i - 1]) / MINUTES_PER_DAY
+          * terrainBurnFactor(input.terrainOf(route.cells[i]), input.resource);
+      }
+      burnDays.set(cell, cost);
+    }
+    return burnDays;
+  }
   const order = [...input.dist.keys()].sort(
     (a, b) => (input.dist.get(a) ?? 0) - (input.dist.get(b) ?? 0),
   );

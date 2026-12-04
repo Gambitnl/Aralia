@@ -29,7 +29,10 @@ import type { ProvisionStatus, ProvisionResource } from './provisioning';
 
 /** Human travel duration: "15 min", "6h 20m", "2d 4h". */
 export function formatTravelTime(minutes: number): string {
-  const m = Math.max(0, Math.round(minutes));
+  // Review already rounds partial minutes up. Use that same display policy on
+  // the map and in journey messages so one route does not acquire two durations.
+  // Only the label changes; the trip still commits its original exact seconds.
+  const m = Math.max(0, Math.ceil(minutes));
   if (m < 60) return `${m} min`;
   const totalHours = Math.floor(m / 60);
   const mins = m % 60;

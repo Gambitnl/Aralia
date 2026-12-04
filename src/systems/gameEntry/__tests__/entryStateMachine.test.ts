@@ -66,6 +66,13 @@ describe('gameEntryTransition', () => {
         expect(next.error).toBeNull();
     });
 
+    it('generating -> idle on SKIP so players can enter the world without waiting on a slow model', () => {
+        const generating = gameEntryTransition(INITIAL_GAME_ENTRY_STATE, { type: 'BEGIN' });
+        const next = gameEntryTransition(generating, { type: 'SKIP' });
+
+        expect(next).toEqual(INITIAL_GAME_ENTRY_STATE);
+    });
+
     it('model-unavailable -> idle on SKIP so play can continue without a fake scene', () => {
         const failed = gameEntryTransition(
             gameEntryTransition(INITIAL_GAME_ENTRY_STATE, { type: 'BEGIN' }),

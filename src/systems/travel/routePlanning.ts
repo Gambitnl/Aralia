@@ -19,9 +19,9 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 28/10/2026, 11:28:09
- * Dependents: components/MapPane.tsx, components/Worldforge/AtlasSvgView.tsx, components/Worldforge/SubmapSvgView.tsx, systems/travel/multiModalRoute.ts, systems/travel/travelEncounter.ts, systems/travel/travelEncounterMonsters.ts, systems/travel/travelReadout.ts, systems/worldforge/travel/atlasTravelGraph.ts, systems/worldforge/travel/localGroundJourney.ts, systems/worldforge/travel/multiModalAtlasGraph.ts, systems/worldforge/travel/submapTravelGraph.ts
- * Imports: 1 files
+ * Last Sync: 08/11/2026, 18:57:52
+ * Dependents: components/MapPane.tsx, components/Worldforge/AtlasSvgView.tsx, components/Worldforge/SubmapSvgView.tsx, systems/travel/multiModalRoute.ts, systems/travel/provisionReach.ts, systems/travel/travelEncounter.ts, systems/travel/travelEncounterMonsters.ts, systems/travel/travelReadout.ts, systems/worldforge/travel/atlasTravelGraph.ts, systems/worldforge/travel/localGroundJourney.ts, systems/worldforge/travel/localTownStreetRoute.ts, systems/worldforge/travel/multiModalAtlasGraph.ts, systems/worldforge/travel/submapTravelGraph.ts
+ * Imports: 2 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -35,9 +35,13 @@ import {
   type TravelTerrain,
   type TransportOption,
 } from '../../types/travel';
+import { landEncounterChance } from './travelEncounter';
 
 /** A cell graph the planner can route over (one adapter per map tier). */
 export interface TravelGraph {
+  /** Mixed land/sea graphs retain their existing sea-table policy. The new
+   * exact land-risk search must not invent a ferry detour to erase road risk. */
+  encounterMedium?: 'mixed';
   /** Adjacent cell ids of `cell`. */
   neighbors(cell: number): number[];
   /** Cell centroid in the tier's coordinate space (graph units). */
@@ -88,7 +92,7 @@ export interface RoutePlan {
 
 export type RoutePreference = 'fastest' | 'cautious';
 
-// Cautious planning values time in dangerous ground more heavily. This is a
+// Mixed-trip planning retains its existing terrain-weighted preference. This is a
 // route-selection preference, never extra hours charged to the journey clock.
 const CAUTIOUS_DANGER_WEIGHT = 4;
 
@@ -174,6 +178,8 @@ export interface RouteField {
   start: number;
   /** Actual minutes along the selected profile's route; cautious paths may take longer. */
   dist: Map<number, number>;
+  /** Immediate predecessor in each selected route. Cautious destinations may
+   * use different prefixes: reconstruct with to(), not a chain of this map. */
   prev: Map<number, number>;
   /** Reconstruct the selected route to `goal`, or null if it is unreachable/impassable. */
   to(goal: number): RoutePlan | null;
@@ -192,6 +198,10 @@ export function planRoutesFrom(graph: TravelGraph, start: number, opts: RoutePla
     const factor = base * (graph.climbFactor?.(from, to) ?? 1);
     return (miles / (speed * Math.max(0.05, factor))) * 60 * timeCost;
   };
+
+  if (opts.preference === 'cautious' && graph.encounterMedium !== 'mixed') {
+    return planCautiousLandRoutes(graph, start, opts, minutesOf);
+  }
 
   // Keep the route-choice score separate from actual elapsed minutes. Supplies,
   // stop-short positions and arrival time must use real travel time even when
@@ -251,6 +261,76 @@ export function planRoutesFrom(graph: TravelGraph, start: number, opts: RoutePla
   };
 
   return { start, dist: best, prev, to };
+}
+
+/**
+ * Cautious land choice minimizes the existing whole-leg encounter probability,
+ * then actual travel time. One cheapest prefix per cell is insufficient: a
+ * dangerous final cell can make a shorter, previously riskier prefix preferable.
+ * Retain only alternatives that are not worse in every relevant measure.
+ * No RNG result is inspected and no route, time, supply or encounter rule changes.
+ */
+function planCautiousLandRoutes(graph: TravelGraph, start: number, opts: RoutePlanOptions,
+  minutesOf: (from: number, to: number) => number): RouteField {
+  interface Label { cell: number; minutes: number; steps: number; danger: number; parent?: Label; live: boolean }
+  const dangerOf = (cell: number): number => {
+    const value = graph.danger?.(cell) ?? 0;
+    return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
+  };
+  const chance = (label: Label) => landEncounterChance(label.danger, label.steps);
+  const dominates = (a: Label, b: Label) => a.minutes <= b.minutes && a.steps <= b.steps && a.danger <= b.danger;
+  const root: Label = { cell: start, minutes: 0, steps: 0, danger: dangerOf(start), live: true };
+  const frontiers = new Map<number, Label[]>([[start, [root]]]);
+  const labels: Label[] = [root];
+  const heap = new MinHeap();
+  heap.push(0, 0);
+  while (heap.size > 0) {
+    const current = labels[heap.pop()];
+    if (!current.live) continue;
+    for (const cell of graph.neighbors(current.cell)) {
+      if (!graph.passable(cell)) continue;
+      const edgeMinutes = minutesOf(current.cell, cell);
+      // A malformed adapter cannot create a negative-time loop or free NaN path.
+      if (!Number.isFinite(edgeMinutes) || edgeMinutes < 0) continue;
+      const next: Label = { cell, minutes: current.minutes + edgeMinutes,
+        steps: current.steps + 1, danger: Math.max(current.danger, dangerOf(cell)), parent: current, live: true };
+      const held = frontiers.get(cell) ?? [];
+      if (held.some(label => dominates(label, next))) continue;
+      const remaining = held.filter(label => {
+        if (!dominates(next, label)) return true;
+        label.live = false;
+        return false;
+      });
+      remaining.push(next);
+      frontiers.set(cell, remaining);
+      labels.push(next);
+      heap.push(labels.length - 1, chance(next));
+    }
+  }
+  const chosen = new Map<number, Label>();
+  const elapsed = new Map<number, number>();
+  const prev = new Map<number, number>();
+  for (const [cell, alternatives] of frontiers) {
+    const best = alternatives.reduce((a, b) => chance(b) < chance(a)
+      || (chance(b) === chance(a) && b.minutes < a.minutes) ? b : a);
+    chosen.set(cell, best);
+    elapsed.set(cell, best.minutes);
+    if (best.parent) prev.set(cell, best.parent.cell);
+  }
+  const to = (goal: number): RoutePlan | null => {
+    const best = chosen.get(goal);
+    if (!best || (goal !== start && !graph.passable(goal))) return null;
+    const chain: Label[] = [];
+    for (let label: Label | undefined = best; label; label = label.parent) chain.push(label);
+    chain.reverse();
+    const cells = chain.map(label => label.cell);
+    const points = cells.map(cell => graph.position(cell));
+    let miles = 0;
+    for (let i = 1; i < points.length; i++) miles += dist(points[i - 1], points[i]) * opts.milesPerUnit;
+    return { cells, points, miles, minutes: best.minutes,
+      cumulativeMinutes: chain.map(label => label.minutes), danger: best.danger };
+  };
+  return { start, dist: elapsed, prev, to };
 }
 
 /**

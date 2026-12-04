@@ -63,13 +63,15 @@ export type CharacterAssemblyState = Omit<CharacterCreationState, 'selectedCantr
 
 type AgeSizeOverride = NonNullable<PlayerCharacter['ageSizeOverride']>;
 
-interface AgeCategory {
+export interface AgeCategory {
   max: number;
   statPenalty: number;
   sizeModifier?: AgeSizeOverride;
 }
 
-interface AgeData {
+export interface RaceAgeData {
+  min: number;
+  max: number;
   categories: {
     child: AgeCategory;
     adolescent: AgeCategory;
@@ -79,6 +81,8 @@ interface AgeData {
   };
 }
 
+type AgeData = RaceAgeData;
+
 export function assembleSelectedFeats(state: CharacterAssemblyState): string[] {
   const ids = [state.backgroundFeatId, state.racialFeatId].filter((id): id is string => !!id);
   // Defense-in-depth: a character can never legitimately hold the same feat twice.
@@ -87,11 +91,59 @@ export function assembleSelectedFeats(state: CharacterAssemblyState): string[] {
   return [...new Set(ids)];
 }
 
-// Age ranges and categories for different races (mechanical effects)
-const getAgeDataForAssembly = (raceId: string): AgeData => {
-  switch (raceId) {
+/**
+ * Map subrace and lineage IDs (like `autumn_eladrin` or `mark_of_warding_dwarf`)
+ * back to their parent race lifespan table so subraces don't fall back to
+ * human-length age bands.
+ */
+function normalizeAgeRaceId(raceId: string): string {
+  if (
+    raceId === 'elf' ||
+    (raceId.endsWith('_elf') && !raceId.includes('half_elf')) ||
+    raceId === 'eladrin' ||
+    raceId.endsWith('_eladrin') ||
+    raceId === 'drow' ||
+    raceId === 'shadar_kai'
+  ) {
+    return 'elf';
+  }
+  if (raceId === 'dwarf' || raceId.endsWith('_dwarf') || raceId === 'duergar') {
+    return 'dwarf';
+  }
+  if (raceId === 'halfling' || raceId.endsWith('_halfling')) {
+    return 'halfling';
+  }
+  // Excludes `autognome`, which is a construct rather than a biological gnome.
+  if (raceId === 'gnome' || raceId.endsWith('_gnome')) {
+    return 'gnome';
+  }
+  if (raceId === 'human' || raceId.endsWith('_human')) {
+    return 'human';
+  }
+  if (raceId === 'dragonborn' || raceId.endsWith('_dragonborn')) {
+    return 'dragonborn';
+  }
+  if (raceId === 'tiefling' || raceId.endsWith('_tiefling')) {
+    return 'tiefling';
+  }
+  if (raceId === 'aasimar' || raceId.endsWith('_aasimar')) {
+    return 'aasimar';
+  }
+  if (raceId === 'goliath' || raceId.endsWith('_goliath')) {
+    return 'goliath';
+  }
+  return raceId;
+}
+
+/**
+ * Shared single source of truth for racial lifespan bounds and mechanical age
+ * bands across both the Age Selection wizard step and final character assembly.
+ */
+export const getAgeDataForRace = (raceId: string): RaceAgeData => {
+  switch (normalizeAgeRaceId(raceId)) {
     case 'human':
       return {
+        min: 5, max: 90,
         categories: {
           child: { max: 12, sizeModifier: 'Small', statPenalty: -2 },
           adolescent: { max: 17, statPenalty: -1 },
@@ -103,6 +155,7 @@ const getAgeDataForAssembly = (raceId: string): AgeData => {
     case 'elf':
     case 'eladrin':
       return {
+        min: 50, max: 800,
         categories: {
           child: { max: 80, sizeModifier: 'Small', statPenalty: -2 },
           adolescent: { max: 99, statPenalty: -1 },
@@ -114,6 +167,7 @@ const getAgeDataForAssembly = (raceId: string): AgeData => {
     case 'dwarf':
     case 'duergar':
       return {
+        min: 25, max: 400,
         categories: {
           child: { max: 35, sizeModifier: 'Small', statPenalty: -2 },
           adolescent: { max: 49, statPenalty: -1 },
@@ -124,6 +178,7 @@ const getAgeDataForAssembly = (raceId: string): AgeData => {
       };
     case 'halfling':
       return {
+        min: 10, max: 160,
         categories: {
           child: { max: 15, sizeModifier: 'Tiny', statPenalty: -2 },
           adolescent: { max: 19, statPenalty: -1 },
@@ -134,6 +189,7 @@ const getAgeDataForAssembly = (raceId: string): AgeData => {
       };
     case 'gnome':
       return {
+        min: 20, max: 550,
         categories: {
           child: { max: 30, sizeModifier: 'Tiny', statPenalty: -2 },
           adolescent: { max: 39, statPenalty: -1 },
@@ -144,6 +200,7 @@ const getAgeDataForAssembly = (raceId: string): AgeData => {
       };
     case 'dragonborn':
       return {
+        min: 8, max: 90,
         categories: {
           child: { max: 12, sizeModifier: 'Medium', statPenalty: -2 },
           adolescent: { max: 14, statPenalty: -1 },
@@ -154,6 +211,7 @@ const getAgeDataForAssembly = (raceId: string): AgeData => {
       };
     case 'orc':
       return {
+        min: 6, max: 55,
         categories: {
           child: { max: 9, sizeModifier: 'Medium', statPenalty: -2 },
           adolescent: { max: 11, statPenalty: -1 },
@@ -165,6 +223,7 @@ const getAgeDataForAssembly = (raceId: string): AgeData => {
     case 'tiefling':
     case 'aasimar':
       return {
+        min: 5, max: 110,
         categories: {
           child: { max: 12, sizeModifier: 'Small', statPenalty: -2 },
           adolescent: { max: 17, statPenalty: -1 },
@@ -178,6 +237,7 @@ const getAgeDataForAssembly = (raceId: string): AgeData => {
     case 'fire_genasi':
     case 'water_genasi':
       return {
+        min: 5, max: 130,
         categories: {
           child: { max: 12, sizeModifier: 'Small', statPenalty: -2 },
           adolescent: { max: 17, statPenalty: -1 },
@@ -188,6 +248,7 @@ const getAgeDataForAssembly = (raceId: string): AgeData => {
       };
     case 'goliath':
       return {
+        min: 8, max: 90,
         categories: {
           child: { max: 12, sizeModifier: 'Medium', statPenalty: -2 },
           adolescent: { max: 14, statPenalty: -1 },
@@ -198,6 +259,7 @@ const getAgeDataForAssembly = (raceId: string): AgeData => {
       };
     case 'firbolg':
       return {
+        min: 15, max: 550,
         categories: {
           child: { max: 25, sizeModifier: 'Medium', statPenalty: -2 },
           adolescent: { max: 29, statPenalty: -1 },
@@ -208,6 +270,7 @@ const getAgeDataForAssembly = (raceId: string): AgeData => {
       };
     case 'bugbear':
       return {
+        min: 8, max: 90,
         categories: {
           child: { max: 12, sizeModifier: 'Medium', statPenalty: -2 },
           adolescent: { max: 15, statPenalty: -1 },
@@ -218,6 +281,7 @@ const getAgeDataForAssembly = (raceId: string): AgeData => {
       };
     case 'goblin':
       return {
+        min: 4, max: 65,
         categories: {
           child: { max: 6, sizeModifier: 'Small', statPenalty: -2 },
           adolescent: { max: 7, statPenalty: -1 },
@@ -229,6 +293,7 @@ const getAgeDataForAssembly = (raceId: string): AgeData => {
     case 'githyanki':
     case 'githzerai':
       return {
+        min: 5, max: 110,
         categories: {
           child: { max: 12, sizeModifier: 'Small', statPenalty: -2 },
           adolescent: { max: 17, statPenalty: -1 },
@@ -239,6 +304,7 @@ const getAgeDataForAssembly = (raceId: string): AgeData => {
       };
     case 'aarakocra':
       return {
+        min: 8, max: 35,
         categories: {
           child: { max: 12, sizeModifier: 'Small', statPenalty: -2 },
           adolescent: { max: 14, statPenalty: -1 },
@@ -249,6 +315,7 @@ const getAgeDataForAssembly = (raceId: string): AgeData => {
       };
     case 'centaur':
       return {
+        min: 5, max: 110,
         categories: {
           child: { max: 12, sizeModifier: 'Large', statPenalty: -2 },
           adolescent: { max: 17, statPenalty: -1 },
@@ -259,6 +326,7 @@ const getAgeDataForAssembly = (raceId: string): AgeData => {
       };
     case 'fairy':
       return {
+        min: 5, max: 1100,
         categories: {
           child: { max: 50, sizeModifier: 'Tiny', statPenalty: -2 },
           adolescent: { max: 99, statPenalty: -1 },
@@ -269,6 +337,7 @@ const getAgeDataForAssembly = (raceId: string): AgeData => {
       };
     case 'changeling':
       return {
+        min: 8, max: 90,
         categories: {
           child: { max: 12, sizeModifier: 'Small', statPenalty: -2 },
           adolescent: { max: 14, statPenalty: -1 },
@@ -279,6 +348,7 @@ const getAgeDataForAssembly = (raceId: string): AgeData => {
       };
     default:
       return {
+        min: 5, max: 110,
         categories: {
           child: { max: 12, statPenalty: -2 },
           adolescent: { max: 17, statPenalty: -1 },
@@ -289,6 +359,8 @@ const getAgeDataForAssembly = (raceId: string): AgeData => {
       };
   }
 };
+
+const getAgeDataForAssembly = (raceId: string): AgeData => getAgeDataForRace(raceId);
 
 const getAgeCategoryForAssembly = (age: number, ageData: AgeData): AgeCategory => {
   if (age <= ageData.categories.child.max) return ageData.categories.child;
@@ -618,6 +690,9 @@ export function assemblePlayerCharacter(currentState: CharacterAssemblyState, cu
       subclassId: currentState.selectedSubclassId || undefined,
       racialSelections: currentState.racialSelections,
       visuals: currentState.visuals,
+      // race appearance customizer (2026-11-05): only a look with chosen
+      // fields is saved; an empty record stays off the sheet
+      ...(Object.values(currentState.appearance ?? {}).some((v) => v !== undefined) ? { appearance: { ...currentState.appearance } } : {}),
       visualDescription: currentState.visualDescription || undefined,
       portraitUrl: currentState.portrait.url || undefined,
     };

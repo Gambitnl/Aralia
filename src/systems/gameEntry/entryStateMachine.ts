@@ -74,14 +74,20 @@ export function gameEntryTransition(
             return { ...state, status: 'generating', situation: null, error: null, sceneImage: INITIAL_SCENE_IMAGE_STATE };
 
         case 'SKIP':
-            // Two legitimate exits share this event:
+            // Three legitimate exits share this event:
+            //  - generating: the player chose "Skip to Exploration" instead of
+            //    waiting on a slow local AI model (no fake scene is invented).
             //  - model-unavailable: the player dismisses a FAILED opening and
             //    continues normal play (no-fallback: no scene is invented).
             //  - in-situation: the opening CONCLUDED — the de-escalation flow
             //    resolved a hostile standoff (talked down, snuck away, or the
             //    fight started), so the situation and its threat must clear or
             //    the conversation re-arms the same encounter forever.
-            if (state.status !== 'model-unavailable' && state.status !== 'in-situation') return state;
+            if (
+                state.status !== 'generating' &&
+                state.status !== 'model-unavailable' &&
+                state.status !== 'in-situation'
+            ) return state;
             return { ...INITIAL_GAME_ENTRY_STATE };
 
         case 'RESET':

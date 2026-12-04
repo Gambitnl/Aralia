@@ -10,6 +10,23 @@
  * Pure: no React/DOM. The caller maps `atCellIndex` back to a world tile and
  * hands off to the existing encounter system.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 08/11/2026, 18:57:52
+ * Dependents: components/MapPane.tsx, systems/travel/routePlanning.ts, systems/worldforge/travel/localGroundJourney.ts
+ * Imports: 3 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import { rngFromPath, streamPath, type SeedPath } from '../worldforge/seedPath';
 import { SEA_ENCOUNTER_TABLE, type SeaEncounterOutcome } from '../naval/seaEncounter';
 import type { RoutePlan } from './routePlanning';
@@ -34,6 +51,13 @@ export interface EncounterRoll {
   atCellIndex: number | null;
 }
 
+/** The existing land probability, shared with route choice. This exposes no
+ * seeded result and changes neither the tuning nor the committed RNG stream. */
+export function landEncounterChance(danger: number, steps: number): number {
+  const perStep = Math.max(0, Math.min(1, danger)) * PER_CELL_AT_MAX_DANGER;
+  return steps === 0 ? 0 : Math.min(MAX_TRIP_CHANCE, 1 - Math.pow(1 - perStep, steps));
+}
+
 /**
  * Roll a single encounter for the whole trip. `chance` = 1 − (1 − danger·k)^steps,
  * i.e. independent per-step exposure compounded over the route. A seeded RNG off
@@ -41,8 +65,7 @@ export interface EncounterRoll {
  */
 export function rollTravelEncounter(route: RoutePlan, seedPath: SeedPath): EncounterRoll {
   const steps = Math.max(0, route.cells.length - 1);
-  const perStep = Math.max(0, Math.min(1, route.danger)) * PER_CELL_AT_MAX_DANGER;
-  const chance = steps === 0 ? 0 : Math.min(MAX_TRIP_CHANCE, 1 - Math.pow(1 - perStep, steps));
+  const chance = landEncounterChance(route.danger, steps);
 
   if (chance <= 0) return { encounter: false, chance: 0, atCellIndex: null };
 
