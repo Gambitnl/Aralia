@@ -132,7 +132,7 @@ describe('VisualsSelection (appearance step)', () => {
   it('fills every offered field on the first visit for a race', () => {
     const props = renderStep({ appearance: {} });
     expect(props.onAppearanceChange).toHaveBeenCalledTimes(1);
-    const fill = props.onAppearanceChange.mock.calls[0][0] as EntityAppearance;
+    const fill = (props.onAppearanceChange as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0] as EntityAppearance;
     expect(fill.skinHex).toMatch(/^#[0-9a-f]{6}$/i);
     expect(fill.eyeHex).toMatch(/^#[0-9a-f]{6}$/i);
     expect(fill.hairHex).toMatch(/^#[0-9a-f]{6}$/i);
@@ -146,10 +146,10 @@ describe('VisualsSelection (appearance step)', () => {
     const props = renderStep();
     fireEvent.click(screen.getByRole('button', { name: /Randomize/i }));
     expect(props.onAppearanceChange).toHaveBeenCalledTimes(1);
-    const look = props.onAppearanceChange.mock.calls[0][0] as EntityAppearance;
+    const look = (props.onAppearanceChange as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0] as EntityAppearance;
     expect(look.skinHex).toMatch(/^#[0-9a-f]{6}$/i);
     expect(['bald', 'short', 'long', 'ponytail', 'topknot', 'mohawk']).toContain(look.hairStyle);
-    const sprite = props.onVisualsChange.mock.calls[0][0];
+    const sprite = (props.onVisualsChange as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0];
     expect(['Male', 'Female']).toContain(sprite.gender);
     expect([1, 2, 3, 4, 5]).toContain(sprite.skinColor);
   });

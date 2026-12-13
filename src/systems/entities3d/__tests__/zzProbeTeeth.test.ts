@@ -5,7 +5,7 @@ import { buildCharacterBody } from '../character/bodyGeometry';
 
 // Probe: dentition adds ~250 ivory verts on organic faces, zero on constructs
 // and avian (beaked) skulls.
-function countIvory(race: string, sex: string, seed: string): number {
+function countIvory(race: string, sex: Parameters<typeof buildAnatomicalContract>[1], seed: string): number {
   const contract = buildAnatomicalContract(race, sex, {}, seed);
   const body = buildCharacterBody(contract, {});
   const col = body.bodyMesh.geometry.getAttribute('color');

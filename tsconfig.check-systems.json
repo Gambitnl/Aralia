@@ -1,0 +1,13 @@
+{
+  // Typecheck shard: systems area (including its tests). See
+  // tsconfig.check-components.json for why the program is sharded.
+  // Measured peak at the default heap: ~2.7 GB (2026-12-13, dirty tree).
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "noEmit": true },
+  "include": [
+    "src/systems",
+    "src/types/*.d.ts",
+    "src/vite-env.d.ts",
+    "src/test/setup.ts"
+  ]
+}

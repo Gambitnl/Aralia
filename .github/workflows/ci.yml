@@ -24,14 +24,26 @@ jobs:
         with:
           node-version: '22'
       - run: node scripts/ci/repository-policy.mjs
+  # Sharded by area: the whole-program check peaks at ~5.7 GB, over Node's
+  # ~4.1 GB default heap, and OOMs before reporting anything. Each shard
+  # measured 2.5-3.5 GB at the default heap (2026-12-13, dirty tree — CI's
+  # fresh clone is smaller). See tsconfig.check-components.json. If a shard
+  # outgrows the heap, split it further instead of raising the heap.
   typecheck:
-    name: Typecheck
+    name: Typecheck (${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: components, config: tsconfig.check-components.json }
+          - { name: systems, config: tsconfig.check-systems.json }
+          - { name: rest, config: tsconfig.check-rest.json }
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-node-env
-      - run: npm run typecheck
+      - run: npx tsc --noEmit -p ${{ matrix.config }}
   build:
     name: Build
     runs-on: ubuntu-latest

@@ -20,7 +20,8 @@ const sampleSecret: Secret = {
   content: 'The harbormaster skims tariff silver from the southern docks.',
   value: 7,
   verified: true,
-  tags: ['crime', 'economy'],
+  knownBy: [],
+  tags: ['criminal', 'financial'],
 };
 
 const sampleFaction: Faction = {
@@ -43,7 +44,7 @@ const sampleFaction: Faction = {
   controlledRegionIds: [],
   controlledRouteIds: [],
   economicPolicy: 'mercantile',
-  tradeGoodAffinities: [],
+  tradeGoodPriorities: [],
 };
 
 let mockGameState: Partial<GameState> = {};
@@ -107,7 +108,7 @@ describe('LeverageUI and RumorMill wiring', () => {
       companions: {},
       activeRumors: [],
       factions: { [sampleFaction.id]: sampleFaction },
-      playerFactionStandings: { [sampleFaction.id]: 10 },
+      playerFactionStandings: { [sampleFaction.id]: { factionId: sampleFaction.id, publicStanding: 10, secretStanding: 10, rankId: 'outsider', favorsOwed: 0, renown: 0, history: [] } },
       messages: [],
       playerIdentity: {
         characterId: 'player',
@@ -115,15 +116,14 @@ describe('LeverageUI and RumorMill wiring', () => {
           id: 'true',
           name: 'Hero',
           type: 'true',
-          credibility: 100,
-          disguiseQuality: 0,
-          active: true,
-          history: [],
+          fame: 100,
+          history: '',
         },
+        activeDisguise: null,
+        currentPersonaId: 'true',
         aliases: [],
-        activeAliasId: null,
         knownSecrets: [sampleSecret],
-        disguiseCheckBonus: 0,
+        exposedSecrets: [],
       },
     };
 

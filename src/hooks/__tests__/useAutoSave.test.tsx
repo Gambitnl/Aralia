@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
-import { GamePhase } from '../../types';
+import { GamePhase, type GameState } from '../../types';
 import { createMockGameState, createMockPlayerCharacter } from '../../utils/core/factories';
 import { useAutoSave } from '../useAutoSave';
 import * as SaveLoadService from '../../services/saveLoadService';
@@ -193,7 +193,7 @@ describe('useAutoSave checkpoint tiers', () => {
   });
 
   it('waits until the opening situation gate finishes before auto-saving', async () => {
-    let state = {
+    let state: GameState = {
       ...playingState(),
       gameEntry: {
         status: 'generating' as const,
@@ -209,9 +209,10 @@ describe('useAutoSave checkpoint tiers', () => {
     });
     expect(saveGameMock).not.toHaveBeenCalled();
 
+    const prevEntry = state.gameEntry ?? { status: 'idle' as const, situation: null, error: null, sceneImage: { status: 'idle' as const, url: null, error: null } };
     state = {
       ...state,
-      gameEntry: { ...state.gameEntry, status: 'model-unavailable' as const, error: 'offline' },
+      gameEntry: { ...prevEntry, status: 'model-unavailable', error: 'offline' },
     };
     rerender();
 
@@ -223,7 +224,7 @@ describe('useAutoSave checkpoint tiers', () => {
     // Once the player skips or enters the world, normal auto-saving begins.
     state = {
       ...state,
-      gameEntry: { ...state.gameEntry, status: 'idle' as const, error: null },
+      gameEntry: { ...prevEntry, status: 'idle', error: null },
     };
     rerender();
 

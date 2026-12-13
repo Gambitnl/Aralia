@@ -1,0 +1,37 @@
+{
+  // Typecheck shard: everything else (hooks, state, utils, data, types,
+  // services, entry files, scripts, vite config). See
+  // tsconfig.check-components.json for why the program is sharded.
+  // Measured peak at the default heap: ~2.5 GB (2026-12-13, dirty tree).
+  // Together with the components and systems shards, the union of includes
+  // is the base tsconfig's program (src + vite.config.ts + scripts/**/*.ts),
+  // minus the base excludes, which the extends below inherits.
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "noEmit": true },
+  "include": [
+    "src/*.ts",
+    "src/*.tsx",
+    "src/assets",
+    "src/commands",
+    "src/config",
+    "src/context",
+    "src/data",
+    "src/devtools",
+    "src/features",
+    "src/hooks",
+    "src/locales",
+    "src/react",
+    "src/rendering2d",
+    "src/scripts",
+    "src/services",
+    "src/state",
+    "src/styles",
+    "src/test",
+    "src/types",
+    "src/utils",
+    "src/workers",
+    "src/__tests__",
+    "vite.config.ts",
+    "scripts/**/*.ts"
+  ]
+}

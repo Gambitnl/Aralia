@@ -1,0 +1,23 @@
+{
+  // Typecheck shard: components area (including its tests).
+  // The whole-program check (tsconfig.json) peaks at ~5.7 GB, over Node's
+  // ~4.1 GB default heap, and dies with an OOM before reporting anything.
+  // Measured 2026-12-13 with --extendedDiagnostics at the default heap:
+  // this shard peaks at ~3.5 GB on the (larger) dirty local tree, so CI's
+  // fresh clone has more headroom. Shards still load shared dependencies
+  // transitively — they bound memory, they are not silos. If a shard ever
+  // approaches the heap limit, split it further (or load its big JSON
+  // fixtures via fs instead of importing them) rather than raising the heap.
+  // The src/types/*.d.ts ambient module declarations (dice-box, three-jsx,
+  // …), vite-env.d.ts and the test setup are included in every shard: ambient
+  // declarations only apply when their file is in the program, and leaving
+  // them out makes shards report phantom errors (e.g. TS7016 for dice-box).
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "noEmit": true },
+  "include": [
+    "src/components",
+    "src/types/*.d.ts",
+    "src/vite-env.d.ts",
+    "src/test/setup.ts"
+  ]
+}

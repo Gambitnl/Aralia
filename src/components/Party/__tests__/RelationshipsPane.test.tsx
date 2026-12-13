@@ -58,12 +58,8 @@ const sampleCompanion: Companion = {
   approvalHistory: [],
   memories: [],
   discoveredFacts: [],
-  progression: {
-    level: 3,
-    xp: 900,
-    unlockedPerks: [],
-    questStage: 0,
-  },
+  progression: [],
+  reactionRules: [],
 };
 
 describe('RelationshipsPane and DossierPane wiring', () => {
