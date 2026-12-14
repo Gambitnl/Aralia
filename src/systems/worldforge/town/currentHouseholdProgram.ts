@@ -24,7 +24,7 @@
 import type {HouseholdBrief,BuildingEventHistory,BuildingEvent,StyleContext} from '../interior/blueprintTypes';
 import type {SeedPath} from '../seedPath';
 import type {TownSimState} from '../townsim/types';
-import {residentSourceDigest as digest} from '../../../components/World3D/residentSourceDigest';
+import {residentSourceDigest as digest} from '../residentSourceDigest';
 
 export interface CurrentHouseholdProgram {
  kind:'current-household-program-v1';

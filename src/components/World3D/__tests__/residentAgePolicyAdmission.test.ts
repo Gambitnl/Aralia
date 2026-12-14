@@ -54,8 +54,7 @@ describe('ancestry source preparation',()=>{
     expect(f.generate.mock.calls[2][0].townLife![379].residentAgePolicyRevision).toBe(1);
     expect(f.state).toEqual(before);expect(f.input.request).toEqual(request);expect(f.ground).toEqual(ground);
   });
-  it.each(['props','furniture','home','job','retired','name','race','id','census','packet','origin','permissions','missing-body','duplicate-packet','baseline','no-change'])
-    ('refuses a %s contradiction instead of calling it an age correction',async(kind)=>{
+  it.each(['props','furniture','home','job','retired','name','race','id','census','packet','origin','permissions','missing-body','duplicate-packet','baseline','no-change']) ('refuses a %s contradiction instead of calling it an age correction',async(kind)=>{
       const f=await fixture(),bad=structuredClone(f.candidate);
       if(kind==='props')bad.props.push({defId:'new-stock'} as never);
       else if(kind==='furniture')bad.buildings[0].parts.push({tag:'floor',x:9} as never);
@@ -178,8 +177,7 @@ describe('atomic persisted age-policy source admission',()=>{
     expect(admitResidentAgePolicy(f.state,f.proof,f.measured,f.sample).kind).toBe('admitted');
     expect(admitResidentAgePolicy(next,f.proof,f.measured,f.sample).kind).toBe('refused');
   });
-  it.each(['stale','moving','route','missing-person','duplicate-body','wrong-feet','wrong-facing','shrunk-body','missing-batch','duplicate-batch','stale-revision','unready-support','unsupported','mounted-wall','missing-current-player','current-foot-mismatch','invalid-current-body','current-neighbor-contact','proposed-neighbor-contact','serialized-model','serialized-preparation'])
-    ('refuses %s with no partial capture or policy patch',async kind=>{
+  it.each(['stale','moving','route','missing-person','duplicate-body','wrong-feet','wrong-facing','shrunk-body','missing-batch','duplicate-batch','stale-revision','unready-support','unsupported','mounted-wall','missing-current-player','current-foot-mismatch','invalid-current-body','current-neighbor-contact','proposed-neighbor-contact','serialized-model','serialized-preparation']) ('refuses %s with no partial capture or policy patch',async kind=>{
       const f=await measuredFixture(),before=structuredClone(f.state),s={...f.sample,bodies:f.sample.bodies.map(b=>structuredClone(b)),
         batches:f.sample.batches.map(b=>structuredClone(b)),walkSurfaces:{...f.sample.walkSurfaces},mountedBodies:new Map([...f.sample.mountedBodies].map(([id,b])=>[id,structuredClone(b)]))};
       let proof=f.proof,measured=f.measured;

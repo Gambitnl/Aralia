@@ -39,11 +39,11 @@ describe('committed building interaction context',()=>{
   });
 
   it('forwards resident and entrance actions, preserving return values and thrown errors',async()=>{
-    let current:Value|null=null;const Building=()=>{current=useContext(GroundFurnishingContext);return null;};
+    const holder={current:null as Value|null};const Building=()=>{holder.current=useContext(GroundFurnishingContext);return null;};
     const onResident=vi.fn(),onReviewEntrance=vi.fn(()=>{throw new Error('existing refusal');}),onSelect=vi.fn(async()=>42);
     render(<StableGroundFurnishingProvider value={{origin,onResident,onReviewEntrance,onSelect}}><Building/></StableGroundFurnishingProvider>);
-    const read=()=>null;current!.onResident!(read);expect(onResident).toHaveBeenCalledExactlyOnceWith(read);
-    expect(()=>current!.onReviewEntrance!(pick)).toThrow('existing refusal');expect(await current!.onSelect!(pick)).toBe(42);
+    const read=()=>null;holder.current!.onResident!(read);expect(onResident).toHaveBeenCalledExactlyOnceWith(read);
+    expect(()=>holder.current!.onReviewEntrance!(pick)).toThrow('existing refusal');expect(await holder.current!.onSelect!(pick)).toBe(42);
   });
 
   it('publishes replacement door, source, market and registration owners',()=>{
@@ -63,11 +63,11 @@ describe('committed building interaction context',()=>{
   });
 
   it('does not expose an uncommitted suspended render through retained actions',()=>{
-    const calls=vi.fn();let retained:Value['onSelect'];const waiting=new Promise<void>(()=>{});
-    const Building=memo(()=>{retained=useContext(GroundFurnishingContext)!.onSelect;return null;});
+    const calls=vi.fn();const retainedHolder={fn:undefined as Value['onSelect']};const waiting=new Promise<void>(()=>{});
+    const Building=memo(()=>{retainedHolder.fn=useContext(GroundFurnishingContext)!.onSelect;return null;});
     function MaybeSuspend({suspend}:{suspend:boolean}){if(suspend)throw waiting;return null;}
     const view=(tick:number,suspend=false)=><Suspense fallback={<span>Pending</span>}><StableGroundFurnishingProvider value={{origin,onSelect:()=>calls(tick)}}><Building/><MaybeSuspend suspend={suspend}/></StableGroundFurnishingProvider></Suspense>;
-    const root=render(view(1));const committed=retained!;root.rerender(view(2,true));
+    const root=render(view(1));const committed=retainedHolder.fn!;root.rerender(view(2,true));
     expect(screen.getByText('Pending')).toBeTruthy();committed(pick);expect(calls).toHaveBeenCalledExactlyOnceWith(1);
   });
 });

@@ -28,7 +28,7 @@ import {blueprintSiteOrigin} from '../interior/blueprintTypes';
 import {siteOrientationFromQuad,sitePartScenePosition} from '../bridge/sitePartTransform';
 import {createPublicCorridorCoverage,roadCorridorPolygons} from '../../world3d/publicCorridorFootprint';
 import {validFootprint,footprintFitsLot,footprintBounds,boundsOverlap,footprintDistance} from '../props/propFootprint';
-import {residentSourceDigest} from '../../../components/World3D/residentSourceDigest';
+import {residentSourceDigest} from '../residentSourceDigest';
 type Point=[number,number];
 type District=Extract<HouseholdDistrictProposal,{status:'proposal'}>;
 export interface HouseholdApproachLandPolicy {

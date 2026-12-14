@@ -133,8 +133,7 @@ describe('production-qualified entrance admission',()=>{
     expect(f.input.state.townSim[379].buildingSources![7].entranceRevision).toBeUndefined();
   });
 
-  it.each(['old-sample','moving','route','inside','missing-body','yaw','stale-capture','changed-people','wrong-ground','forged'] as const)
-    ('refuses %s without partially accepting captured feet or source changes',async kind=>{
+  it.each(['old-sample','moving','route','inside','missing-body','yaw','stale-capture','changed-people','wrong-ground','forged'] as const) ('refuses %s without partially accepting captured feet or source changes',async kind=>{
       const f=await prepared(),state=structuredClone(f.input.state),sample={...f.sample,bodies:f.sample.bodies.map(b=>structuredClone(b)),batches:structuredClone(f.sample.batches)};
       let proof=f.proof;
       if(kind==='old-sample')sample.nowMs=1000;

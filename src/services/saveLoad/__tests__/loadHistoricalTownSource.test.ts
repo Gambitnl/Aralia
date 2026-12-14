@@ -47,8 +47,7 @@ describe('saved-town one-shot load transaction',()=>{
   expect((await loadHistoricalTownSource(admitted.state,{workerFactory:again})).result.status).toBe('not-needed');
   expect(again).not.toHaveBeenCalled();
  });
- it.each(['name','recorded-link','missing-person','duplicate-id','duplicate-member','blank-key','null-entry'] as const)
- ('refuses conflicting qualified founder metadata: %s',async kind=>{
+ it.each(['name','recorded-link','missing-person','duplicate-id','duplicate-member','blank-key','null-entry'] as const) ('refuses conflicting qualified founder metadata: %s',async kind=>{
   const state=fixture(),worker=new FakeWorker();
   state.townSim[8].villagers[2]={...state.townSim[8].villagers[1],occupantId:2,name:'Bram',homePlotId:2};
   const link={occupantId:1,memberId:'b1:head',name:'Mara'};

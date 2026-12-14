@@ -33,7 +33,7 @@ import {featureIdentityKey} from '../local/featureIdentity';
 import {partitionGrownTreeInstances} from '../vegetation/treeInstancePartition';
 import {grownTreeHeightM} from '../vegetation/grownTreeVariants';
 import {WORLD3D_CONFIG} from '../../world3d/config';
-import {residentSourceDigest} from '../../../components/World3D/residentSourceDigest';
+import {residentSourceDigest} from '../residentSourceDigest';
 
 export interface CanopyTreeSurveyInput {
   siteSourceKey:string;

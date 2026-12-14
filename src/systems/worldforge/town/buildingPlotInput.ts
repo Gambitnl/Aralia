@@ -36,7 +36,7 @@ import type { StyleContext } from "../interior/blueprintTypes";
 import type {TownSimState} from '../townsim/types';
 import {currentHouseholdBrief} from './currentHouseholdBrief';
 import {householdForPlot} from './householdBrief';
-import {residentSourceDigest} from '../../../components/World3D/residentSourceDigest';
+import {residentSourceDigest} from '../residentSourceDigest';
 import {readCurrentHouseholdProgram,currentHouseholdDemandSignature} from './currentHouseholdProgram';
 
 export interface BuildingPlotInputContext {

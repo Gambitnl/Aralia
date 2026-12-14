@@ -150,7 +150,7 @@ function ReviewHomes({ prepared, openDoors, clipping, onMounted }: {
 
 /** Orbit inspection is a design tool, not the normal gameplay controller. */
 export default function ExcavatedVolumeReview({ onBack }: { onBack: () => void }) {
-  const shell = useMemo(reviewShell, []);
+  const shell = useMemo(() => reviewShell(), []);
   const [cutaway, setCutaway] = useState(false);
   const [openDoors, setOpenDoors] = useState(false);
   const [overview, setOverview] = useState(false);

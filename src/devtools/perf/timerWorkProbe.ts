@@ -27,7 +27,7 @@ export function installTimerWorkProbe(
   host: TimerHost = window,
   clock = () => performance.now(),
 ): () => void {
-  const names = new WeakMap<Function, string>();
+  const names = new WeakMap<object, string>();
   const releases: (() => void)[] = [];
   for (const method of ['setTimeout', 'setInterval'] as const) {
     const native = host[method];
@@ -72,7 +72,7 @@ export function installMicrotaskWorkProbe(
   const native=host.queueMicrotask;
   if(typeof native!=='function')return ()=>{};
   let active=true;
-  const names=new WeakMap<Function, string>();
+  const names=new WeakMap<object, string>();
   function wrapped(callback: VoidFunction): void {
     // Delegate invalid inputs to the host so its validation and exception stay native.
     if(typeof callback!=='function')return native.call(host,callback);

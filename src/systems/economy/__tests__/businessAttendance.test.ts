@@ -17,8 +17,7 @@ function visit(hours: number[], household = true): TownBuildingVisit {
   } as unknown as TownBuildingVisit;
 }
 describe('source business attendance', () => {
-  it.each([['Dwarf',29,40],['Elf',45,100],['Halfling',19,20],['Human',15,16]] as const)
-    ('does not let an adult source row staff a saved underage %s proprietor', (race,age,adulthood)=>{
+  it.each([['Dwarf',29,40],['Elf',45,100],['Halfling',19,20],['Human',15,16]] as const) ('does not let an adult source row staff a saved underage %s proprietor', (race,age,adulthood)=>{
       const source=visit([9]);
       source.household={homeId:'b33',members:[{name:'Sten Ashley',role:'head',race:'Human',age:33,ageBand:'adult'}]} as never;
       (source as {plot:unknown}).plot={id:34};
@@ -40,8 +39,7 @@ describe('source business attendance', () => {
     expect(attendanceForVisit(source,9,{villagers:{40:{...person,bornDay:Number.NaN}}},1)).toMatchObject({open:false,hours:'Unverified'});
   });
 
-  it.each(['missing','deceased','future','wrong-id'] as const)
-    ('does not fall back to the living founder when the recorded keeper is %s',kind=>{
+  it.each(['missing','deceased','future','wrong-id'] as const) ('does not fall back to the living founder when the recorded keeper is %s',kind=>{
       const source=visit([9]);
       source.household={homeId:'b33',members:[{name:'Sten Ashley',role:'head',race:'Human',ageBand:'adult'}]} as never;
       (source as {plot:unknown}).plot={id:34};

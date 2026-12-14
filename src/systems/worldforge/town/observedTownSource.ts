@@ -26,7 +26,7 @@ import type {StyleFamily} from './architectureStyle';
 import type {TownLayoutRevision} from './townLayoutRevision';
 import {requireTownLayoutRevision} from './townLayoutRevision';
 import {sameResidentPhysicalSource,type ResidentPhysicalSource} from '../townsim/residentPhysicalState';
-import {residentSourceDigest} from '../../../components/World3D/residentSourceDigest';
+import {residentSourceDigest} from '../residentSourceDigest';
 
 export interface TownSourceContent {
   worldSeed:number;

@@ -27,7 +27,7 @@ import {toArtifactPlan} from './townPlanAdapter';
 import {buildingPlotInput} from './buildingPlotInput';
 import {blueprintForPlot} from '../interior/generateInterior';
 import {buildingPlanSignature} from '../interior/buildingSource';
-import {residentSourceDigest} from '../../../components/World3D/residentSourceDigest';
+import {residentSourceDigest} from '../residentSourceDigest';
 import {prepareCurrentHouseholdProgram,readCurrentHouseholdProgram,currentHouseholdDemandSignature} from './currentHouseholdProgram';
 import type {TownSimState} from '../townsim/types';
 import {householdParcelInteriorsOverlap} from './householdBuildingFit';

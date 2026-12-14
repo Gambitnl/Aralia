@@ -38,8 +38,7 @@ describe('historical layout qualification',()=>{
   expect(qualifyHistoricalTownLayout({...input,verifyRecordedSource:true})).toEqual({status:'qualified',revision:1,observations:1,founders:2});
   expect(JSON.stringify(input)).toBe(before);
  });
- it.each(['unknown','unsupported','wrong-reader','extra-reader','changed-person','changed-foundation'] as const)
- ('keeps recorded-source verification strict: %s',kind=>{
+ it.each(['unknown','unsupported','wrong-reader','extra-reader','changed-person','changed-foundation'] as const) ('keeps recorded-source verification strict: %s',kind=>{
   const input=fixture();input.town.layoutRevision=1;
   if(kind!=='extra-reader')input.candidates=[input.candidates[kind==='wrong-reader'?1:0]];
   if(kind==='unknown')delete input.town.layoutRevision;

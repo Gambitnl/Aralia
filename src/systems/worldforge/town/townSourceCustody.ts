@@ -22,7 +22,7 @@ import type {GameState} from '../../../types/state';
 import type {ResidentPhysicalBatch} from '../townsim/residentPhysicalState';
 import {admitResidentPhysicalState,readResidentPhysicalState,sameResidentPhysicalSource} from '../townsim/residentPhysicalState';
 import {readObservedTownSourceSync,type ObservedTownSource} from './observedTownSource';
-import {residentSourceDigest} from '../../../components/World3D/residentSourceDigest';
+import {residentSourceDigest} from '../residentSourceDigest';
 
 /** A normal save publishes only its admitted physical evidence, never a whole
  * old GameState. The reducer rechecks the journey and all sources atomically. */

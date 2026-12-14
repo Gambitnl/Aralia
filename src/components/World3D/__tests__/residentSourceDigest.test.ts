@@ -30,12 +30,13 @@ describe('resident source fingerprint bytes',()=>{
     }) as typeof JSON.stringify);
     try{expect(await residentGroundSignature(ground,frame)).toBe(expected);}finally{guard.mockRestore();}
   });
+  const sparseArray: unknown[] = [1, 2, 3]; delete sparseArray[1];
   it.each([
     null,true,-0,1e-7,'roof 🌲 \\ \n \u0000 \ud800',
     {z:1,a:2,missing:undefined,'10':'ten','2':'two','01':'one','4294967295':'last'},
     new Map([[2,{x:1}],['first',[1,2]]] as Array<[unknown,unknown]>),
     {f:new Float32Array([0,-0,.1,-2]),u:new Uint32Array([4294967295,2]),empty:new DataView(new ArrayBuffer(4))},
-    [1,,3],new Date('2020-01-01'),
+    sparseArray,new Date('2020-01-01'),
   ].map(value=>[value]))('matches the original canonical encoding and independent SHA-256 for %j',value=>{
     const chunks:string[]=[];writeResidentSourceJson(value,text=>chunks.push(text));
     expect(chunks.join('')).toBe(JSON.stringify(legacy(value)));

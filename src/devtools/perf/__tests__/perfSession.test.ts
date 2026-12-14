@@ -62,7 +62,7 @@ describe('report sampling labels',()=>{
     const spy=vi.spyOn(s,'snapshot').mockReturnValue(snapshot);
     try {
       const report=s.report();
-      expect(report).not.toMatch(/^  wait /m);
+      expect(report).not.toMatch(/^ {2}wait /m);
       expect(report).toContain('not spare frame capacity');
       expect(report).not.toContain('waiting for the display');
       snapshot.vsync={...snapshot.vsync,locked:false};

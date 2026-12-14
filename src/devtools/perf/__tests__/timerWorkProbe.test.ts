@@ -89,7 +89,7 @@ describe('explicit microtask execution coverage',()=>{
   it('retains chained order and native callback receiver/values, and reports bookkeeping separately',()=>{
     const f=fixture(),order:number[]=[],costs:number[]=[],receiver={native:true};
     release=installMicrotaskWorkProbe((...row)=>f.rows.push(row),()=>true,f.host,f.clock,ms=>costs.push(ms));
-    f.host.queueMicrotask(function(this:unknown){expect(this).toBe(receiver);expect(arguments[0]).toBe(7);order.push(1);f.host.queueMicrotask(()=>{order.push(3);});});
+    f.host.queueMicrotask(function(this:unknown,...args:unknown[]){expect(this).toBe(receiver);expect(args[0]).toBe(7);order.push(1);f.host.queueMicrotask(()=>{order.push(3);});});
     f.host.queueMicrotask(()=>{order.push(2);});
     while(f.jobs.length)Reflect.apply(f.jobs.shift()!,receiver,[7]);
     expect(order).toEqual([1,2,3]);expect(f.rows).toHaveLength(3);expect(costs).toHaveLength(6);

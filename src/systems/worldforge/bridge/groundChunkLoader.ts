@@ -79,7 +79,7 @@ import {
 import { CURRENT_TOWN_LAYOUT_REVISION, type TownLayoutRevision } from "../town/townLayoutRevision";
 import { buildingPlanSignature, type BuildingSourcesByBurg } from '../interior/buildingSource';
 import {readPreparedHouseholdTown,readFreshCurrentHouseholdLife} from '../town/preparedHouseholdTown';
-import {residentSourceDigest} from '../../../components/World3D/residentSourceDigest';
+import {residentSourceDigest} from '../residentSourceDigest';
 import { BUILDING_LABEL } from "../town/buildingStyle";
 import { occupancyScheduleForPlot } from "./buildingOccupancy";
 import {

@@ -86,8 +86,7 @@ describe('roof-history atomic source admission',()=>{
     expect(admitRoofHistory({...f.state,...a.patch},f.proof,f.sample).kind).toBe('refused');
     expect(townReducer(f.state,{type:'ADMIT_ROOF_HISTORY',payload:{prepared:JSON.parse(JSON.stringify(f.proof)),sample:f.sample}})).toEqual({});
   });
-  it.each(['stale','moving','route','missing-person','duplicate-body','wrong-feet','wrong-facing','invalid-body','missing-batch','duplicate-batch','stale-revision'])
-    ('refuses a %s sample without a partial capture',async(kind)=>{
+  it.each(['stale','moving','route','missing-person','duplicate-body','wrong-feet','wrong-facing','invalid-body','missing-batch','duplicate-batch','stale-revision']) ('refuses a %s sample without a partial capture',async(kind)=>{
       const f=await prepared(),s={...f.sample,bodies:f.sample.bodies.map(b=>structuredClone(b)),batches:f.sample.batches.map(b=>structuredClone(b))};
       if(kind==='stale')s.nowMs=601;
       else if(kind==='moving')s.stillForMs=999;
