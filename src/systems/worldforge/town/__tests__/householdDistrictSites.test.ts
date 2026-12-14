@@ -199,13 +199,14 @@ describe('complete fresh districts on actual ward land',()=>{
    unplacedPlotIds:[17,18,19,20,21,22]});
  });
  // Retaining valid touching parcels runs the full bounded furnished search.
- // Measured at 8.6 seconds twice; only this generation case gets 15 seconds.
+ // Measured at 8.6 seconds twice locally; 15 s was exceeded on loaded Linux
+  // CI (runs 49279180437, 49343912208), so this case gets the 60 s lane cap.
  it('keeps curved-row parcel collisions from invalidating an otherwise well-formed source job',()=>{
   const input=setup();input.wardIndex=3;
   const result=proposeHouseholdDistrict(input);
   expect(result.status==='proposal'||result.reason!=='land').toBe(true);
   if(result.status==='refused')expect(result.unplacedPlotIds).toEqual([26,27,28]);
- },15000);
+ },60000);
  it('reserves another ward private yard even where it has no building',()=>{
   const input=setup();input.source.wards[0].block=structuredClone(input.source.wards[1].block);
   expect(proposeHouseholdDistrict(input)).toMatchObject({status:'refused',reason:'no-complete-fit',unplacedPlotIds:[13,14,15]});

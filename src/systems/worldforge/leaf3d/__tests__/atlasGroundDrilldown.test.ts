@@ -73,7 +73,7 @@ describe('Atlas ground drilldown', () => {
       expect(restored.drilldown.focus).toEqual(focus);
       expect(restored.drilldown.local.townPlan).toEqual(canonicalLocal.townPlan);
     }
-  }, 60000);
+  }, 120000); // measures ~46 s locally; exceeded 60 s on loaded Linux CI (run 49343912208)
 
   it('restores historical road endpoints without offering them as new town entrances', () => {
     const townLocal = { ...local, features: [], townPlan: {

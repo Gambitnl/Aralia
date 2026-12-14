@@ -133,8 +133,9 @@ describe('source lodging', () => {
     state.entry3DAnchor = {cellId: 1389, centerPx: [521.4, 167.91]};
     state.playerGroundPos = {tileX: 1389, tileY: 0, xM: 461.7653487070642, zM: 440.5069050835613, yM: -5.4327929628891685};
     expect(await propertyRestError(state)).toContain('below the water');
-    // The first call builds the whole town cold; 5 s was too short (GG-618).
-  }, 60000);
+    // The first call builds the whole town cold; 5 s was too short (GG-618),
+    // and 60 s was exceeded on loaded Linux CI (run 49343912208); ~21 s locally.
+  }, 120000);
   // GG-618 (2026-11-04): later town generation renumbered the plots, made inns
   // workplace-only and moved guest rooms upstairs. Tavern 322 is the staffed
   // public house in this town with a guest bed behind a usable return stair.

@@ -82,7 +82,10 @@ jobs:
   test:
     name: Application Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 45 since 2026-12-14: run 49343912208 was cancelled at the old 30-minute
+    # cap mid-suite after timeout fixes let previously-skipped heavy tests run
+    # to completion. Matches the Heavy job; revisit if the suite outgrows it.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-node-env

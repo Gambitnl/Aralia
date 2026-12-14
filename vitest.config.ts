@@ -117,6 +117,19 @@ const SLOW_SUITE_GLOBS = [
     'src/systems/worldforge/town/__tests__/townLayoutRevision.test.ts',
     'src/systems/worldforge/townsim/__tests__/registerBurgMerchants.test.ts',
     'src/systems/world3d/__tests__/buildingSceneModel.test.ts',
+    // 2026-12-14: these timed out at the app lane's 5 s default on Linux CI
+    // (STACK_TRACE_ERROR in run 49279180437 and again in 49343912208) while
+    // measuring 2.7-5.7 s per longest test on a quiet local box:
+    // roadGeometry (4.4 s), preparedHouseholdTown (3.1 s, CI timeouts in two
+    // consecutive runs), drillPath fixture build (5.7 s), atlasGroundDrilldown
+    // (46 s explicit-timeout test), dungeonEntryRuntime (4.4 s),
+    // volumeBubbleCore (2.7 s, one CI timeout under load).
+    'src/systems/world3d/__tests__/roadGeometry.test.ts',
+    'src/systems/worldforge/town/__tests__/preparedHouseholdTown.test.ts',
+    'src/systems/worldforge/provenance/__tests__/drillPath.fixture.test.ts',
+    'src/systems/worldforge/leaf3d/__tests__/atlasGroundDrilldown.test.ts',
+    'src/components/World3D/__tests__/dungeonEntryRuntime.test.ts',
+    'src/systems/worldforge/terrain/__tests__/volumeBubbleCore.test.ts',
     'src/systems/worldforge/bridge/__tests__/**/*.{test,spec}.?(c|m)[jt]s?(x)',
     'src/systems/worldforge/local/__tests__/**/*.{test,spec}.?(c|m)[jt]s?(x)',
     'src/components/BattleMap/__tests__/**/*.{test,spec}.?(c|m)[jt]s?(x)',

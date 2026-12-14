@@ -12,7 +12,7 @@ describe('golden drill path fixture', () => {
     expect(path.cellId).toBeGreaterThanOrEqual(0);
     expect(path.ground.towns.length).toBeGreaterThan(0);
     expect(path.ground.buildings.length).toBeGreaterThan(0);
-  }, 30_000); // first test pays the full drill-path fixture build
+  }, 60_000); // first test pays the full drill-path fixture build
 
   it('is deterministic across two builds', () => {
     const a = buildGoldenDrillPath();
@@ -22,5 +22,5 @@ describe('golden drill path fixture', () => {
     expect(b.biomeIdUsed).toBe(a.biomeIdUsed);
     expect(b.ground.buildings.length).toBe(a.ground.buildings.length);
     expect(b.ground.towns).toEqual(a.ground.towns);
-  });
+  }, 60_000); // two full fixture builds; timed out at the 5 s app default on CI
 });
