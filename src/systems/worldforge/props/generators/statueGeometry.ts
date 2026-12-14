@@ -12,13 +12,13 @@
  *
  * Unit frame: ground contact at y = 0. Deterministic from the seed.
  */
-import * as THREE from 'three';
 import { makeRng } from './proceduralNoise';
 import { PartBuilder, P } from './partBuilder';
+import type { PlainGeometry } from './plainGeometry';
 
 export type MonumentKind = 'statue' | 'milestone' | 'shrine';
 
-export function createStatueGeometry(seed: number, kind: MonumentKind = 'statue'): THREE.BufferGeometry {
+export function createStatueGeometry(seed: number, kind: MonumentKind = 'statue'): PlainGeometry {
   const rng = makeRng(seed ^ 0x57a70);
   const b = new PartBuilder();
   const stone = rng() < 0.5 ? P.STONE : P.STONE_PALE;
@@ -44,8 +44,7 @@ export function createStatueGeometry(seed: number, kind: MonumentKind = 'statue'
     const tilt = (rng() - 0.5) * 0.18;
     b.addBox(0.34, h, 0.26, stone, [0, h / 2 - 0.04, 0], [tilt * 0.4, rng() * Math.PI, tilt]);
     // rounded cap
-    const cap = new THREE.CylinderGeometry(0.17, 0.17, 0.26, 7);
-    b.add(cap, stone, [Math.sin(tilt) * h * 0.5, h - 0.06, 0], [Math.PI / 2, 0, tilt]);
+    b.addCylinder(0.17, 0.17, 0.26, 7, stone, [Math.sin(tilt) * h * 0.5, h - 0.06, 0], [Math.PI / 2, 0, tilt]);
   } else {
     // shrine: stone post + niche box with gable roof + ledge
     const h = 1.1 + rng() * 0.3;

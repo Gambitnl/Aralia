@@ -32,7 +32,7 @@ import { makeGroundWorldProbe, runPropPlacementGate } from '../bridge/propPlacem
 import { fnv1a } from '../seedPath';
 import { propSourceId, type PropInstance } from './propSchema';
 import { exteriorPropClearanceIssues, type ExteriorPropRepairContext } from './exteriorPropRepair';
-import { woodpileShapeV1, capturedWoodpileMatchesV1 } from './generators/woodpileGeometry';
+import { woodpileShapeV1, capturedWoodpileMatchesV1 } from './generators/woodpileShape';
 import { verifyRenderedPropSupport } from '@/systems/worldforge/props/groundPropSupport';
 import type { RenderedGroundPropShape, RenderedGroundPropBounds } from '@/systems/worldforge/props/groundPropGeometry';
 

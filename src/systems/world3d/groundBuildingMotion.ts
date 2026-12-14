@@ -23,7 +23,7 @@
 // (prepareHistoricalTownLoad) needs this pure module. The old path re-exports it.
 
 import {sweepActorBoxes,sweepActorVolumes,sweepActorPoseVolumes,canActorTurn,type ActorBody,type ActorFootprint,type ActorSpace} from './actorPersonalSpace';
-import {woodpileBoxesV1} from '@/systems/worldforge/props/generators/woodpileGeometry';
+import {woodpileBoxesV1} from '@/systems/worldforge/props/generators/woodpileShape';
 import type { GroundWorld } from '@/systems/worldforge/bridge/groundChunkLoader';
 import { doorPartForState, siteDoorKey, siteOrientationFromQuad, sitePartLocalOffset, worldOffsetToSiteLocal } from '@/systems/worldforge/bridge/sitePartTransform';
 import { groundSurfaceYM } from './groundSurfaceYM';
@@ -163,7 +163,7 @@ const DRESSING = new Set(['motif', 'building-material', 'building-weathering', '
 
 function buildBuilding(ground: GroundWorld, b: SourceBuilding, openDoors: ReadonlySet<string>): Building {
   const { rotationY, doorZSign } = siteOrientationFromQuad(b.cornersM);
-  const surface = groundSurfaceYM(ground, b.xM, b.zM);
+  const surface = (b.waterfront?.baseY ?? groundSurfaceYM(ground, b.xM, b.zM));
   const supports: Support[] = [];
   const solids = b.parts.flatMap(source => {
     const p = doorPartForState(source, openDoors.has(siteDoorKey(b.id, source)));

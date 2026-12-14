@@ -4,7 +4,7 @@
  * posts, monuments, smithy furniture, scarecrow, brazier.
  */
 import { describe, it, expect } from 'vitest';
-import type * as THREE from 'three';
+import type { PlainGeometry } from '../plainGeometry';
 import { createGravestoneGeometry, type GravestoneKind } from '../gravestoneGeometry';
 import { createPostGeometry, type PostKind } from '../postGeometry';
 import { createStatueGeometry, type MonumentKind } from '../statueGeometry';
@@ -12,23 +12,23 @@ import { createAnvilGeometry, type SmithyKind } from '../anvilGeometry';
 import { createScarecrowGeometry } from '../scarecrowGeometry';
 import { createBrazierGeometry } from '../brazierGeometry';
 
-function positions(geo: THREE.BufferGeometry): Float32Array {
-  return new Float32Array(geo.getAttribute('position').array as Float32Array);
+function positions(geo: PlainGeometry): Float32Array {
+  return new Float32Array(geo.positions);
 }
 
 /** All generator entry points, flattened to (label, factory) pairs. */
-const CASES: Array<[string, (seed: number) => THREE.BufferGeometry]> = [
+const CASES: Array<[string, (seed: number) => PlainGeometry]> = [
   ...(['headstone', 'tomb', 'cross'] as GravestoneKind[]).map(
-    (k): [string, (s: number) => THREE.BufferGeometry] => [`gravestone:${k}`, (s) => createGravestoneGeometry(s, k)],
+    (k): [string, (s: number) => PlainGeometry] => [`gravestone:${k}`, (s) => createGravestoneGeometry(s, k)],
   ),
   ...(['lantern', 'sign', 'fingerpost'] as PostKind[]).map(
-    (k): [string, (s: number) => THREE.BufferGeometry] => [`post:${k}`, (s) => createPostGeometry(s, k)],
+    (k): [string, (s: number) => PlainGeometry] => [`post:${k}`, (s) => createPostGeometry(s, k)],
   ),
   ...(['statue', 'milestone', 'shrine'] as MonumentKind[]).map(
-    (k): [string, (s: number) => THREE.BufferGeometry] => [`monument:${k}`, (s) => createStatueGeometry(s, k)],
+    (k): [string, (s: number) => PlainGeometry] => [`monument:${k}`, (s) => createStatueGeometry(s, k)],
   ),
   ...(['anvil', 'grindstone'] as SmithyKind[]).map(
-    (k): [string, (s: number) => THREE.BufferGeometry] => [`smithy:${k}`, (s) => createAnvilGeometry(s, k)],
+    (k): [string, (s: number) => PlainGeometry] => [`smithy:${k}`, (s) => createAnvilGeometry(s, k)],
   ),
   ['scarecrow', (s) => createScarecrowGeometry(s)],
   ['brazier', (s) => createBrazierGeometry(s)],
@@ -44,9 +44,9 @@ describe('owned town prop generators', () => {
       it('has position, color and normal attributes, all finite', () => {
         for (const seed of [3, 4, 5]) {
           const geo = make(seed);
-          const pos = geo.getAttribute('position').array as Float32Array;
-          const col = geo.getAttribute('color').array as Float32Array;
-          const nrm = geo.getAttribute('normal').array as Float32Array;
+          const pos = new Float32Array(geo.positions);
+          const col = new Float32Array(geo.colors ?? []);
+          const nrm = new Float32Array(geo.normals);
           expect(pos.length).toBeGreaterThan(0);
           expect(col.length).toBe(pos.length);
           expect(nrm.length).toBe(pos.length);
@@ -61,7 +61,7 @@ describe('owned town prop generators', () => {
 
       it('is ground-origin and walking-scale (base near y=0, height 0.3–4 m, radius < 4 m)', () => {
         for (const seed of [7, 8, 9]) {
-          const pos = make(seed).getAttribute('position').array as Float32Array;
+          const pos = new Float32Array(make(seed).positions);
           let minY = Infinity, maxY = -Infinity, maxR = 0;
           for (let i = 0; i < pos.length; i += 3) {
             minY = Math.min(minY, pos[i + 1]);

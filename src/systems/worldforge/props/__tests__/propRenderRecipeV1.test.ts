@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import type { PropInstance } from '../propSchema';
-import { woodpileShapeV1 } from '../generators/woodpileGeometry';
+import { woodpileShapeV1 } from '../generators/woodpileShape';
 import { createPropGeometriesV1, disposePropGeometriesV1, propRenderScaleV1, propShapeV1 } from '../generators/propRenderRecipeV1';
 
 const prop = (defId: string, scale = 1): PropInstance => ({defId,xM:17,zM:31,rotationRad:.7,variation:{scale,variant:3}});
@@ -51,18 +51,13 @@ describe('existing prop render recipe shared with placement', () => {
     expect(()=>propShapeV1(prop('crate',NaN),{x:0,z:0})).toThrow('Invalid prop recipe scale');
   });
 
-  it('supports one owned geometry library for a batch and disposes each shared geometry once', () => {
-    const g=createPropGeometriesV1(),counts=new Map<THREE.BufferGeometry,number>();
-    const geometries=[g.box,g.barrel,g.sack,g.hay,...g.bushes,...g.boulders,...g.logs,...Object.values(g.composed),...Object.values(g.town).flatMap(f=>f.geometries)];
-    for(const geometry of new Set(geometries))geometry.addEventListener('dispose',()=>counts.set(geometry,(counts.get(geometry)??0)+1));
+  it('supports one owned geometry library for a batch (plain geometries need no disposal)', () => {
+    const g=createPropGeometriesV1();
     for(const id of ['crate','barrel','sack','haystack','bush','boulder','fallen-log','market-stall','woodpile','fence-run','well','water-trough','cart','crate-stack','brazier','statue']) {
       const result=propShapeV1(prop(id),{x:0,z:0},g);
       expect(result?.triangles.length,id).toBeGreaterThan(0);
       expect(result?.triangles.flat(2).every(Number.isFinite),id).toBe(true);
     }
-    expect(counts.size).toBe(0);
-    disposePropGeometriesV1(g);
-    expect(counts.size).toBe(new Set(geometries).size);
-    expect([...counts.values()].every(count=>count===1)).toBe(true);
+    expect(()=>disposePropGeometriesV1(g)).not.toThrow();
   });
 });

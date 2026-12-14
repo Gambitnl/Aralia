@@ -22,7 +22,6 @@
  */
 // @dependencies-end
 
-import * as THREE from 'three';
 import type { PropInstance } from '../propSchema';
 import { propSourceId } from '../propSchema';
 import type { SceneOrigin } from '@/systems/world3d/sceneOrigin';
@@ -31,8 +30,14 @@ import { createRockGeometry } from './rockGeometry';
 import { createLogGeometry } from './logGeometry';
 import { createBushGeometry } from './bushGeometry';
 import { hash3 } from './proceduralNoise';
-import { createWoodpileLogGeometryV1, WOODPILE_LOG_POSITIONS_V1 } from './woodpileGeometry';
+import { WOODPILE_LOG_POSITIONS_V1 } from './woodpileShape';
 import { buildTownPropForms } from './townPropForms';
+import {
+  applyMatrixToPoint, applyQuaternionToPoint, boxGeometry, composeMatrix, cylinderGeometry,
+  expandIndexed, multiplyMatrices, quaternionAxisAngle, quaternionFromEulerXYZ,
+  quaternionInvert, quaternionMultiply, sphereGeometry,
+  type IndexedGeometry, type Mat4, type PlainGeometry, type Quat,
+} from './plainGeometry';
 
 // ── Palette: flat wood/stone tones consistent with the styled-town look ─────
 const WOOD = '#8a6a48';
@@ -58,24 +63,22 @@ const CANVAS_RED = '#b0563f';
 
 export const PROP_PALETTE_V1 = {WOOD,WOOD_DARK,WOOD_PALE,STONE,ROCK,ROCK_MOSSY,LEAF,HAY,SACK,CANVAS,CANVAS_RED};
 export interface PropVisualPoseV1 { rot: number; tilt: number; tiltAxis: [number, number] }
-export function composeTiltedRotationV1(
-  out: THREE.Quaternion,
-  up: THREE.Vector3,
-  scratchAxis: THREE.Vector3,
-  scratchTilt: THREE.Quaternion,
-  it: PropVisualPoseV1,
-): THREE.Quaternion {
-  out.setFromAxisAngle(up, it.rot);
+/** Plain-quaternion form of the yaw-then-lean rotation (three.js semantics:
+ * yaw about +Y, then premultiply the surface lean). Lazy renderers wrap the
+ * tuple back into THREE.Quaternion. */
+export function composeTiltedRotationV1(it: PropVisualPoseV1): Quat {
+  let out = quaternionAxisAngle([0, 1, 0], it.rot);
   if (it.tilt !== 0) {
-    scratchAxis.set(it.tiltAxis[0], 0, it.tiltAxis[1]);
-    if (scratchAxis.lengthSq() > 1e-12) {
-      scratchAxis.normalize();
+    const ax = it.tiltAxis[0], az = it.tiltAxis[1];
+    const lenSq = ax * ax + az * az;
+    if (lenSq > 1e-12) {
+      const il = 1 / Math.sqrt(lenSq);
       // NEGATIVE angle. `fitToSurface` returns the axis `[-nz, nx]/|n_xz|`, and
       // a right-hand turn about that axis by +tiltRad lifts the DOWNHILL edge —
       // it leans the prop off the slope instead of onto it. See the sign note in
       // bridge/propPlacementGate.ts; the placement gate scores the same lean.
-      scratchTilt.setFromAxisAngle(scratchAxis, -it.tilt);
-      out.premultiply(scratchTilt);
+      const tiltQ = quaternionAxisAngle([ax * il, 0, az * il], -it.tilt);
+      out = quaternionMultiply(tiltQ, out);
     }
   }
   return out;
@@ -271,11 +274,18 @@ export const COMPOSED_PROP_IDS = [
 ] as const;
 
 
+function soupOf(geom: IndexedGeometry): PlainGeometry {
+  const positions = expandIndexed(geom).positions;
+  const normals: number[] = [];
+  for (const i of geom.indices) normals.push(geom.normals[i * 3], geom.normals[i * 3 + 1], geom.normals[i * 3 + 2]);
+  return { positions, normals };
+}
+
 export function createPropGeometriesV1() { return {
-      box: new THREE.BoxGeometry(1, 1, 1),
-      barrel: new THREE.CylinderGeometry(0.42, 0.36, 1, 10),
-      sack: new THREE.SphereGeometry(0.5, 8, 6),
-      hay: new THREE.SphereGeometry(0.5, 8, 6),
+      box: soupOf(boxGeometry(1, 1, 1)),
+      barrel: soupOf(cylinderGeometry(0.42, 0.36, 1, 10)),
+      sack: soupOf(sphereGeometry(0.5, 8, 6)),
+      hay: soupOf(sphereGeometry(0.5, 8, 6)),
       // Owned seeded generators (world-props slice 1): cached variants,
       // instanced per variant. Seeds are frozen constants → deterministic.
       bushes: [0, 1, 2].map((i) => createBushGeometry(i + 21)),
@@ -285,12 +295,12 @@ export function createPropGeometriesV1() { return {
       // dimensions in instance matrices; cylinders retain the exact authored
       // taper and segment counts from the former per-prop JSX.
       composed: {
-        box: new THREE.BoxGeometry(1, 1, 1),
-        'stall-post': new THREE.CylinderGeometry(0.05, 0.06, 2.1, 6),
-        'woodpile-log': createWoodpileLogGeometryV1(),
-        'well-ring': new THREE.CylinderGeometry(0.8, 0.85, 0.9, 10),
-        'cart-wheel': new THREE.CylinderGeometry(0.45, 0.45, 0.08, 10),
-      } satisfies Record<ComposedGeometryKey, THREE.BufferGeometry>,
+        box: soupOf(boxGeometry(1, 1, 1)),
+        'stall-post': soupOf(cylinderGeometry(0.05, 0.06, 2.1, 6)),
+        'woodpile-log': soupOf(cylinderGeometry(0.14, 0.14, 1.4, 7)),
+        'well-ring': soupOf(cylinderGeometry(0.8, 0.85, 0.9, 10)),
+        'cart-wheel': soupOf(cylinderGeometry(0.45, 0.45, 0.08, 10)),
+      } satisfies Record<ComposedGeometryKey, PlainGeometry>,
       // Owned TOWN prop generators (vertex-colored composed meshes):
       // gravestone/tomb/cross, lantern/sign/fingerpost, statue/milestone/
       // shrine, anvil/grindstone, scarecrow, brazier.
@@ -329,10 +339,10 @@ export function propWorldVerticalLiftV1(p: PropInstance, origin: SceneOrigin, g:
   return profile?profile.base[1]*propRenderScaleV1(p,origin)*profile.yLift*Math.cos(p.surface?.tiltRad??0):0;
 }
 
-export function disposePropGeometriesV1(g: PropGeometriesV1): void {
-  const geometries = [g.box,g.barrel,g.sack,g.hay,...g.bushes,...g.boulders,...g.logs,
-    ...Object.values(g.composed),...Object.values(g.town).flatMap(f=>f.geometries)];
-  for (const geometry of new Set(geometries)) geometry.dispose();
+/** Plain geometries own no GPU resources, so disposal is a no-op retained
+ * for call-site compatibility (lazy renderers dispose only their own
+ * THREE.BufferGeometry wrappers). */
+export function disposePropGeometriesV1(_g: PropGeometriesV1): void {
 }
 
 /** Actual scaled triangles in the same pose-local frame used by mounted-shape
@@ -344,24 +354,23 @@ export function propShapeV1(p: PropInstance, origin: SceneOrigin, supplied?: Pro
     const form = renderFormForV1(p.defId), scale = propRenderScaleV1(p,origin);
     if (!(scale>0) || !Number.isFinite(scale)) throw Error('Invalid prop recipe scale');
     const triangles: RenderedGroundPropShape['triangles'] = [];
-    const vertex = new THREE.Vector3();
-    const append = (geometry: THREE.BufferGeometry, matrix: THREE.Matrix4) => {
-      const positions=geometry.getAttribute('position'), index=geometry.getIndex(), count=index?.count??positions.count;
-      if (count%3) throw Error('Invalid recipe triangles');
-      for(let j=0;j<count;j+=3){
-        const points=[j,j+1,j+2].map(k=>{vertex.fromBufferAttribute(positions,index?index.getX(k):k).applyMatrix4(matrix);
-          return [vertex.x,vertex.y,vertex.z] as PropShapePoint;});
+    const append = (geometry: PlainGeometry, matrix: Mat4) => {
+      const positions = geometry.positions;
+      if (positions.length % 9) throw Error('Invalid recipe triangles');
+      for(let j=0;j<positions.length;j+=9){
+        const points=[0,1,2].map(k=>applyMatrixToPoint(matrix,
+          [positions[j+k*3],positions[j+k*3+1],positions[j+k*3+2]]) as PropShapePoint);
         triangles.push([points[0],points[1],points[2]]);
       }
     };
     const pieces = composedPrimitivesV1(form,p.variation);
     if(pieces.length){
-      const parent=new THREE.Matrix4().makeScale(scale,scale,scale);
+      const parent=composeMatrix([0,0,0],[0,0,0,1],[scale,scale,scale]);
       for(const piece of pieces){
-        const local=new THREE.Matrix4().compose(new THREE.Vector3(...piece.position),
-          new THREE.Quaternion().setFromEuler(new THREE.Euler(...(piece.rotation??[0,0,0]))),
-          new THREE.Vector3(...(piece.scale??[1,1,1])));
-        append(g.composed[piece.geometry],new THREE.Matrix4().multiplyMatrices(parent,local));
+        const local=composeMatrix([...piece.position],
+          quaternionFromEulerXYZ(...(piece.rotation??[0,0,0])),
+          piece.scale ? [...piece.scale] : [1, 1, 1]);
+        append(g.composed[piece.geometry],multiplyMatrices(parent,local));
       }
     } else {
       const variant=p.variation.variant;
@@ -371,12 +380,11 @@ export function propShapeV1(p: PropInstance, origin: SceneOrigin, supplied?: Pro
         form==='bush'?g.bushes[variant%3]:form==='boulder'?g.boulders[variant%4]:form==='fallen-log'?g.logs[variant%3]:undefined);
       if(!geometry)return undefined;
       const profile=SIMPLE_PROP_RENDER_V1[town?'town':form];
-      const tilt=p.surface?.tiltRad??0, q=composeTiltedRotationV1(new THREE.Quaternion(),new THREE.Vector3(0,1,0),
-        new THREE.Vector3(),new THREE.Quaternion(),{rot:p.rotationRad,tilt,tiltAxis:p.surface?.tiltAxis??[1,0]});
+      const tilt=p.surface?.tiltRad??0, q=composeTiltedRotationV1({rot:p.rotationRad,tilt,tiltAxis:p.surface?.tiltAxis??[1,0]});
       // The renderer's lift is world-vertical after rotation. Undo the pose
       // rotation to express that exact lift in the captured local frame.
-      const lift=new THREE.Vector3(0,propWorldVerticalLiftV1(p,origin,g),0).applyQuaternion(q.clone().invert());
-      append(geometry,new THREE.Matrix4().compose(lift,new THREE.Quaternion(),new THREE.Vector3(...profile.base).multiplyScalar(scale)));
+      const lift=applyQuaternionToPoint(quaternionInvert(q),[0,propWorldVerticalLiftV1(p,origin,g),0]);
+      append(geometry,composeMatrix(lift,[0,0,0,1],[profile.base[0]*scale,profile.base[1]*scale,profile.base[2]*scale]));
     }
     return {sourceId:propSourceId(p),defId:p.defId,variation:{...p.variation},triangles};
   } finally {if(!supplied)disposePropGeometriesV1(g);}

@@ -25,13 +25,14 @@
 // Moved from components/World3D/groundPropSupport.ts on 2026-11-02 (GG-587): systems/ code
 // may not import components/ (lint rule C11). The old path re-exports it.
 
-import * as THREE from 'three';
 import { propSourceId, type PropInstance } from '@/systems/worldforge/props/propSchema';
+import { applyMatrixToPoint, type Vec3 } from './generators/plainGeometry';
 import type { SurfaceProbe } from '@/systems/worldforge/terrain/surfaceProbe';
 import { FEET_PER_METER } from '@/systems/worldforge/terrain/surfaceProbe';
 import { TOWN_THRESHOLDS } from '@/systems/worldforge/placement/thresholds';
 import { FOOTPRINT_GRID } from '@/systems/worldforge/placement/placedObject';
-import { renderedPropPose, type RenderedGroundPropShape } from './groundPropGeometry';
+import { renderedPropPose } from './groundPropPose';
+import type { RenderedGroundPropShape } from './groundPropGeometry';
 
 export interface RenderedPropSupport {
   passed: boolean;
@@ -43,13 +44,13 @@ export interface RenderedPropSupport {
 }
 
 /** Vertical intersection with a triangle; lowest hit is the real lower hull. */
-function hullY(x: number, z: number, a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3): number | undefined {
-  const denominator = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z);
+function hullY(x: number, z: number, a: Vec3, b: Vec3, c: Vec3): number | undefined {
+  const denominator = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]);
   if (Math.abs(denominator) < 1e-12) return undefined;
-  const u = ((b.z - c.z) * (x - c.x) + (c.x - b.x) * (z - c.z)) / denominator;
-  const v = ((c.z - a.z) * (x - c.x) + (a.x - c.x) * (z - c.z)) / denominator;
+  const u = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / denominator;
+  const v = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / denominator;
   const w = 1 - u - v;
-  return u >= -1e-8 && v >= -1e-8 && w >= -1e-8 ? u * a.y + v * b.y + w * c.y : undefined;
+  return u >= -1e-8 && v >= -1e-8 && w >= -1e-8 ? u * a[1] + v * b[1] + w * c[1] : undefined;
 }
 
 export function verifyRenderedPropSupport(prop: PropInstance, shape: RenderedGroundPropShape,
@@ -65,13 +66,17 @@ export function verifyRenderedPropSupport(prop: PropInstance, shape: RenderedGro
   if (!shape.triangles.length || shape.triangles.some(t => t.length !== 3 || t.some(p => p.length !== 3 || !p.every(Number.isFinite))))
     return refuse('invalid-prop-shape');
   const pose = renderedPropPose(prop, fit.groundYM - fit.sinkM);
-  const triangles = shape.triangles.map(t => t.map(p => new THREE.Vector3(...p).applyMatrix4(pose)));
-  const box = new THREE.Box3(); for (const triangle of triangles) for (const point of triangle) box.expandByPoint(point);
-  if (box.isEmpty() || box.max.x - box.min.x < 1e-8 || box.max.z - box.min.z < 1e-8) return refuse('degenerate-prop-footprint');
+  const triangles = shape.triangles.map(t => t.map(p => applyMatrixToPoint(pose, p)));
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const triangle of triangles) for (const point of triangle) {
+    minX = Math.min(minX, point[0]); maxX = Math.max(maxX, point[0]);
+    minZ = Math.min(minZ, point[2]); maxZ = Math.max(maxZ, point[2]);
+  }
+  if (maxX - minX < 1e-8 || maxZ - minZ < 1e-8) return refuse('degenerate-prop-footprint');
   const gaps: number[] = [], slopes: number[] = [];
   for (let ix = 0; ix < FOOTPRINT_GRID; ix++) for (let iz = 0; iz < FOOTPRINT_GRID; iz++) {
-    const x = box.min.x + (box.max.x - box.min.x) * ix / (FOOTPRINT_GRID - 1);
-    const z = box.min.z + (box.max.z - box.min.z) * iz / (FOOTPRINT_GRID - 1);
+    const x = minX + (maxX - minX) * ix / (FOOTPRINT_GRID - 1);
+    const z = minZ + (maxZ - minZ) * iz / (FOOTPRINT_GRID - 1);
     let lower = Infinity;
     for (const t of triangles) {
       const y = hullY(x, z, t[0], t[1], t[2]); if (y !== undefined) lower = Math.min(lower, y);
@@ -90,9 +95,9 @@ export function verifyRenderedPropSupport(prop: PropInstance, shape: RenderedGro
   // every actual vertex too; this strengthens penetration without widening
   // the existing tolerance or pretending an empty gap is a solid base.
   for (const triangle of triangles) for (const point of triangle) {
-    const ground = probe.sampleAt(point.x * FEET_PER_METER, point.z * FEET_PER_METER);
+    const ground = probe.sampleAt(point[0] * FEET_PER_METER, point[2] * FEET_PER_METER);
     if (!Number.isFinite(ground.elevationFt)) return refuse('unknown-ground');
-    penetrationFt = Math.max(penetrationFt, ground.elevationFt - point.y * FEET_PER_METER);
+    penetrationFt = Math.max(penetrationFt, ground.elevationFt - point[1] * FEET_PER_METER);
   }
   const mean = slopes.reduce((a, b) => a + b, 0) / slopes.length;
   const variance = slopes.reduce((sum, slope) => sum + (slope - mean) ** 2, 0) / slopes.length;

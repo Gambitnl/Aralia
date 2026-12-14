@@ -125,7 +125,7 @@ describe('cached footprint matches the full recipe',()=>{
             renderRecipe:'props-v1' as const,renderScale:.83,
             surface:{groundYM:0,sinkM:0,tiltRad:tilt,tiltAxis:[.6,.8] as [number,number]}};
           const shape=propShapeV1(prop,{x:0,z:0},library);if(!shape)continue;supported=true;
-          const pose=renderedPropPose(prop,0),v=new THREE.Vector3();
+          const pose=new THREE.Matrix4().fromArray(renderedPropPose(prop,0)),v=new THREE.Vector3();
           const reference=convexFootprint(shape.triangles.flat().map(point=>{v.set(...point).applyMatrix4(pose);return {x:v.x,z:v.z};}));
           const cached=freshPropFootprint(prop,library);
           expect(cached.length,defId).toBeGreaterThanOrEqual(3);

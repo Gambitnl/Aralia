@@ -9,7 +9,7 @@ import { propSourceId, type PropInstance } from '../propSchema';
 import { exteriorRevisionContext, exteriorRevisionChain, exteriorPropBaseline, freezeExteriorPropRevision,
   propDataSignature, replayExteriorPropRevisions, type ExteriorPropRevision } from '../exteriorPropRevision';
 import { proposeExteriorPropRepair } from '../exteriorPropRepair';
-import { woodpileShapeV1 } from '../generators/woodpileGeometry';
+import { woodpileShapeV1 } from '../generators/woodpileShape';
 import { verifyRenderedPropSupport } from '@/components/World3D/groundPropSupport';
 import type { RenderedGroundPropBounds } from '@/components/World3D/groundPropGeometry';
 import { townReducer } from '@/state/reducers/townReducer';

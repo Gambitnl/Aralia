@@ -55,7 +55,7 @@ describe('actual rendered prop lower-hull support', () => {
     const root = new THREE.Group(), current = { ...prop, rotationRad: .7, variation: { scale: 2, variant: 0 } };
     const geometry = new THREE.BoxGeometry(1, 1, 1); geometry.translate(0, .5, 0);
     const mesh = new THREE.InstancedMesh(geometry, new THREE.MeshBasicMaterial(), 1);
-    mesh.setMatrixAt(0, renderedPropPose(current, 0).multiply(new THREE.Matrix4().makeScale(2, 2, 2)));
+    mesh.setMatrixAt(0, new THREE.Matrix4().fromArray(renderedPropPose(current, 0)).multiply(new THREE.Matrix4().makeScale(2, 2, 2)));
     setGroundPropInstanceSources(mesh, [groundPropInstanceSource(current)]); root.add(mesh);
     const before = mesh.instanceMatrix.array.slice();
     const result = captureRenderedGroundPropShape(root, { x: 0, z: 0 }, current, 0);
@@ -69,7 +69,7 @@ describe('actual rendered prop lower-hull support', () => {
       surface: { ...prop.surface!, tiltRad: .15, tiltAxis: [1, 0] } };
     const geometry = new THREE.BoxGeometry(1, 1, 1); geometry.translate(0, .5, 0);
     const mesh = new THREE.InstancedMesh(geometry, new THREE.MeshBasicMaterial(), 1);
-    mesh.setMatrixAt(0, renderedPropPose(current, 0)); setGroundPropInstanceSources(mesh, [groundPropInstanceSource(current)]); root.add(mesh);
+    mesh.setMatrixAt(0, new THREE.Matrix4().fromArray(renderedPropPose(current, 0))); setGroundPropInstanceSources(mesh, [groundPropInstanceSource(current)]); root.add(mesh);
     const result = captureRenderedGroundPropShape(root, { x: 0, z: 0 }, current, 0);
     expect(result.issues).toEqual([]);
     const y = result.shape!.triangles.flat().map(p => p[1]);

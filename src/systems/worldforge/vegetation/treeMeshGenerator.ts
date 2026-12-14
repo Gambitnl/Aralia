@@ -31,7 +31,12 @@
  * Standard indexed BufferGeometry attributes only — works on WebGLRenderer and
  * WebGPURenderer alike (no TSL, per renderer decision spec §8).
  */
-import * as THREE from 'three';
+import {
+  applyMatrix3ToDirection, applyMatrixToPoint, coneGeometry, cylinderGeometry,
+  icosahedronGeometry, multiplyMatrices, normalMatrix3, quaternionAxisAngle,
+  composeMatrix, rotationMatrixXYZ, translationMatrix,
+  type IndexedGeometry, type Mat4,
+} from '../props/generators/plainGeometry';
 
 /**
  * Species widened from three to six (2026-08-04, ez-tree adoption). Three meant
@@ -134,8 +139,8 @@ const BARK: [number, number, number] = [0.34, 0.24, 0.16];
 const BARK_SCRUB: [number, number, number] = [0.38, 0.3, 0.2];
 
 interface MergePart {
-  geom: THREE.BufferGeometry;
-  matrix: THREE.Matrix4;
+  geom: IndexedGeometry;
+  matrix: Mat4;
   color: [number, number, number];
 }
 
@@ -144,45 +149,42 @@ function mergeParts(parts: MergePart[]): TreeGeometryData {
   let vertCount = 0;
   let idxCount = 0;
   for (const p of parts) {
-    vertCount += p.geom.attributes.position.count;
-    idxCount += p.geom.index ? p.geom.index.count : p.geom.attributes.position.count;
+    vertCount += p.geom.positions.length / 3;
+    idxCount += p.geom.indices.length || p.geom.positions.length / 3;
   }
   const positions = new Float32Array(vertCount * 3);
   const normals = new Float32Array(vertCount * 3);
   const colors = new Float32Array(vertCount * 3);
   const indices = new Uint32Array(idxCount);
 
-  const v = new THREE.Vector3();
-  const normalMatrix = new THREE.Matrix3();
   let vOff = 0;
   let iOff = 0;
   for (const p of parts) {
-    const pos = p.geom.attributes.position;
-    const nrm = p.geom.attributes.normal;
-    normalMatrix.getNormalMatrix(p.matrix);
-    for (let i = 0; i < pos.count; i++) {
-      v.fromBufferAttribute(pos, i).applyMatrix4(p.matrix);
-      positions[(vOff + i) * 3] = v.x;
-      positions[(vOff + i) * 3 + 1] = v.y;
-      positions[(vOff + i) * 3 + 2] = v.z;
-      v.fromBufferAttribute(nrm, i).applyMatrix3(normalMatrix).normalize();
-      normals[(vOff + i) * 3] = v.x;
-      normals[(vOff + i) * 3 + 1] = v.y;
-      normals[(vOff + i) * 3 + 2] = v.z;
-      colors[(vOff + i) * 3] = p.color[0];
-      colors[(vOff + i) * 3 + 1] = p.color[1];
-      colors[(vOff + i) * 3 + 2] = p.color[2];
+    const pos = p.geom.positions;
+    const nrm = p.geom.normals;
+    const nm = normalMatrix3(p.matrix);
+    for (let vi = 0; vi < pos.length / 3; vi++) {
+      const tp = applyMatrixToPoint(p.matrix, [pos[vi * 3], pos[vi * 3 + 1], pos[vi * 3 + 2]]);
+      positions[(vOff + vi) * 3] = tp[0];
+      positions[(vOff + vi) * 3 + 1] = tp[1];
+      positions[(vOff + vi) * 3 + 2] = tp[2];
+      const tn = applyMatrix3ToDirection(nm, [nrm[vi * 3], nrm[vi * 3 + 1], nrm[vi * 3 + 2]]);
+      const nl = Math.hypot(tn[0], tn[1], tn[2]) || 1;
+      normals[(vOff + vi) * 3] = tn[0] / nl;
+      normals[(vOff + vi) * 3 + 1] = tn[1] / nl;
+      normals[(vOff + vi) * 3 + 2] = tn[2] / nl;
+      colors[(vOff + vi) * 3] = p.color[0];
+      colors[(vOff + vi) * 3 + 1] = p.color[1];
+      colors[(vOff + vi) * 3 + 2] = p.color[2];
     }
-    const idx = p.geom.index;
-    if (idx) {
-      for (let i = 0; i < idx.count; i++) indices[iOff + i] = idx.getX(i) + vOff;
-      iOff += idx.count;
+    if (p.geom.indices.length) {
+      for (let i = 0; i < p.geom.indices.length; i++) indices[iOff + i] = p.geom.indices[i] + vOff;
+      iOff += p.geom.indices.length;
     } else {
-      for (let i = 0; i < pos.count; i++) indices[iOff + i] = vOff + i;
-      iOff += pos.count;
+      for (let i = 0; i < pos.length / 3; i++) indices[iOff + i] = vOff + i;
+      iOff += pos.length / 3;
     }
-    vOff += pos.count;
-    p.geom.dispose();
+    vOff += pos.length / 3;
   }
   return { positions, normals, colors, indices };
 }
@@ -195,10 +197,11 @@ function trunkPart(
   color: [number, number, number],
   lean = 0,
 ): MergePart {
-  const geom = new THREE.CylinderGeometry(rTop, rBottom, height, 6, 1, false);
-  const m = new THREE.Matrix4()
-    .makeRotationZ((rng() - 0.5) * lean)
-    .multiply(new THREE.Matrix4().makeTranslation(0, height / 2, 0));
+  const geom = cylinderGeometry(rTop, rBottom, height, 6, 1, false);
+  const m = multiplyMatrices(
+    rotationMatrixXYZ(0, 0, (rng() - 0.5) * lean),
+    translationMatrix([0, height / 2, 0]),
+  );
   return { geom, matrix: m, color };
 }
 
@@ -211,20 +214,27 @@ function blobPart(
   z: number,
   tint: number,
 ): MergePart {
-  const geom = new THREE.IcosahedronGeometry(radius, 1);
+  const geom = icosahedronGeometry(radius, 1);
   // Deterministic vertex jitter so blobs read organic, not CSG-spherical.
-  const pos = geom.attributes.position;
+  // (Shared indexed vertices: jitter stays watertight.)
   const jitterRng = mulberry32(Math.floor(rng() * 0xffffffff));
-  for (let i = 0; i < pos.count; i++) {
+  const pos = [...geom.positions];
+  for (let i = 0; i < pos.length; i += 3) {
     const j = 1 + (jitterRng() - 0.5) * 0.35;
-    pos.setXYZ(i, pos.getX(i) * j, pos.getY(i) * j, pos.getZ(i) * j);
+    pos[i] *= j; pos[i + 1] *= j; pos[i + 2] *= j;
   }
-  geom.computeVertexNormals();
-  const m = new THREE.Matrix4()
-    .makeTranslation(x, y, z)
-    .multiply(new THREE.Matrix4().makeScale(1, 0.85, 1));
+  // Smooth per-vertex normals from the jittered directions.
+  const normals = new Array<number>(pos.length);
+  for (let i = 0; i < pos.length; i += 3) {
+    const len = Math.hypot(pos[i], pos[i + 1], pos[i + 2]) || 1;
+    normals[i] = pos[i] / len; normals[i + 1] = pos[i + 1] / len; normals[i + 2] = pos[i + 2] / len;
+  }
+  const m = multiplyMatrices(
+    translationMatrix([x, y, z]),
+    composeMatrix([0, 0, 0], [0, 0, 0, 1], [1, 0.85, 1]),
+  );
   const c = 0.85 + tint * 0.15;
-  return { geom, matrix: m, color: [c * 0.95, c, c * 0.95] };
+  return { geom: { positions: pos, normals, indices: geom.indices }, matrix: m, color: [c * 0.95, c, c * 0.95] };
 }
 
 /**
@@ -242,20 +252,25 @@ function padPart(
   z: number,
   tint: number,
 ): MergePart {
-  const geom = new THREE.IcosahedronGeometry(radius, 1);
-  const pos = geom.attributes.position;
+  const geom = icosahedronGeometry(radius, 1);
   const jitterRng = mulberry32(Math.floor(rng() * 0xffffffff));
-  for (let i = 0; i < pos.count; i++) {
+  const pos = [...geom.positions];
+  for (let i = 0; i < pos.length; i += 3) {
     const j = 1 + (jitterRng() - 0.5) * 0.3;
     // Flatten hard in Y, spread in XZ: a pad, not a ball.
-    pos.setXYZ(i, pos.getX(i) * j * 1.25, pos.getY(i) * j * 0.42, pos.getZ(i) * j * 1.25);
+    pos[i] *= j * 1.25; pos[i + 1] *= j * 0.42; pos[i + 2] *= j * 1.25;
   }
-  geom.computeVertexNormals();
-  const m = new THREE.Matrix4()
-    .makeTranslation(x, y, z)
-    .multiply(new THREE.Matrix4().makeRotationY(rng() * Math.PI));
+  const normals = new Array<number>(pos.length);
+  for (let i = 0; i < pos.length; i += 3) {
+    const len = Math.hypot(pos[i], pos[i + 1], pos[i + 2]) || 1;
+    normals[i] = pos[i] / len; normals[i + 1] = pos[i + 1] / len; normals[i + 2] = pos[i + 2] / len;
+  }
+  const m = multiplyMatrices(
+    translationMatrix([x, y, z]),
+    rotationMatrixXYZ(0, rng() * Math.PI, 0),
+  );
   const c = 0.85 + tint * 0.15;
-  return { geom, matrix: m, color: [c * 0.93, c, c * 0.93] };
+  return { geom: { positions: pos, normals, indices: geom.indices }, matrix: m, color: [c * 0.93, c, c * 0.93] };
 }
 
 function buildConifer(rng: () => number, form: TreeForm = 'spire'): TreeGeometryData {
@@ -279,7 +294,7 @@ function buildConifer(rng: () => number, form: TreeForm = 'spire'): TreeGeometry
     const r = umbrella
       ? (0.34 - 0.09 * frac) * (0.9 + rng() * 0.25)
       : (0.24 - 0.17 * frac) * (0.9 + rng() * 0.25);
-    const geom = new THREE.ConeGeometry(r, tierH, 7);
+    const geom = coneGeometry(r, tierH, 7);
 
     // Yaw each tier off its neighbours. Identical 7-gons stacked in phase line
     // their facets up into one flat face, which is what made a stack of cones
@@ -289,13 +304,14 @@ function buildConifer(rng: () => number, form: TreeForm = 'spire'): TreeGeometry
     // instead of every tier sitting level like a stack of hats.
     const droop = (umbrella ? 0.1 : 0.16) * tierH * (0.6 + rng() * 0.8);
 
-    const m = new THREE.Matrix4()
-      .makeTranslation(
+    const m = multiplyMatrices(
+      translationMatrix([
         (rng() - 0.5) * 0.02,
         tierBase + tierH / 2 - droop,
         (rng() - 0.5) * 0.02,
-      )
-      .multiply(new THREE.Matrix4().makeRotationY(yaw));
+      ]),
+      rotationMatrixXYZ(0, yaw, 0),
+    );
     const c = 0.78 + rng() * 0.12; // conifers slightly darker than broadleaf
     parts.push({ geom, matrix: m, color: [c * 0.9, c, c * 0.92] });
   }
@@ -303,8 +319,8 @@ function buildConifer(rng: () => number, form: TreeForm = 'spire'): TreeGeometry
   // The droop offset can pull the highest tier under y=1; a slim crown cone
   // restores the unit frame the instancer scales against.
   parts.push({
-    geom: new THREE.ConeGeometry(0.05, 0.2, 7),
-    matrix: new THREE.Matrix4().makeTranslation(0, 0.9, 0),
+    geom: coneGeometry(0.05, 0.2, 7),
+    matrix: translationMatrix([0, 0.9, 0]),
     color: [0.7, 0.78, 0.72],
   });
   return mergeParts(parts);
@@ -317,15 +333,17 @@ function buildBroadleaf(rng: () => number, form: TreeForm = 'dome'): TreeGeometr
   // 1-2 short branch stubs reaching into the canopy.
   const branches = 1 + Math.floor(rng() * 2);
   for (let b = 0; b < branches; b++) {
-    const geom = new THREE.CylinderGeometry(0.018, 0.03, 0.3, 5, 1, false);
+    const geom = cylinderGeometry(0.018, 0.03, 0.3, 5, 1, false);
     const ang = rng() * Math.PI * 2;
     const tilt = 0.5 + rng() * 0.5;
-    const m = new THREE.Matrix4()
-      .makeTranslation(Math.cos(ang) * 0.08, 0.45 + rng() * 0.08, Math.sin(ang) * 0.08)
-      .multiply(new THREE.Matrix4().makeRotationAxis(
-        new THREE.Vector3(Math.sin(ang), 0, -Math.cos(ang)).normalize(), tilt,
-      ))
-      .multiply(new THREE.Matrix4().makeTranslation(0, 0.15, 0));
+    const axLen = Math.hypot(Math.sin(ang), Math.cos(ang)) || 1;
+    const m = multiplyMatrices(
+      translationMatrix([Math.cos(ang) * 0.08, 0.45 + rng() * 0.08, Math.sin(ang) * 0.08]),
+      multiplyMatrices(
+        composeMatrix([0, 0, 0], quaternionAxisAngle([Math.sin(ang) / axLen, 0, -Math.cos(ang) / axLen], tilt), [1, 1, 1]),
+        translationMatrix([0, 0.15, 0]),
+      ),
+    );
     parts.push({ geom, matrix: m, color: BARK });
   }
   // Clustered canopy blobs, top of the cluster pinned at y=1.
@@ -363,15 +381,17 @@ function buildSpreadingBroadleaf(rng: () => number): TreeGeometryData {
   // Limbs splay outward and up — they set the crown's width, not the trunk.
   const limbs = 3 + Math.floor(rng() * 2);
   for (let b = 0; b < limbs; b++) {
-    const geom = new THREE.CylinderGeometry(0.016, 0.032, 0.34, 5, 1, false);
+    const geom = cylinderGeometry(0.016, 0.032, 0.34, 5, 1, false);
     const ang = (b / limbs) * Math.PI * 2 + rng() * 0.5;
     const tilt = 0.85 + rng() * 0.35; // closer to horizontal than the dome's stubs
-    const m = new THREE.Matrix4()
-      .makeTranslation(Math.cos(ang) * 0.05, boleH - 0.04, Math.sin(ang) * 0.05)
-      .multiply(new THREE.Matrix4().makeRotationAxis(
-        new THREE.Vector3(Math.sin(ang), 0, -Math.cos(ang)).normalize(), tilt,
-      ))
-      .multiply(new THREE.Matrix4().makeTranslation(0, 0.17, 0));
+    const axLen = Math.hypot(Math.sin(ang), Math.cos(ang)) || 1;
+    const m = multiplyMatrices(
+      translationMatrix([Math.cos(ang) * 0.05, boleH - 0.04, Math.sin(ang) * 0.05]),
+      multiplyMatrices(
+        composeMatrix([0, 0, 0], quaternionAxisAngle([Math.sin(ang) / axLen, 0, -Math.cos(ang) / axLen], tilt), [1, 1, 1]),
+        translationMatrix([0, 0.17, 0]),
+      ),
+    );
     parts.push({ geom, matrix: m, color: BARK });
   }
 

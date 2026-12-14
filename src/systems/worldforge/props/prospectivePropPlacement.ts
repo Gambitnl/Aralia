@@ -17,7 +17,6 @@
  */
 // @dependencies-end
 
-import * as THREE from 'three';
 import type { GroundWorld } from '../bridge/groundChunkLoader';
 import type { PropInstance, PropAffiliation } from './propSchema';
 import { propSourceId } from './propSchema';
@@ -30,7 +29,8 @@ import { exteriorPropSearchPoints } from './exteriorPropRepair';
 import { createFreshPropClearance } from './freshPropClearance';
 import { convexFootprint, type FootprintPoint } from './propFootprint';
 import { propLandConstraint } from './propLandUse';
-import { renderedPropPose } from '@/systems/worldforge/props/groundPropGeometry';
+import { renderedPropPose } from './groundPropPose';
+import { applyMatrixToPoint, type Vec3 } from './generators/plainGeometry';
 
 export interface FreshPropPlacementReport {
   considered: number;
@@ -39,7 +39,7 @@ export interface FreshPropPlacementReport {
   declined: Array<{sourceId: string; defId: string; reason: string; affiliation?: PropAffiliation}>;
 }
 
-interface ContactModel { points: THREE.Vector3[]; feet: THREE.Vector3[] }
+interface ContactModel { points: Vec3[]; feet: Vec3[] }
 // A bounded search often retries the same rigid art thousands of times on flat
 // ground. Reuse that exact local shape, not its world pose or ground samples.
 // Weak library ownership and a 64-entry cap avoid retaining a town's geometry.
@@ -54,13 +54,13 @@ function modelPoints(prop: PropInstance, library: PropGeometriesV1):ContactModel
   if(cache.has(key))return cache.get(key);
   const shape=propShapeV1(prop,{x:0,z:0},library);
   if(!shape?.triangles.length)return undefined;
-  const unique=new Map<string,THREE.Vector3>();
-  for(const point of shape.triangles.flat())unique.set(point.map(v=>v.toFixed(7)).join(','),new THREE.Vector3(...point));
+  const unique=new Map<string,Vec3>();
+  for(const point of shape.triangles.flat())unique.set(point.map(v=>v.toFixed(7)).join(','),point);
   const points=[...unique.values()];
-  if(points.some(p=>![p.x,p.y,p.z].every(Number.isFinite)))return undefined;
-  const minY=Math.min(...points.map(p=>p.y));
+  if(points.some(p=>!p.every(Number.isFinite)))return undefined;
+  const minY=Math.min(...points.map(p=>p[1]));
   const footBand=Math.min(.08,TOWN_THRESHOLDS.contactToleranceFt/FEET_PER_METER);
-  const feet=points.filter(p=>p.y<=minY+footBand);
+  const feet=points.filter(p=>p[1]<=minY+footBand);
   const model={points,feet};
   if(cache.size>=64)cache.delete(cache.keys().next().value!);
   cache.set(key,model);
@@ -84,19 +84,19 @@ export function seatFreshProp(prop: Readonly<PropInstance>, probe: SurfaceProbe,
   const result=freshSurfacePose(prop,probe);if(!result)return;
   const model=modelPoints(result,library);if(!model||model.feet.length<3)return;
   const pose=renderedPropPose(result,0);
-  const points=model.points.map(p=>p.clone().applyMatrix4(pose));
-  const feet=model.feet.map(p=>p.clone().applyMatrix4(pose));
+  const points=model.points.map(p=>applyMatrixToPoint(pose,p));
+  const feet=model.feet.map(p=>applyMatrixToPoint(pose,p));
   const offsets:number[]=[],slopes:number[]=[];
-  for(const point of feet){const ground=probe.sampleAt(point.x*FEET_PER_METER,point.z*FEET_PER_METER);
+  for(const point of feet){const ground=probe.sampleAt(point[0]*FEET_PER_METER,point[2]*FEET_PER_METER);
     if(![ground.elevationFt,ground.slopeRad].every(Number.isFinite))return;
-    offsets.push(ground.elevationFt/FEET_PER_METER-point.y);slopes.push(ground.slopeRad);}
+    offsets.push(ground.elevationFt/FEET_PER_METER-point[1]);slopes.push(ground.slopeRad);}
   offsets.sort((a,b)=>a-b);
   let base=offsets[Math.floor(offsets.length/2)];
   // An unsampled narrow tip cannot disappear below the ground to rescue the
   // contact ratio. Lift only the prop, then recheck all contact feet.
-  for(const point of points){const ground=probe.sampleAt(point.x*FEET_PER_METER,point.z*FEET_PER_METER);
+  for(const point of points){const ground=probe.sampleAt(point[0]*FEET_PER_METER,point[2]*FEET_PER_METER);
     if(!Number.isFinite(ground.elevationFt))return;
-    base=Math.max(base,(ground.elevationFt-TOWN_THRESHOLDS.maxPenetrationFt)/FEET_PER_METER-point.y);}
+    base=Math.max(base,(ground.elevationFt-TOWN_THRESHOLDS.maxPenetrationFt)/FEET_PER_METER-point[1]);}
   const contact=offsets.filter(offset=>Math.abs(base-offset)*FEET_PER_METER<=TOWN_THRESHOLDS.contactToleranceFt+1e-7).length/offsets.length;
   const mean=slopes.reduce((s,v)=>s+v,0)/slopes.length;
   const variance=slopes.reduce((s,v)=>s+(v-mean)**2,0)/slopes.length;
@@ -106,7 +106,7 @@ export function seatFreshProp(prop: Readonly<PropInstance>, probe: SurfaceProbe,
 
 // Each search reuses the rigid art at zero lean/yaw. Only its actual candidate
 // transform changes. Keep this cache bounded and owned by the disposable library.
-const footprintModelCache=new WeakMap<PropGeometriesV1,Map<string,THREE.Vector3[]>>();
+const footprintModelCache=new WeakMap<PropGeometriesV1,Map<string,Vec3[]>>();
 const footprintProjectionCache=new WeakMap<PropGeometriesV1,Map<string,FootprintPoint[]>>();
 /** Actual model projection, including frozen scale, yaw and surface lean.
  * The recipe's post-rotation vertical lift has no horizontal component. */
@@ -120,15 +120,15 @@ export function freshPropFootprint(prop:PropInstance,supplied?:PropGeometriesV1)
       const canonical={...prop,rotationRad:0,renderScale:scale,surface:{groundYM:0,sinkM:0,tiltRad:0,tiltAxis:[1,0] as [number,number]}};
       const model=modelPoints(canonical,library);if(!model)return [];
       const lift=propWorldVerticalLiftV1(canonical,{x:0,z:0},library);
-      points=model.points.map(point=>new THREE.Vector3(point.x,point.y-lift,point.z));
+      points=model.points.map(point=>[point[0],point[1]-lift,point[2]] as Vec3);
       if(cache.size>=64)cache.delete(cache.keys().next().value!);cache.set(key,points);
     }
     let projections=footprintProjectionCache.get(library);if(!projections){projections=new Map();footprintProjectionCache.set(library,projections);}
     const poseKey=JSON.stringify([key,prop.rotationRad,prop.surface?.tiltRad??0,prop.surface?.tiltAxis??[1,0]]);
     let hull=projections.get(poseKey);
     if(!hull){
-      const pose=renderedPropPose({...prop,xM:0,zM:0},0),v=new THREE.Vector3();
-      hull=convexFootprint(points.map(point=>{v.copy(point).applyMatrix4(pose);return {x:v.x,z:v.z};}));
+      const pose=renderedPropPose({...prop,xM:0,zM:0},0);
+      hull=convexFootprint(points.map(point=>{const v=applyMatrixToPoint(pose,point);return {x:v[0],z:v[2]};}));
       if(projections.size>=64)projections.delete(projections.keys().next().value!);projections.set(poseKey,hull);
     }
     return hull.map(p=>({x:p.x+prop.xM,z:p.z+prop.zM}));
@@ -138,8 +138,8 @@ export function freshPropFootprint(prop:PropInstance,supplied?:PropGeometriesV1)
 function broadRadius(prop:PropInstance,library:PropGeometriesV1):number|undefined {
   const upright={...prop,surface:{groundYM:0,sinkM:0,tiltRad:0,tiltAxis:[1,0] as [number,number]}};
   const model=modelPoints(upright,library);if(!model)return;
-  const radial=Math.max(...model.points.map(p=>Math.hypot(p.x,p.z)));
-  const height=Math.max(...model.points.map(p=>Math.abs(p.y)));
+  const radial=Math.max(...model.points.map(p=>Math.hypot(p[0],p[2])));
+  const height=Math.max(...model.points.map(p=>Math.abs(p[1])));
   return radial+height*Math.sin(surfaceGateFor(prop.defId).maxTiltRad)+.001;
 }
 

@@ -33,7 +33,7 @@ describe('first-generation actual-model exterior placement',()=>{
     expect(result.report.kept).toBe(1);expect(result.report.moved).toBe(1);
     const p=result.props[0],shape=propShapeV1(p,{x:500,z:500})!,pose=renderedPropPose(p,p.surface!.groundYM);
     for(const vertex of shape.triangles.flat()){
-      const v=new THREE.Vector3(...vertex).applyMatrix4(pose);
+      const v=new THREE.Vector3(...vertex).applyMatrix4(new THREE.Matrix4().fromArray(pose));
       expect(v.x>13&&v.x<27&&v.z>17&&v.z<23).toBe(false);
     }
   });

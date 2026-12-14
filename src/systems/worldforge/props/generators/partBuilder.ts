@@ -5,8 +5,16 @@
  * props (gravestones, lantern posts, statues, anvils…) are COMPOSED shapes
  * with several material tones. Rather than per-part meshes (which would break
  * InstancedMesh batching in GroundProps), each generator merges its parts into
- * ONE non-indexed BufferGeometry with a baked per-vertex `color` attribute —
+ * ONE non-indexed plain geometry with a baked per-vertex `color` array —
  * one InstancedMesh per (def, variant) with `vertexColors` renders the lot.
+ * The lazy renderer wraps the plain result back into a THREE.BufferGeometry
+ * (see components/World3D/plainGeometryAdapter).
+ *
+ * This builder is deliberately three.js-free: town-generation code in the
+ * always-loaded bundle uses these generators, and importing three here put
+ * the whole engine (558 KB gzip) on the first page load. The plain values
+ * (positions, linear-space colors, flat normals recomputed at build) match
+ * what the previous THREE.BufferGeometry pipeline produced.
  *
  * Conventions:
  *  - Unit frame: geometry origin at the GROUND CONTACT point (y = 0 is the
@@ -16,76 +24,85 @@
  *  - Flat-shaded: everything is non-indexed + computeVertexNormals so facets
  *    read hard-edged like the rest of the streamed world.
  */
-import * as THREE from 'three';
+import {
+  boxGeometry, composeMatrix, computeFlatNormals, cylinderGeometry, hexToLinearRgb,
+  quaternionFromEulerXYZ, sphereGeometry, transformPositions,
+  type IndexedGeometry, type PlainGeometry, type Vec3,
+} from './plainGeometry';
 
 export class PartBuilder {
   private positions: number[] = [];
   private colors: number[] = [];
-  private readonly tmpColor = new THREE.Color();
+  private readonly colorCache = new Map<string, Vec3>();
 
-  /**
-   * Merge a primitive into the build. Takes ownership of `geo` (disposed).
-   * Transform order: scale is already in the primitive args; rotation (XYZ
-   * euler) then translation are applied here.
-   */
-  add(
-    geo: THREE.BufferGeometry,
-    color: string,
-    position: [number, number, number] = [0, 0, 0],
-    rotation: [number, number, number] = [0, 0, 0],
-  ): void {
-    const flat = geo.index ? geo.toNonIndexed() : geo;
-    const m = new THREE.Matrix4()
-      .makeRotationFromEuler(new THREE.Euler(rotation[0], rotation[1], rotation[2]))
-      .setPosition(position[0], position[1], position[2]);
-    flat.applyMatrix4(m);
-    const pos = flat.getAttribute('position') as THREE.BufferAttribute;
-    this.tmpColor.set(color);
-    const { r, g, b } = this.tmpColor;
-    for (let i = 0; i < pos.count; i++) {
-      this.positions.push(pos.getX(i), pos.getY(i), pos.getZ(i));
+  private colorOf(hex: string): Vec3 {
+    let hit = this.colorCache.get(hex);
+    if (!hit) {
+      hit = hexToLinearRgb(hex);
+      this.colorCache.set(hex, hit);
+    }
+    return hit;
+  }
+
+  private addTransformed(geom: IndexedGeometry, color: string, matrix: number[]): void {
+    const transformed = transformPositions(geom.positions, matrix);
+    const [r, g, b] = this.colorOf(color);
+    const indices = geom.indices.length ? geom.indices : geom.positions.map((_, i) => i / 3 | 0);
+    for (const idx of indices) {
+      this.positions.push(transformed[idx * 3], transformed[idx * 3 + 1], transformed[idx * 3 + 2]);
       this.colors.push(r, g, b);
     }
-    if (flat !== geo) geo.dispose();
-    flat.dispose();
+  }
+
+  /**
+   * Merge a primitive into the build. Transform order: rotation (XYZ euler)
+   * then translation, matching the previous three.js Matrix4 pipeline.
+   */
+  add(
+    geo: IndexedGeometry,
+    color: string,
+    position: Vec3 = [0, 0, 0],
+    rotation: Vec3 = [0, 0, 0],
+  ): void {
+    const matrix = composeMatrix(position, quaternionFromEulerXYZ(rotation[0], rotation[1], rotation[2]), [1, 1, 1]);
+    this.addTransformed(geo, color, matrix);
   }
 
   addBox(
     w: number, h: number, d: number,
     color: string,
-    position: [number, number, number],
-    rotation: [number, number, number] = [0, 0, 0],
+    position: Vec3,
+    rotation: Vec3 = [0, 0, 0],
   ): void {
-    this.add(new THREE.BoxGeometry(w, h, d), color, position, rotation);
+    this.add(boxGeometry(w, h, d), color, position, rotation);
   }
 
   addCylinder(
     radiusTop: number, radiusBottom: number, height: number, segments: number,
     color: string,
-    position: [number, number, number],
-    rotation: [number, number, number] = [0, 0, 0],
+    position: Vec3,
+    rotation: Vec3 = [0, 0, 0],
   ): void {
-    this.add(new THREE.CylinderGeometry(radiusTop, radiusBottom, height, segments), color, position, rotation);
+    this.add(cylinderGeometry(radiusTop, radiusBottom, height, segments), color, position, rotation);
   }
 
   addSphere(
     radius: number, color: string,
-    position: [number, number, number],
+    position: Vec3,
     widthSegs = 6, heightSegs = 5,
-    scale: [number, number, number] = [1, 1, 1],
+    scale: Vec3 = [1, 1, 1],
   ): void {
-    const geo = new THREE.SphereGeometry(radius, widthSegs, heightSegs);
-    geo.scale(scale[0], scale[1], scale[2]);
-    this.add(geo, color, position);
+    const matrix = composeMatrix(position, [0, 0, 0, 1], scale);
+    this.addTransformed(sphereGeometry(radius, widthSegs, heightSegs), color, matrix);
   }
 
-  /** Finish: one flat-shaded vertex-colored BufferGeometry, ground-origin. */
-  build(): THREE.BufferGeometry {
-    const out = new THREE.BufferGeometry();
-    out.setAttribute('position', new THREE.Float32BufferAttribute(this.positions, 3));
-    out.setAttribute('color', new THREE.Float32BufferAttribute(this.colors, 3));
-    out.computeVertexNormals();
-    return out;
+  /** Finish: one flat-shaded vertex-colored plain geometry, ground-origin. */
+  build(): PlainGeometry {
+    return {
+      positions: this.positions,
+      normals: computeFlatNormals(this.positions),
+      colors: this.colors,
+    };
   }
 }
 

@@ -1,65 +1,68 @@
 /** Shared, versioned woodpile art recipe. Rendering and saved repair validation
  * use these same six logs; a receipt cannot substitute a smaller fake model to
- * pass clearance. Keep v1 available when a future art recipe is introduced. */
-
-// @dependencies-start
-/**
- * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ * pass clearance. Keep v1 available when a future art recipe is introduced.
  *
- * Last Sync: 01/11/2026, 01:29:04
- * Dependents: components/World3D/GroundProps.tsx, components/World3D/groundBuildingMotion.ts, systems/worldforge/props/exteriorPropRevision.ts
- * Imports: 2 files
- *
- * MULTI-AGENT SAFETY:
- * If you modify exports/imports, re-run the sync tool to update this header:
- * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
- * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
- */
-// @dependencies-end
+ * Plain-data home of the recipe (no three.js): saved-game validation and town
+ * generation reach these shapes from the always-loaded bundle, so the recipe
+ * must not import the renderer. The renderer builds its log cylinders from the
+ * same plain primitive (see propRenderRecipeV1). */
 
-import * as THREE from 'three';
 import { propSourceId, type PropInstance } from '../propSchema';
 import type { RenderedGroundPropShape, PropShapePoint } from '@/systems/worldforge/props/groundPropGeometry';
+import {
+  applyMatrixToPoint, composeMatrix, cylinderGeometry, quaternionFromEulerXYZ,
+  rotationMatrixXYZ, transformPositions,
+} from './plainGeometry';
 
 export const WOODPILE_LOG_POSITIONS_V1 = [
   [-.3, .15], [0, .15], [.3, .15], [-.15, .42], [.15, .42], [0, .68],
 ] as const;
-export function createWoodpileLogGeometryV1(): THREE.CylinderGeometry {
-  return new THREE.CylinderGeometry(.14, .14, 1.4, 7);
+
+/** The seven-sided log cylinder every v1 consumer agrees on. */
+function woodpileLogGeometry(): { positions: number[]; indices: number[] } {
+  return cylinderGeometry(.14, .14, 1.4, 7);
 }
 
 /** Walking envelopes come from the same seven-sided log vertices as rendering,
  * not the catalog's nominal Medium box. Empty space above/between tiers stays
  * empty. The movement owner adds its existing body clearance when sweeping. */
 export function woodpileBoxesV1(prop: PropInstance) {
-  const geometry = createWoodpileLogGeometryV1(); geometry.rotateX(Math.PI / 2); geometry.computeBoundingBox();
-  const box = geometry.boundingBox!, scale = prop.variation.scale;
+  const rotated = transformPositions(woodpileLogGeometry().positions, rotationMatrixXYZ(Math.PI / 2, 0, 0));
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i < rotated.length; i += 3) {
+    minX = Math.min(minX, rotated[i]); maxX = Math.max(maxX, rotated[i]);
+    minY = Math.min(minY, rotated[i + 1]); maxY = Math.max(maxY, rotated[i + 1]);
+    minZ = Math.min(minZ, rotated[i + 2]); maxZ = Math.max(maxZ, rotated[i + 2]);
+  }
+  const scale = prop.variation.scale;
   const boxes = WOODPILE_LOG_POSITIONS_V1.map(([x, y]) => ({
-    x: (x + (box.min.x + box.max.x) / 2) * scale, z: (box.min.z + box.max.z) / 2 * scale,
-    hx: (box.max.x - box.min.x) / 2 * scale, hz: (box.max.z - box.min.z) / 2 * scale,
-    bottom: (y + box.min.y) * scale, top: (y + box.max.y) * scale,
+    x: (x + (minX + maxX) / 2) * scale, z: (minZ + maxZ) / 2 * scale,
+    hx: (maxX - minX) / 2 * scale, hz: (maxZ - minZ) / 2 * scale,
+    bottom: (y + minY) * scale, top: (y + maxY) * scale,
   }));
-  geometry.dispose(); return boxes;
+  return boxes;
 }
 
 /** Actual scaled geometry, in prop-local axes; world yaw/lean remain pose. */
 export function woodpileShapeV1(prop: PropInstance): RenderedGroundPropShape {
   if (prop.defId !== 'woodpile') throw new Error('Unsupported woodpile recipe source');
-  const geometry = createWoodpileLogGeometryV1(), positions = geometry.getAttribute('position'), index = geometry.getIndex()!;
-  const triangles: RenderedGroundPropShape['triangles'] = [], v = new THREE.Vector3();
+  const { positions, indices } = woodpileLogGeometry();
+  const triangles: RenderedGroundPropShape['triangles'] = [];
   for (const [x, y] of WOODPILE_LOG_POSITIONS_V1) {
-    const matrix = new THREE.Matrix4().compose(new THREE.Vector3(x * prop.variation.scale, y * prop.variation.scale, 0),
-      new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI / 2, 0, 0)), new THREE.Vector3().setScalar(prop.variation.scale));
-    for (let j = 0; j < index.count; j += 3) {
-      const points = [j, j + 1, j + 2].map(k => {
-        v.fromBufferAttribute(positions, index.getX(k)).applyMatrix4(matrix);
-        return [v.x, v.y, v.z] as PropShapePoint;
+    const matrix = composeMatrix(
+      [x * prop.variation.scale, y * prop.variation.scale, 0],
+      quaternionFromEulerXYZ(Math.PI / 2, 0, 0),
+      [prop.variation.scale, prop.variation.scale, prop.variation.scale],
+    );
+    for (let j = 0; j < indices.length; j += 3) {
+      const points = [j, j + 1, j + 2].map((k) => {
+        const idx = indices[k];
+        return applyMatrixToPoint(matrix, [positions[idx * 3], positions[idx * 3 + 1], positions[idx * 3 + 2]]) as PropShapePoint;
       });
       triangles.push([points[0], points[1], points[2]]);
     }
   }
-  geometry.dispose();
   return { sourceId: propSourceId(prop), defId: prop.defId, variation: { ...prop.variation }, triangles };
 }
 

@@ -20,11 +20,11 @@
  */
 // @dependencies-end
 
-import type * as THREE from 'three';
 import { PartBuilder, P } from './partBuilder';
+import type { PlainGeometry } from './plainGeometry';
 import { makeRng } from './proceduralNoise';
 
-export function createCaveOverhangGeometry(seed: number): THREE.BufferGeometry {
+export function createCaveOverhangGeometry(seed: number): PlainGeometry {
   const rng = makeRng(seed ^ 0xca7e);
   const b = new PartBuilder();
   // An open rock overhang identifies the authored cave site without cutting
@@ -42,7 +42,7 @@ export function createCaveOverhangGeometry(seed: number): THREE.BufferGeometry {
   return b.build();
 }
 
-export function createUnlitFirepitGeometry(seed: number): THREE.BufferGeometry {
+export function createUnlitFirepitGeometry(seed: number): PlainGeometry {
   const rng = makeRng(seed ^ 0xf17e);
   const b = new PartBuilder();
   // Cold ash and stones imply a camp site, without asserting that someone is

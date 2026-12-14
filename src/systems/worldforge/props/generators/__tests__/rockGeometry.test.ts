@@ -7,8 +7,12 @@ import { createRockGeometry } from '../rockGeometry';
 import { createLogGeometry } from '../logGeometry';
 import { createBushGeometry } from '../bushGeometry';
 
-function positions(geo: { getAttribute: (n: string) => { array: ArrayLike<number> } }): Float32Array {
-  return new Float32Array(geo.getAttribute('position').array as Float32Array);
+function positions(geo: { positions: number[] }): Float32Array {
+  return new Float32Array(geo.positions);
+}
+
+function normals(geo: { normals: number[] }): Float32Array {
+  return new Float32Array(geo.normals);
 }
 
 describe('owned prop geometry generators', () => {
@@ -16,9 +20,7 @@ describe('owned prop geometry generators', () => {
     const a = createRockGeometry(1234);
     const b = createRockGeometry(1234);
     expect(positions(a)).toEqual(positions(b));
-    expect(new Float32Array(a.getAttribute('normal').array as Float32Array)).toEqual(
-      new Float32Array(b.getAttribute('normal').array as Float32Array),
-    );
+    expect(normals(a)).toEqual(normals(b));
   });
 
   it('rock: different seeds → different shapes', () => {
@@ -33,8 +35,8 @@ describe('owned prop geometry generators', () => {
   it('rock: all positions and normals are finite', () => {
     for (const seed of [7, 8, 9, 10]) {
       const geo = createRockGeometry(seed);
-      const pos = geo.getAttribute('position').array as Float32Array;
-      const nrm = geo.getAttribute('normal').array as Float32Array;
+      const pos = positions(geo);
+      const nrm = normals(geo);
       expect(pos.length).toBeGreaterThan(0);
       expect(pos.length).toBe(nrm.length);
       for (let i = 0; i < pos.length; i++) expect(Number.isFinite(pos[i])).toBe(true);
@@ -44,7 +46,7 @@ describe('owned prop geometry generators', () => {
 
   it('rock: stays within a sane bounding radius', () => {
     const geo = createRockGeometry(99);
-    const pos = geo.getAttribute('position').array as Float32Array;
+    const pos = positions(geo);
     for (let i = 0; i < pos.length; i += 3) {
       const r = Math.hypot(pos[i], pos[i + 1], pos[i + 2]);
       expect(r).toBeLessThan(1.2); // base radius 0.5 + noise/squash headroom
@@ -55,7 +57,7 @@ describe('owned prop geometry generators', () => {
     const a = createLogGeometry(42);
     const b = createLogGeometry(42);
     expect(positions(a)).toEqual(positions(b));
-    const pos = a.getAttribute('position').array as Float32Array;
+    const pos = positions(a);
     for (let i = 0; i < pos.length; i++) expect(Number.isFinite(pos[i])).toBe(true);
   });
 
@@ -63,7 +65,7 @@ describe('owned prop geometry generators', () => {
     const a = createBushGeometry(21);
     const b = createBushGeometry(21);
     expect(positions(a)).toEqual(positions(b));
-    const pos = a.getAttribute('position').array as Float32Array;
+    const pos = positions(a);
     for (let i = 0; i < pos.length; i++) expect(Number.isFinite(pos[i])).toBe(true);
   });
 
@@ -78,8 +80,8 @@ describe('owned prop geometry generators', () => {
       expect(warning).not.toHaveBeenCalledWith(
         expect.stringContaining('BufferGeometry is already non-indexed'),
       );
+      expect(geometries).toHaveLength(3);
     } finally {
-      geometries.forEach((geometry) => geometry.dispose());
       warning.mockRestore();
     }
   });

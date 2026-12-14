@@ -31,6 +31,9 @@
 import * as THREE from 'three';
 import { propSourceId, type PropInstance } from '@/systems/worldforge/props/propSchema';
 import type { SceneOrigin } from '@/systems/world3d/sceneOrigin';
+import { renderedPropPose } from './groundPropPose';
+
+export { renderedPropPose };
 
 export interface GroundPropInstanceSource {
   sourceId: string;
@@ -80,18 +83,6 @@ export interface RenderedGroundPropShape {
   triangles: Array<[PropShapePoint, PropShapePoint, PropShapePoint]>;
 }
 
-/** The same yaw/negative surface lean used by GroundProps. Scale is already
- * present in captured triangles, so it must never be applied a second time. */
-export function renderedPropPose(prop: PropInstance, baseYM: number): THREE.Matrix4 {
-  const rotation = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), prop.rotationRad);
-  const fit = prop.surface;
-  if (fit?.tiltRad) {
-    const axis = new THREE.Vector3(fit.tiltAxis[0], 0, fit.tiltAxis[1]);
-    if (axis.lengthSq() > 0) rotation.premultiply(new THREE.Quaternion().setFromAxisAngle(axis.normalize(), -fit.tiltRad));
-  }
-  return new THREE.Matrix4().compose(new THREE.Vector3(prop.xM, baseYM, prop.zM), rotation, new THREE.Vector3(1, 1, 1));
-}
-
 /** Captures only one actually mounted prop, without editing/cloning the scene.
  * The caller supplies its authoritative base height. The snapshot can then be
  * tested at another pose without moving a single live mesh or saved object. */
@@ -102,7 +93,7 @@ export function captureRenderedGroundPropShape(root: THREE.Object3D, origin: Sce
     return { issues: ['invalid-prop-pose'] };
   const measured = measureRenderedGroundProps(root, origin, [prop]);
   if (measured.issues.length) return { issues: measured.issues };
-  const sourceId = propSourceId(prop), inverse = renderedPropPose(prop, baseYM).invert();
+  const sourceId = propSourceId(prop), inverse = new THREE.Matrix4().fromArray(renderedPropPose(prop, baseYM)).invert();
   const triangles: RenderedGroundPropShape['triangles'] = [];
   const instance = new THREE.Matrix4(), transform = new THREE.Matrix4(), v = new THREE.Vector3();
   const rebase = new THREE.Matrix4().makeTranslation(origin.x, 0, origin.z);

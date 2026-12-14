@@ -11,13 +11,13 @@
  *
  * Unit frame: ground contact at y = 0. Deterministic from the seed.
  */
-import * as THREE from 'three';
 import { makeRng } from './proceduralNoise';
 import { PartBuilder, P } from './partBuilder';
+import type { PlainGeometry } from './plainGeometry';
 
 export type SmithyKind = 'anvil' | 'grindstone';
 
-export function createAnvilGeometry(seed: number, kind: SmithyKind = 'anvil'): THREE.BufferGeometry {
+export function createAnvilGeometry(seed: number, kind: SmithyKind = 'anvil'): PlainGeometry {
   const rng = makeRng(seed ^ 0xa4711);
   const b = new PartBuilder();
 
@@ -33,8 +33,7 @@ export function createAnvilGeometry(seed: number, kind: SmithyKind = 'anvil'): T
     b.addBox(0.24, 0.14, 0.18, P.IRON, [0, y0 + 0.16, 0]); // waist
     b.addBox(0.56, 0.13, 0.24, P.IRON, [0.02, y0 + 0.295, 0]); // face block
     // horn: tapered cone lying forward
-    const horn = new THREE.CylinderGeometry(0.012, 0.09, 0.34, 6);
-    b.add(horn, P.IRON, [0.44, y0 + 0.31, 0], [0, 0, -Math.PI / 2 - 0.12]);
+    b.addCylinder(0.012, 0.09, 0.34, 6, P.IRON, [0.44, y0 + 0.31, 0], [0, 0, -Math.PI / 2 - 0.12]);
   } else {
     // grindstone
     const wheelR = 0.38 + rng() * 0.08;
@@ -48,8 +47,7 @@ export function createAnvilGeometry(seed: number, kind: SmithyKind = 'anvil'): T
     b.addBox(0.08, 0.08, 0.62, P.WOOD, [0.3, 0.12, 0]);
     b.addBox(0.08, 0.08, 0.62, P.WOOD, [-0.3, 0.12, 0]);
     // stone wheel (upright, spins around Z-axis through the frame)
-    const wheel = new THREE.CylinderGeometry(wheelR, wheelR, 0.14, 12);
-    b.add(wheel, rng() < 0.5 ? P.STONE : P.STONE_PALE, [0, axleY, 0], [Math.PI / 2, 0, 0]);
+    b.addCylinder(wheelR, wheelR, 0.14, 12, rng() < 0.5 ? P.STONE : P.STONE_PALE, [0, axleY, 0], [Math.PI / 2, 0, 0]);
     // axle
     b.addCylinder(0.035, 0.035, 0.66, 6, P.WOOD_DARK, [0, axleY, 0], [Math.PI / 2, 0, 0]);
     // treadle board

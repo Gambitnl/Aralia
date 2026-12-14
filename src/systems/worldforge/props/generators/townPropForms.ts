@@ -28,7 +28,7 @@
  */
 // @dependencies-end
 
-import type * as THREE from 'three';
+import type { PlainGeometry } from './plainGeometry';
 import { createGravestoneGeometry } from './gravestoneGeometry';
 import { createPostGeometry } from './postGeometry';
 import { createStatueGeometry } from './statueGeometry';
@@ -39,7 +39,7 @@ import { createCaveOverhangGeometry, createUnlitFirepitGeometry } from './hidden
 
 export interface TownPropForm {
   /** Cached geometry variants; instance `variant % length` selects one. */
-  geometries: THREE.BufferGeometry[];
+  geometries: PlainGeometry[];
 }
 
 /** Build all town-prop geometry variants (call once, memoized by the renderer). */

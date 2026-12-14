@@ -11,13 +11,13 @@
  * Unit frame: ground contact at y = 0. Deterministic from the seed
  * (unit-tested in __tests__/townPropGeometry.test.ts).
  */
-import * as THREE from 'three';
 import { makeRng } from './proceduralNoise';
 import { PartBuilder, P } from './partBuilder';
+import type { PlainGeometry } from './plainGeometry';
 
 export type GravestoneKind = 'headstone' | 'tomb' | 'cross';
 
-export function createGravestoneGeometry(seed: number, kind: GravestoneKind = 'headstone'): THREE.BufferGeometry {
+export function createGravestoneGeometry(seed: number, kind: GravestoneKind = 'headstone'): PlainGeometry {
   const rng = makeRng(seed ^ 0x94a7e);
   const b = new PartBuilder();
   const stone = rng() < 0.5 ? P.STONE : P.STONE_PALE;
@@ -33,9 +33,7 @@ export function createGravestoneGeometry(seed: number, kind: GravestoneKind = 'h
     b.addBox(w, h, 0.12, stone, [Math.sin(tilt) * h * 0.4, 0.1 + (h / 2) * Math.cos(tilt), 0], [lean, 0, tilt]);
     if (rng() < 0.6) {
       // rounded top: a squashed cylinder cap lying along the slab top edge
-      const cap = new THREE.CylinderGeometry(w / 2, w / 2, 0.12, 8);
-      cap.scale(1, 1, 1);
-      b.add(cap, stone, [Math.sin(tilt) * h * 0.82, 0.1 + h * Math.cos(tilt), 0], [Math.PI / 2, 0, tilt]);
+      b.addCylinder(w / 2, w / 2, 0.12, 8, stone, [Math.sin(tilt) * h * 0.82, 0.1 + h * Math.cos(tilt), 0], [Math.PI / 2, 0, tilt]);
     }
   } else if (kind === 'tomb') {
     const len = 1.9 + rng() * 0.4;

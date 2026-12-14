@@ -108,6 +108,7 @@ import { createRockGeometry } from '@/systems/worldforge/props/generators/rockGe
 import { createLogGeometry } from '@/systems/worldforge/props/generators/logGeometry';
 import { createBushGeometry } from '@/systems/worldforge/props/generators/bushGeometry';
 import { buildTownPropForms } from '@/systems/worldforge/props/generators/townPropForms';
+import { toThreeGeometry } from './plainGeometryAdapter';
 import type { ProbeStatus } from './WebGPUProbe';
 import { PerfProbe } from '@/devtools/perf';
 import {
@@ -864,13 +865,13 @@ const PropGroup: React.FC<{ ground: GroundWorld; origin: SceneOrigin; mat: Solid
       barrel: new THREE.CylinderGeometry(0.42, 0.36, 1, 10),
       sack: new THREE.SphereGeometry(0.5, 8, 6),
       hay: new THREE.SphereGeometry(0.5, 8, 6),
-      bushes: [0, 1, 2].map((i) => createBushGeometry(i + 21) as unknown as THREE.BufferGeometry),
-      boulders: [0, 1, 2, 3].map((i) => createRockGeometry(i + 7) as unknown as THREE.BufferGeometry),
-      logs: [0, 1, 2].map((i) => createLogGeometry(i + 42) as unknown as THREE.BufferGeometry),
+      bushes: [0, 1, 2].map((i) => toThreeGeometry(createBushGeometry(i + 21))),
+      boulders: [0, 1, 2, 3].map((i) => toThreeGeometry(createRockGeometry(i + 7))),
+      logs: [0, 1, 2].map((i) => toThreeGeometry(createLogGeometry(i + 42))),
       // Owned town-prop forms (frozen-seed variant cache): unit-frame,
       // ground-origin geometries with baked vertex colors — same generator set
       // GroundProps renders (townPropForms, 2026-07-04).
-      town: buildTownPropForms() as unknown as Record<string, { geometries: THREE.BufferGeometry[] }>,
+      town: Object.fromEntries(Object.entries(buildTownPropForms()).map(([k, f]) => [k, { geometries: f.geometries.map(toThreeGeometry) }])),
     }),
     [],
   );

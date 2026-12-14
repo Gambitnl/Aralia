@@ -26,8 +26,11 @@
  *
  * Deterministic from the seed.
  */
-import * as THREE from 'three';
 import { valueNoise3, makeRng } from './proceduralNoise';
+import {
+  computeFlatNormals, cylinderGeometry, expandIndexed, rotationMatrixXYZ,
+  transformPositions, type PlainGeometry,
+} from './plainGeometry';
 
 export interface LogOptions {
   /** Trunk length in meters (default 4.2, matching the old prop). */
@@ -36,7 +39,7 @@ export interface LogOptions {
   rootRadius?: number;
 }
 
-export function createLogGeometry(seed: number, opts: LogOptions = {}): THREE.BufferGeometry {
+export function createLogGeometry(seed: number, opts: LogOptions = {}): PlainGeometry {
   const length = opts.length ?? 4.2;
   const rootRadius = opts.rootRadius ?? 0.34;
   const rng = makeRng(seed ^ 0x51ce);
@@ -46,35 +49,28 @@ export function createLogGeometry(seed: number, opts: LogOptions = {}): THREE.Bu
   const tipRadius = rootRadius * taper;
 
   // openEnded cylinder: caps added manually so the broken end can be ragged.
-  const geo = new THREE.CylinderGeometry(tipRadius, rootRadius, length, 9, 4, true);
-  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  const geo = cylinderGeometry(tipRadius, rootRadius, length, 9, 4, true);
+  const pos = [...geo.positions];
 
   const halfL = length / 2;
-  const v = new THREE.Vector3();
-  for (let i = 0; i < pos.count; i++) {
-    v.set(pos.getX(i), pos.getY(i), pos.getZ(i));
-    const along = (v.y + halfL) / length; // 0 at root, 1 at tip
-    const angle = Math.atan2(v.z, v.x);
+  for (let i = 0; i < pos.length; i += 3) {
+    const along = (pos[i + 1] + halfL) / length; // 0 at root, 1 at tip
+    const angle = Math.atan2(pos[i + 2], pos[i]);
     // Cross-section irregularity: bark bulge noise around the ring + along.
     const bump = valueNoise3(noiseSeed, Math.cos(angle) * 2.1, Math.sin(angle) * 2.1, along * 3.0);
     const radial = 1 + bump * 0.13;
-    v.x *= radial;
-    v.z *= radial;
+    pos[i] *= radial;
+    pos[i + 2] *= radial;
     // Ragged broken end: the top ring (tip) gets a jagged axial tear.
     if (along > 0.999) {
       const tear = valueNoise3(noiseSeed + 31, Math.cos(angle) * 3.7, Math.sin(angle) * 3.7, 0.5);
-      v.y += tear * rootRadius * 1.4 - rootRadius * 0.2;
+      pos[i + 1] += tear * rootRadius * 1.4 - rootRadius * 0.2;
     }
-    pos.setXYZ(i, v.x, v.y, v.z);
   }
 
-  // Root-end cap: a simple fan of the (already displaced) bottom ring.
-  // Rebuild as non-indexed and append cap triangles manually.
-  // CylinderGeometry can already be non-indexed in newer Three.js builds.
-  // Convert only when an index actually exists, preserving the same triangles.
-  const open = geo.index ? geo.toNonIndexed() : geo;
-  if (open !== geo) geo.dispose();
+  const soup = expandIndexed({ positions: pos, normals: geo.normals, indices: geo.indices }).positions;
 
+  // Root-end cap: a simple fan of the (already displaced) bottom ring.
   const ringSegs = 9;
   const capVerts: number[] = [];
   for (let sIdx = 0; sIdx < ringSegs; sIdx++) {
@@ -82,7 +78,7 @@ export function createLogGeometry(seed: number, opts: LogOptions = {}): THREE.Bu
     const a1 = ((sIdx + 1) / ringSegs) * Math.PI * 2;
     const r0 = 1 + valueNoise3(noiseSeed, Math.cos(a0) * 2.1, Math.sin(a0) * 2.1, 0) * 0.13;
     const r1 = 1 + valueNoise3(noiseSeed, Math.cos(a1) * 2.1, Math.sin(a1) * 2.1, 0) * 0.13;
-    // CylinderGeometry rings run x = r*sin(theta), z = r*cos(theta); the cap
+    // Cylinder rings run x = r*sin(theta), z = r*cos(theta); the cap
     // just needs to be a closed disc at y = -halfL, so an approximate fan over
     // the displaced radius is visually watertight at these radii.
     capVerts.push(0, -halfL, 0);
@@ -90,17 +86,10 @@ export function createLogGeometry(seed: number, opts: LogOptions = {}): THREE.Bu
     capVerts.push(Math.sin(a0) * rootRadius * r0, -halfL, Math.cos(a0) * rootRadius * r0);
   }
 
-  const oldPos = open.getAttribute('position') as THREE.BufferAttribute;
-  const merged = new Float32Array(oldPos.count * 3 + capVerts.length);
-  merged.set(oldPos.array as Float32Array, 0);
-  merged.set(capVerts, oldPos.count * 3);
-  const out = new THREE.BufferGeometry();
-  out.setAttribute('position', new THREE.BufferAttribute(merged, 3));
-  open.dispose();
+  const merged = [...soup, ...capVerts];
 
   // Bake horizontal fallen pose: axis along X, lifted to rest on the ground.
-  out.rotateZ(Math.PI / 2);
-  out.translate(0, rootRadius * 0.9, 0);
-  out.computeVertexNormals();
-  return out;
+  const rotated = transformPositions(merged, rotationMatrixXYZ(0, 0, Math.PI / 2));
+  for (let i = 1; i < rotated.length; i += 3) rotated[i] += rootRadius * 0.9;
+  return { positions: rotated, normals: computeFlatNormals(rotated) };
 }

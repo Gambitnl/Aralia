@@ -46,6 +46,7 @@ import { hash3 } from '@/systems/worldforge/props/generators/proceduralNoise';
 import { createPropGeometriesV1, composeTiltedRotationV1 as composeTiltedRotation,
   renderFormForV1 as renderFormFor, propRenderScaleV1, composedPrimitivesV1 as composedPrimitives,
   COMPOSED_PROP_IDS, SIMPLE_PROP_RENDER_V1, PROP_PALETTE_V1, type ComposedGeometryKey } from '@/systems/worldforge/props/generators/propRenderRecipeV1';
+import { toThreeGeometry } from './plainGeometryAdapter';
 
 const {WOOD,WOOD_DARK,ROCK,ROCK_MOSSY,LEAF,HAY,SACK} = PROP_PALETTE_V1;
 
@@ -165,15 +166,13 @@ const InstancedForm: React.FC<InstancedFormProps> = ({
     if (!mesh) return;
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
-    const up = new THREE.Vector3(0, 1, 0);
-    const tiltAxis = new THREE.Vector3();
-    const tiltQuat = new THREE.Quaternion();
     const s = new THREE.Vector3();
     const pos = new THREE.Vector3();
     const baseC = new THREE.Color(color);
     const c = new THREE.Color();
     items.forEach((it, i) => {
-      composeTiltedRotation(q, up, tiltAxis, tiltQuat, it);
+      const qq = composeTiltedRotation(it);
+      q.set(qq[0], qq[1], qq[2], qq[3]);
       s.set(base[0] * it.scale, base[1] * it.scale, base[2] * it.scale);
       // A leaning form raises its center by less than its upright height, so
       // the lift follows cos(tilt) — the same correction the vegetation
@@ -236,9 +235,6 @@ interface ComposedPrimitiveBatch {
 /** Combine the prop transform with each primitive's local transform. */
 function buildComposedPrimitiveBatches(byDef: Map<string, Placed[]>): ComposedPrimitiveBatch[] {
   const batches = new Map<string, ComposedPrimitiveBatch>();
-  const up = new THREE.Vector3(0, 1, 0);
-  const tiltAxis = new THREE.Vector3();
-  const tiltQuat = new THREE.Quaternion();
   const parentPosition = new THREE.Vector3();
   const parentRotation = new THREE.Quaternion();
   const parentScale = new THREE.Vector3();
@@ -251,7 +247,8 @@ function buildComposedPrimitiveBatches(byDef: Map<string, Placed[]>): ComposedPr
   COMPOSED_PROP_IDS.forEach((defId) => {
     (byDef.get(defId) ?? []).forEach((placed) => {
       parentPosition.set(placed.x, placed.y, placed.z);
-      composeTiltedRotation(parentRotation, up, tiltAxis, tiltQuat, placed);
+      const pq = composeTiltedRotation(placed);
+      parentRotation.set(pq[0], pq[1], pq[2], pq[3]);
       parentScale.setScalar(placed.scale);
       parentMatrix.compose(parentPosition, parentRotation, parentScale);
 
@@ -326,7 +323,27 @@ const GroundProps: React.FC<GroundPropsProps> = ({ ground, sceneOrigin, onReady 
   );
 
   // Shared geometries for the instanced forms (module-stable shapes).
-  const geoms = useMemo(() => createPropGeometriesV1(), []);
+  const geoms = useMemo(() => {
+    const lib = createPropGeometriesV1();
+    return {
+      ...lib,
+      box: toThreeGeometry(lib.box),
+      barrel: toThreeGeometry(lib.barrel),
+      sack: toThreeGeometry(lib.sack),
+      hay: toThreeGeometry(lib.hay),
+      bushes: lib.bushes.map(toThreeGeometry),
+      boulders: lib.boulders.map(toThreeGeometry),
+      logs: lib.logs.map(toThreeGeometry),
+      composed: {
+        box: toThreeGeometry(lib.composed.box),
+        'stall-post': toThreeGeometry(lib.composed['stall-post']),
+        'woodpile-log': toThreeGeometry(lib.composed['woodpile-log']),
+        'well-ring': toThreeGeometry(lib.composed['well-ring']),
+        'cart-wheel': toThreeGeometry(lib.composed['cart-wheel']),
+      },
+      town: Object.fromEntries(Object.entries(lib.town).map(([k, f]) => [k, { geometries: f.geometries.map(toThreeGeometry) }])),
+    };
+  }, []);
   // Transform work runs only when the canonical prop placement changes. Live
   // frames reuse the resulting instance matrices without rebuilding anything.
   const composedBatches = useMemo(
