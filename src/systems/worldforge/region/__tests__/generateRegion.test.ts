@@ -808,7 +808,7 @@ describe('generateRegion — WF-G3 bounds clamp', () => {
       checked++;
     }
     expect(checked).toBeGreaterThan(5);
-  }, 30_000); // ~24 region generations; 5s default flakes under parallel load
+  }, 120_000); // ~24 region generations; 5s flakes under load, 30s exceeded on CI (run 49352876131)
 });
 
 // ---------------------------------------------------------------------------

@@ -44,7 +44,7 @@ beforeAll(() => {
     anchorCellId: preset.entryCellId,
   });
   scenario = createWorldBattleScenarioFromGround(preset, ground);
-}, 30_000);
+}, 120_000); // full ground-world build; exceeded 30 s on CI and loaded local runs
 
 function localCrime(id = 'live-crime'): Crime {
   const defense = ground.settlementDefenses![0];

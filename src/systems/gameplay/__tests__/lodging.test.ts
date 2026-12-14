@@ -102,7 +102,7 @@ describe('source lodging', () => {
     // dungeon's physical presence or be declared a qualified outside campsite.
     expect((await restEnvironmentError({...visiting, playerCell: {cellId: offer.cellId + 1, localeCoords: null}})) ?? '').not.toContain('inside this expedition');
     expect((await restEnvironmentError({...visiting, worldSeed: state.worldSeed! + 1})) ?? '').not.toContain('inside this expedition');
-  });
+  }, 60000); // ~3.5 s locally; exceeded the app lane's 5 s default on CI (run 49352876131)
   it('uses the loader’s retained water source and refuses to reuse it for another ground frame', async () => {
     const state = fixture();
     state.playerGroundPos = {tileX: 1389, tileY: 0, xM: 5, zM: 0, yM: -5};
