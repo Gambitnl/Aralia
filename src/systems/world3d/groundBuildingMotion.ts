@@ -163,7 +163,7 @@ const DRESSING = new Set(['motif', 'building-material', 'building-weathering', '
 
 function buildBuilding(ground: GroundWorld, b: SourceBuilding, openDoors: ReadonlySet<string>): Building {
   const { rotationY, doorZSign } = siteOrientationFromQuad(b.cornersM);
-  const surface = (b.waterfront?.baseY ?? groundSurfaceYM(ground, b.xM, b.zM));
+  const surface = groundSurfaceYM(ground, b.xM, b.zM);
   const supports: Support[] = [];
   const solids = b.parts.flatMap(source => {
     const p = doorPartForState(source, openDoors.has(siteDoorKey(b.id, source)));
