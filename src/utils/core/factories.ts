@@ -554,6 +554,7 @@ export function createMockGameState(overrides: Partial<GameState> = {}): GameSta
 
       // Templar: Religion System
       divineFavor: {},
+      isDivineFavorVisible: false,
       temples: {},
 
       // Shadowbroker: Crime System

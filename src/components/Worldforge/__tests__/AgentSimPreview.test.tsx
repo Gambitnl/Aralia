@@ -20,8 +20,12 @@ import { render, act } from '@testing-library/react';
 import React from 'react';
 
 // A tiny two-plot town: one house, one market (a gathering place).
+// Footprints start on the street-facing (south) edge: producers emit the
+// front edge first, and the street router's front-door rule (GG-554) reads
+// the first edge as the facade. Starting on the west edge would put the
+// canonical door mid-plot-side instead of on the street side.
 const square = (x: number, y: number): [number, number][] => [
-  [x, y], [x, y + 10], [x + 10, y + 10], [x + 10, y],
+  [x, y], [x + 10, y], [x + 10, y + 10], [x, y + 10],
 ];
 vi.mock('../../../systems/worldforge/town/demoTownPlan', () => ({
   DEMO_BURG_ID: 999,

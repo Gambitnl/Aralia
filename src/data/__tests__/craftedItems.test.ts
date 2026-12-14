@@ -104,12 +104,14 @@ describe('crafted item registry — preserved intent behind deferred mechanics',
     expect(effect.type === 'utility' && effect.description).toMatch(/poison saves/i);
   });
 
-  it("Oil of Dragon's Bane still records its dragon bonus damage as utility text", () => {
+  it("Oil of Dragon's Bane still records its dragon bonus damage as rider text", () => {
     const item = CRAFTED_ITEMS['oil_of_dragons_bane'];
     const effect = asEffect(item.effect);
-    expect(effect.type).toBe('utility');
-    expect(effect.type === 'utility' && effect.description).toMatch(/Dragons/);
-    // The number itself must survive somewhere until GG-219 gives it a rider.
+    // GG-219 landed the rider channel: the bonus now lives on the rider
+    // effect itself (dice + dragon target filter), not just in prose.
+    expect(effect.type).toBe('rider');
+    expect(effect.type === 'rider' && effect.damage.dice).toBe('6d6');
+    expect(effect.type === 'rider' && effect.description).toMatch(/Dragons/);
     expect(item.description).toMatch(/\+6d6 damage against Dragons/);
   });
 

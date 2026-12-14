@@ -62,7 +62,7 @@ const ghJson = async (argv) => JSON.parse(await gh(argv));
 const LANE_DEFS = [
   { id: 'policy', name: 'Repository Policy', jobName: 'Repository Policy', command: 'node scripts/ci/repository-policy.mjs', guards: 'Housekeeping rule: makes sure the compiler\'s own bookkeeping files (which must never be saved into the project) stay out of commits. Passes when nothing forbidden was added.' },
   { id: 'typecheck', name: 'Typecheck', jobName: 'Typecheck', command: 'npx tsc --noEmit -p tsconfig.check-{components,systems,rest}.json (3 parallel shards)', guards: 'Checks the whole codebase for typing mistakes, end to end. Split into three parallel area shards (components / systems / rest) so each fits in memory — the old single check outgrew its memory allowance and crashed without reporting anything.' },
-  { id: 'build', name: 'Build + Bundle Budget', jobName: 'Build', command: 'npm run build && node scripts/quality/bundle-budget.mjs dist', guards: 'Builds the game for the web, then checks the first page load stays under its size budget (950 KB). The build itself works — the page has simply grown too heavy.' },
+  { id: 'build', name: 'Build + Bundle Budget', jobName: 'Build', command: 'npm run build && node scripts/quality/bundle-budget.mjs dist', guards: 'Builds the game for the web, then checks the first page load stays under its size budget. The build itself works — the page had simply grown too heavy (now fixed to 1,256 KB by removing three.js from first load; budget 1,300 KB interim, original 950 KB tracked as Stage 2).' },
   { id: 'lint', name: 'Lint', jobName: 'Lint', command: 'npm run lint', guards: 'Reads the code for known bad patterns and hazards. Only true errors fail this lane; the thousands of warnings are advisory backlog and do not affect the result.' },
   { id: 'validate', name: 'Data Validation', jobName: 'Data Validation', command: 'npm run validate (spells:check + spell/class/charset validation)', guards: 'Checks the game\'s data files (spells, items, class lists) still match what the game expects. Passing means the data and the code agree.' },
   { id: 'test', name: 'Application Tests', jobName: 'Application Tests', command: 'npm run test:types && vitest run --project app --project generation', guards: 'Runs the automated test suite for the app (about 19,700 checks). Passing means the features behave as the tests expect.' },
@@ -608,6 +608,19 @@ function investigationBlocks(laneId, ctx) {
 
   if (laneId === 'lint') {
     const r = parseLint(lines);
+    if (status === 'success') {
+      return [
+        ...tl({
+          green: 'Everything passed — no real lint errors',
+          failure: (o) => `By ${o.sha} real lint errors had crept in`,
+          current: `This run — 0 real errors (${r.summary?.warnings ?? '—'} advisory warnings remain and do not fail the lane)`,
+        }),
+        listBlock('In plain words', [
+          'The linter now finds no real errors anywhere in the code.',
+          'The thousands of warnings are advisory only (style and possible improvements); they never fail this lane. Shrinking that backlog is optional polish, tracked per-file in the warnings list when needed.',
+        ]),
+      ];
+    }
     const byRule = Object.entries(r.errorsByRule).sort((a, b) => b[1] - a[1]);
     const errs = r.errors;
     const filesFor = (rule) => [...new Set(errs.filter((e) => e.rule === rule).map((e) => e.file.split('/').pop()))];

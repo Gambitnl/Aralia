@@ -8,6 +8,7 @@ import { useKnownPortsSync } from '../useKnownPortsSync';
 // tiny deterministic pack that knownPortsFromPack can run against.
 // ---------------------------------------------------------------------------
 vi.mock('../../systems/worldforge/bridge/legacySubmapBridge', () => ({
+  registerWorldSeedCacheListener: vi.fn(() => () => {}),
   // GG-575: the hook reads the atlas through useOffThreadBridgeAtlas, which
   // checks the bridge cache first. An empty cache and no Worker (jsdom) send it
   // to getBridgeAtlas at once, as before.

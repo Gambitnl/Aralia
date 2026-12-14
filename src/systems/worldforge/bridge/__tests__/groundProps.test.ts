@@ -51,7 +51,7 @@ describe('WAVE-1 prop wiring into GroundWorld', () => {
     // points. At least one of those signature props must appear.
     const ids = new Set(ground.props.map((p) => p.defId));
     expect(ids.has('market-stall') || ids.has('crate') || ids.has('crate-stack')).toBe(true);
-  }, 20000);
+  }, 60000);
 
   it('places market stalls when the town has a market ward', () => {
     // Across a few seeds at least one port has market plots → stalls appear.
@@ -80,7 +80,7 @@ describe('WAVE-1 prop wiring into GroundWorld', () => {
     const b = portGround(42).props;
     expect(a).toEqual(b);
     expect(a.length).toBe(b.length);
-  }, 20000);
+  }, 60000);
 
   it('buildGroundProps is a pure function of ground + seed path', () => {
     const ground = portGround(7);
@@ -90,7 +90,7 @@ describe('WAVE-1 prop wiring into GroundWorld', () => {
     // A different seed path yields a different placement (independent stream).
     const p3 = buildGroundProps(ground, 999);
     expect(p3).not.toEqual(p1);
-  }, 20000);
+  }, 60000);
 
   it('projects market plots into plaza anchors', () => {
     const ground = portGround(42);
@@ -107,7 +107,7 @@ describe('WAVE-1 prop wiring into GroundWorld', () => {
     for (const b of planned) expect(ctx.plazas.some((p) => p.id === `mkt-${b}`)).toBe(false);
     // Each planned stall inside the window is an anchor.
     if (planned.size > 0) expect((ctx.civicFeatures ?? []).some((f) => f.kind === 'stall')).toBe(true);
-  }, 20000);
+  }, 60000);
 
   it('projects canonical courts and emits their amenity props in the live ground world', () => {
     const ground = portGround(42);
@@ -126,7 +126,7 @@ describe('WAVE-1 prop wiring into GroundWorld', () => {
         expect(court.courtyardSignature).toMatch(/^court-/);
       }
     }
-  }, 20000);
+  }, 60000);
 
   it('threads SLICE B context signals (walls/gatehouses/rivers/hidden/heights)', () => {
     const ground = portGround(42);
@@ -141,7 +141,7 @@ describe('WAVE-1 prop wiring into GroundWorld', () => {
     // Gatehouses/hidden sites project 1:1 from the GroundWorld.
     expect(ctx.gatehouses!.length).toBe(ground.gatehouses.length);
     expect(ctx.hiddenSites!.length).toBe(ground.hiddenSites.length);
-  }, 20000);
+  }, 60000);
 
   it('a tavern business threads through to tavern-frontage dressing', () => {
     const ground = portGround(42);
@@ -160,7 +160,7 @@ describe('WAVE-1 prop wiring into GroundWorld', () => {
       (p) => TAVERN.includes(p.defId) && Math.hypot(p.xM - plot.xM, p.zM - plot.zM) < 12,
     );
     expect(near.length).toBeGreaterThan(0);
-  }, 20000);
+  }, 60000);
 
   it('a live town window emits expanded-catalog props (full-catalog flip)', () => {
     const ground = portGround(42);
@@ -172,7 +172,7 @@ describe('WAVE-1 prop wiring into GroundWorld', () => {
     ]);
     const expanded = [...ids].filter((id) => !WAVE1.has(id));
     expect(expanded.length, `expanded defs: ${expanded.join(',')}`).toBeGreaterThan(0);
-  }, 20000);
+  }, 60000);
 });
 
 describe('prop referee imprint onto BattleMap tiles', () => {

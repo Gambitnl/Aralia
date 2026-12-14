@@ -106,6 +106,16 @@ const SLOW_SUITE_GLOBS = [
     // Linux CI measured these deterministic generation sweeps at 6-30 seconds.
     // Their assertions remain unchanged; they use the same bounded 60-second lane.
     'src/systems/worldforge/region/__tests__/generateRegion.test.ts',
+    // Cellar/town-generation suites whose individual tests measure 7-16 s on
+    // a quiet local box (longer in CI) and timed out at the app lane's 5 s
+    // default (masked as STACK_TRACE_ERROR in the JSON artifact). Verified
+    // passing at the 60 s lane timeout, 2026-12-14.
+    'src/systems/world3d/__tests__/linedCellarVolume.test.ts',
+    'src/systems/world3d/__tests__/cellarFoundationMaterials.test.ts',
+    'src/systems/world3d/__tests__/freshCellarGround.test.ts',
+    'src/systems/worldforge/town/__tests__/householdDistrictSites.test.ts',
+    'src/systems/worldforge/town/__tests__/townLayoutRevision.test.ts',
+    'src/systems/worldforge/townsim/__tests__/registerBurgMerchants.test.ts',
     'src/systems/world3d/__tests__/buildingSceneModel.test.ts',
     'src/systems/worldforge/bridge/__tests__/**/*.{test,spec}.?(c|m)[jt]s?(x)',
     'src/systems/worldforge/local/__tests__/**/*.{test,spec}.?(c|m)[jt]s?(x)',

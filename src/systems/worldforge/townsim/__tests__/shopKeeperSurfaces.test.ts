@@ -9,6 +9,7 @@ import { townMerchantNpcsForCell } from '../npcsForCell';
 import { computeBurgMerchants, townMerchantBizId, townMerchantNpcId } from '../registerBurgMerchants';
 import { buildTownSimStateForBurg } from '../townSimRegistration';
 import { shopKeeperAt } from '../shopLife';
+import { CURRENT_TOWN_LAYOUT_REVISION } from '../../town/townLayoutRevision';
 import type { RichNPC } from '../../../../types/world';
 import type { WorldBusiness } from '../../../../types/business';
 
@@ -69,6 +70,7 @@ describe('computeBurgMerchants follows the sim shop record', () => {
     const original = base.npcs[0];
     const plotId = plotOf(original);
     const life = {
+      layoutRevision: CURRENT_TOWN_LAYOUT_REVISION,
       villagers: { 9001: { occupantId: 9001, name: 'Newa Sprout', homePlotId: 1, bornDay: -6000 } },
       shops: { [plotId]: { keeperId: 9001, sinceDay: 2, trade: 'smithy' } },
     };
@@ -96,6 +98,7 @@ describe('computeBurgMerchants follows the sim shop record', () => {
     const [target, other] = withKeys;
     const otherKey = (other as unknown as { worldforgeHousehold: { memberId: string } }).worldforgeHousehold.memberId;
     const life = {
+      layoutRevision: CURRENT_TOWN_LAYOUT_REVISION,
       villagers: { 7001: { occupantId: 7001, householdMemberId: otherKey, name: other.name, homePlotId: 1, bornDay: -9000 } },
       shops: { [plotOf(target)]: { keeperId: 7001, sinceDay: 2 } },
     };
@@ -118,7 +121,7 @@ describe('computeBurgMerchants follows the sim shop record', () => {
   }, 120_000);
 
   it('leaves registration unchanged when the sim keeper is the roster worker or untracked', () => {
-    const untracked = computeBurgMerchants(SEED, burgId, 3, {}, {}, { villagers: {} });
+    const untracked = computeBurgMerchants(SEED, burgId, 3, {}, {}, { layoutRevision: CURRENT_TOWN_LAYOUT_REVISION, villagers: {} });
     expect(untracked.npcs.map((n) => n.name)).toEqual(base.npcs.map((n) => n.name));
   });
 });

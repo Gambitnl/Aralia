@@ -59,8 +59,10 @@ describe('Atlas ground drilldown', () => {
     expect(choices.filter(f => f.label.includes(' — Gate '))).toHaveLength(4);
     const west = restorableGroundFocusesForLocal(canonicalLocal).find(f => f.label === 'Arvalhana — western road approach');
     expect(choices).not.toContainEqual(west);
+    // Coordinates re-pinned 2026-12-14 to the current canonical town plan
+    // (the western road endpoint moved with the town source redraw).
     expect(west).toEqual({ kind: 'town', id: 2, label: 'Arvalhana — western road approach',
-      xFt: 7511417.740309878, yFt: 1931995.5290499064 });
+      xFt: 7511277.144000434, yFt: 1931426.9776420626 });
     for (const focus of [...choices, west!]) {
       const receipt = buildAtlasGroundDrilldown({ worldSeed, atlasCellId, region: actualRegion, local: canonicalLocal, focus });
       const saved = JSON.parse(JSON.stringify(atlasGroundAddressFromDrilldown(receipt)));

@@ -260,9 +260,11 @@ describe('MapPane', () => {
   it('opens local building details and keeper actions, but hides private inspection for a distant town', async () => {
     requestMapDrillToPlayerTown(10);
     const keeperAction = vi.fn();
-    // Fenna Woodbourne keeps shop 12 and is on duty at noon. Lys Greenford at
-    // shop 18 is retired, so the attendance gate refuses that keeper shortcut.
-    const props = { worldSeed: 1793146029630, gameTime: new Date('0351-01-01T12:00:00Z'), onTileClick: vi.fn(), onClose: vi.fn(), allowTravel: true, onTownKeeperAction: keeperAction };
+    // Fenna Woodbourne keeps shop 12; trading hours are 08:00-12:00 and
+    // 13:00-18:00, so she is on duty at 11:00 and at her household's noon
+    // meal break at 12:00. Lys Greenford at shop 18 is retired, so the
+    // attendance gate refuses that keeper shortcut.
+    const props = { worldSeed: 1793146029630, gameTime: new Date('0351-01-01T11:00:00Z'), onTileClick: vi.fn(), onClose: vi.fn(), allowTravel: true, onTownKeeperAction: keeperAction };
     const view = render(<MapPane {...props} playerAtlasCellId={4565} />);
     const selector = await screen.findByLabelText('Inspect a building');
     fireEvent.change(selector, { target: { value: '12' } });

@@ -12,10 +12,13 @@ const spies = vi.hoisted(() => ({
   monsters: vi.fn(async () => undefined),
 }));
 vi.mock('../../../services/saveLoadService', () => ({ initializeStorage: spies.initialize }));
-vi.mock('../../../utils/core/storageUtils', () => ({ SafeStorage: { getItem: spies.read, trySetItem: spies.write } }));
+vi.mock('../../../utils/core/storageUtils', () => ({
+  SafeStorage: { getItem: spies.read, trySetItem: spies.write },
+  SafeSession: { getItem: vi.fn(() => null), setItem: vi.fn(), removeItem: vi.fn(), trySetItem: vi.fn(() => true) },
+}));
 vi.mock('../../useAutoSave', () => ({ useAutoSave: spies.autosave }));
 vi.mock('../../../data/monsters', () => ({ loadMonstersData: spies.monsters }));
-vi.mock('../../../data/items', () => ({ ITEMS: { fixture: { id: 'fixture' } } }));
+vi.mock('../../../data/items', () => ({ ITEMS: { fixture: { id: 'fixture' } }, ALL_ITEMS: {}, WEAPONS_DATA: {} }));
 
 beforeEach(() => { vi.clearAllMocks(); vi.useFakeTimers(); spies.read.mockReturnValue(null); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });

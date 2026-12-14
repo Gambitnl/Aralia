@@ -3,6 +3,24 @@ import { loadGame, getSaveSlots } from '../saveLoadService';
 // Mock storage
 const mockStorage: Record<string, string> = {};
 
+// jsdom has no Web Locks; playSession refuses saves without it. Stub a
+// grant-everything lock manager so load paths reach the mocked storage.
+Object.defineProperty(navigator, 'locks', {
+  configurable: true,
+  value: {
+    request: async (
+      _name: string,
+      optionsOrCallback: unknown,
+      callback?: (lock: object) => Promise<unknown>,
+    ) => {
+      const cb = (typeof optionsOrCallback === 'function' ? optionsOrCallback : callback) as (
+        lock: object,
+      ) => Promise<unknown>;
+      return cb({});
+    },
+  },
+});
+
 vi.mock('../../utils/core/storageUtils', () => ({
   SafeStorage: {
     getItem: vi.fn((key: string) => mockStorage[key] || null),
@@ -26,7 +44,9 @@ describe('saveLoadService Security Hardening', () => {
   it('should handle malformed JSON in save slot gracefully', async () => {
     mockStorage['aralia_rpg_default_save'] = '{ "invalid": "json", '; // Malformed
 
-    const result = await loadGame();
+    // Explicit slot: bare loadGame() now resolves the continue slot from the
+    // slot index and reports 'Choose a Chronicle...' when there is none.
+    const result = await loadGame('aralia_rpg_default_save');
 
     expect(result.success).toBe(false);
     expect(result.message).toContain('Save data corrupted');
@@ -35,7 +55,7 @@ describe('saveLoadService Security Hardening', () => {
   it('should handle null/empty content in save slot', async () => {
     mockStorage['aralia_rpg_default_save'] = '';
 
-    const result = await loadGame();
+    const result = await loadGame('aralia_rpg_default_save');
 
     expect(result.success).toBe(false);
     expect(result.message).toContain('No save game found');

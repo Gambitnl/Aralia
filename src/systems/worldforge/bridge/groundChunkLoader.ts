@@ -174,7 +174,7 @@ import { buildingPlotInput } from "../town/buildingPlotInput";
 import { SeededRandom } from "../../../utils/random/seededRandom";
 import { generateBusinessName } from "../../economy/NpcBusinessManager";
 import type { WorldBusiness } from "../../../types/business";
-import { businessTypeForTownPlot } from "../townsim/townBusinessIdentity";
+import { businessTypeForTownPlot, merchantPlotSeed } from "../townsim/townBusinessIdentity";
 import type { RichNPC } from "../../../types/world";
 import type {
   BattleMapBiome,
@@ -4401,9 +4401,11 @@ function groundTowns(
         if (biz) {
           bizName = biz.name;
         } else {
-          // Fallback deterministic name generation if not in state
-          const seedValue = worldSeed + t.burgId + p.id;
-          const rng = new SeededRandom(seedValue);
+          // Fallback deterministic name generation if not in state. Uses
+          // registration's avalanche plot seed (merchantPlotSeed) so the
+          // fallback label is the name registration will assign; the old
+          // plain-sum seed diverged after registration switched mixing.
+          const rng = new SeededRandom(merchantPlotSeed(worldSeed, t.burgId, p.id));
           // Reuse registration's fitted-use rule: a paid inn must keep its inn name.
           const bizType = businessTypeForTownPlot(p.role, p.id, p.pop?.buildingType);
           bizName = generateBusinessName(bizType, rng);

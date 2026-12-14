@@ -10,7 +10,10 @@ import type { LoadedChunk } from '../types';
 
 describe('continuous timber rail geometry', () => {
   it('keeps sloped timbers continuous inside their conservative collision bounds', () => {
-    const { plan } = townBuildingVisit(1793146029630, 10, 1);
+    // Plot 12 is the burg-10 building with a return-stair layout in the
+    // current town source (re-pinned 2026-12-14; plot 1 now has a compact
+    // stair with no layout).
+    const { plan } = townBuildingVisit(1793146029630, 10, 12);
     const boxes = returnStairBoxes(plan.stairs[0].layout!, 0).filter(b => b.beam);
     expect(boxes.filter(b => Math.abs(Math.hypot(b.beam!.dx, b.beam!.dz) - 7) < 1e-8)).toHaveLength(4);
     for (const b of boxes) for (const sign of [-1, 1]) {
@@ -31,7 +34,7 @@ describe('continuous timber rail geometry', () => {
   });
 
   it('retains the same beams in feet previews and meter site/instancing data', () => {
-    const { plan } = townBuildingVisit(1793146029630, 10, 1);
+    const { plan } = townBuildingVisit(1793146029630, 10, 12);
     const canonical = buildBuildingMeshData(plan).floors.flatMap(f => f.boxes).filter(b => b.beam);
     const preview = buildingSceneModel(plan, { upToLevel: 'all', hour: 12 }).boxes.filter(b => b.beam);
     expect(preview.map(b => b.beam)).toEqual(canonical.map(b => b.beam));

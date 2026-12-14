@@ -51,33 +51,12 @@ import { reconcileHouseholdNpc } from './householdNpc';
 import type { TownLifeState, TownLifeVillager } from '../roster/agentLife';
 import { shopKeeperAt, type ShopLifeView } from './shopLife';
 
-import { businessTypeForTownPlot } from './townBusinessIdentity';
-export { businessTypeForTownPlot } from './townBusinessIdentity';
+import { businessTypeForTownPlot, merchantPlotSeed } from './townBusinessIdentity';
+export { businessTypeForTownPlot, merchantPlotSeed } from './townBusinessIdentity';
 
 /** The plot-keyed npc/business id scheme shared with `World3DWrapper`. */
 export const townMerchantNpcId = (burgId: number, plotId: number) => `npc_burg_${burgId}_plot_${plotId}`;
 export const townMerchantBizId = (burgId: number, plotId: number) => `biz_burg_${burgId}_plot_${plotId}`;
-
-/**
- * Derive a well-mixed 32-bit seed from worldSeed, burgId, and plotId.
- *
- * Park-Miller LCGs (`SeededRandom`) leave consecutive seeds like `seed + 1`
- * and `seed + 2` in nearly the same first-draw bucket, causing every shop in
- * a town to roll the exact same adjective. Avalanche-mixing all 53 seed bits
- * gives each shop its own independent starting stream.
- */
-export function merchantPlotSeed(worldSeed: number, burgId: number, plotId: number): number {
-  const truncated = Math.trunc(worldSeed);
-  const low = truncated >>> 0;
-  const high = Math.floor(truncated / 4294967296) >>> 0;
-  let hash = (low ^ Math.imul(high, 0x27d4eb2d) ^ Math.imul(burgId | 0, 0x9e3779b1) ^ Math.imul(plotId | 0, 0x85ebca6b)) >>> 0;
-  hash ^= hash >>> 16;
-  hash = Math.imul(hash, 0x85ebca6b) >>> 0;
-  hash ^= hash >>> 13;
-  hash = Math.imul(hash, 0xc2b2ae35) >>> 0;
-  hash ^= hash >>> 16;
-  return (hash % 2147483646) + 1;
-}
 
 export interface BurgMerchants {
   npcs: RichNPC[];

@@ -25,6 +25,7 @@ vi.mock('@/systems/entities3d/recipeFromCharacter', () => ({ recipeFromCharacter
 vi.mock('@/systems/entities3d/types', () => ({ heightM: () => 1.7 }));
 vi.mock('@/systems/entities3d/three/assembleEntity', () => ({
   gameBodyOptions: () => ({}),
+  gameGarmentOptions: () => ({}),
   assembleEntity: () => {
     const group = new THREE.Group(), head = new THREE.Group(), mouth = new THREE.Mesh(new THREE.BoxGeometry(.08, .01, .04));
     head.position.y = 1.8; mouth.name = 'mouthLine'; mouth.position.y = -.25; head.add(mouth); group.add(head);

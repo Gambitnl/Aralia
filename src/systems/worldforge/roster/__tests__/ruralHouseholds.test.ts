@@ -3,6 +3,7 @@ import {describe,it,expect,vi} from 'vitest';
 import type {TownPlan} from '../../artifacts';
 import {initTownSimState} from '../../townsim/townSim';
 import {DAYS_PER_YEAR} from '../../townsim/constants';
+import {residentAgeBand} from '../../townsim/lifespans';
 import {livingRosterAt} from '../agentLife';
 import {householdFamilyAt} from '../../townsim/householdNpc';
 import {rootSeedPath} from '../../seedPath';
@@ -117,7 +118,9 @@ it('carries original farm facts through actual town-life initialization and JSON
  for(const person of roster.occupants.filter(o=>o.ruralHousehold)){
   const recorded=loaded.villagers[person.id],facts=person.ruralHousehold!.member;
   expect(recorded).toMatchObject({householdMemberId:person.householdMemberId,name:person.name,homePlotId:person.homePlotId,race:facts.race,bornDay:-facts.age*DAYS_PER_YEAR});
-  expect(live.occupants.find(o=>o.householdMemberId===person.householdMemberId)).toEqual(person);
+  // Age band is re-derived by ancestry policy on projection (a 15-year-old
+   // Draconic Kin child is an ancestry adult); every other fact round-trips.
+   expect(live.occupants.find(o=>o.householdMemberId===person.householdMemberId)).toEqual({...person,ageBand:residentAgeBand(facts.age,facts.race)});
  }
  expect(JSON.stringify(loaded)).toBe(JSON.stringify(town));
 });

@@ -115,7 +115,7 @@ describe('production-qualified entrance admission',()=>{
     // Disposable jsdom storage only; never the campaign in the in-app browser.
     localStorage.clear();sessionStorage.clear();setIndexedDbAvailable(false);refreshSaveSlotIndex();
     const slot='entrance-source-transaction';
-    const saved=await saveGame(state,slot);expect(saved.success).toBe(true);
+    const saved=await saveGame(state,slot);expect(saved.success,saved.message).toBe(true);
     const loaded=await loadGame(slot);expect(loaded.success).toBe(true);
     expect(loaded.data!.townSim[379]).toEqual(state.townSim[379]);
     expect(loaded.data!.playerGroundPos).toEqual(f.input.state.playerGroundPos);

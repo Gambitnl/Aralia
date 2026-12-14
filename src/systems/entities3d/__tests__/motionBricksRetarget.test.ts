@@ -703,8 +703,11 @@ describe('Object-aware post-retarget contact & clearance IK', () => {
       yaw: Math.PI,
       dimensions: [0.76 * posScale, 0.54 * posScale, 0.50 * posScale],
     };
-    const openPose = sampleCharacterMotionPose(human, 'open_chest', 0.55, 1, 'grasp');
-    openPose.hipPositionOffset[2] -= 0.68;
+    // Lid-lift phase bent over the chest, positioned at it: at t=0.55 from
+    // 0.68 away the ground-seated shoulder sits ~0.95m from the rim target,
+    // beyond the 0.56m arm reach, so no contact IK can land the hand there.
+    const openPose = sampleCharacterMotionPose(human, 'open_chest', 0.7, 1, 'grasp');
+    openPose.hipPositionOffset[2] -= 0.45;
     const chestSoma = Array.from({ length: 4 }, () => engine6PoseToSomaPose(human, openPose));
     const solvedChest = somaFramesToEngine6PoseSamples(human, chestSoma, {
       prop: chestProp,

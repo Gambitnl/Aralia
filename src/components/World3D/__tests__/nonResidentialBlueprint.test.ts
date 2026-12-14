@@ -9,24 +9,28 @@ import {programForBrief} from '@/systems/worldforge/interior/briefProgram';
 import {generateBuilding} from '@/systems/worldforge/interior/generateBuilding';
 import {rootSeedPath} from '@/systems/worldforge/seedPath';
 
+// Plot numbers re-pinned 2026-12-14: the town source-custody redraw moved
+// every use in burg 675 (the old inn plot 10 is now a mill-hand's home). The
+// inn / school / crowded home below are the plots that now carry those uses;
+// every assertion about their behaviour is unchanged.
 describe('the played nonresidential buildings keep their actual use',()=>{
  let inn:ReturnType<typeof townBuildingVisit>,school:ReturnType<typeof townBuildingVisit>,home:ReturnType<typeof townBuildingVisit>;
  beforeAll(()=>{
-  inn=townBuildingVisit(1793146029630,675,10);
-  school=townBuildingVisit(1793146029630,675,11);
-  home=townBuildingVisit(1793146029630,675,71);
+  inn=townBuildingVisit(1793146029630,675,32);
+  school=townBuildingVisit(1793146029630,675,22);
+  home=townBuildingVisit(1793146029630,675,51);
  },60000);
  it('keeps the proprietor identity and trade, without claiming the remote family sleeps in the inn',()=>{
   expect(inn.workplaceOnly).toBe(true);
-  expect(inn.plan.household?.homeId).toBe('b9');
-  expect(inn.plan.household?.slots).toHaveLength(9);
+  expect(inn.plan.household?.homeId).toBe('b48');
+  expect(inn.plan.household?.slots).toHaveLength(7);
   expect(inn.plan.household?.trade).toBe('innkeeper');
   expect(inn.plan.floors.flatMap(f=>f.rooms.filter(r=>r.forSlot))).toEqual([]);
  });
  it('furnishes the separate school for study rather than its teacher and home lodgers',()=>{
   expect(school.workplaceOnly).toBe(true);
-  expect(school.plan.household?.homeId).toBe('b71');
-  expect(school.plan.household?.slots).toHaveLength(13);
+  expect(school.plan.household?.homeId).toBe('b23');
+  expect(school.plan.household?.slots).toHaveLength(7);
   expect(school.plan.floors.flatMap(f=>f.rooms.filter(r=>r.forSlot))).toEqual([]);
   expect(school.plan.floors.flatMap(f=>f.furnishings.filter(p=>p.kind==='bed'))).toEqual([]);
   expect(school.plan.floors.find(f=>f.level===1)?.rooms.filter(r=>!r.isCorridor).every(r=>r.purpose==='study')).toBe(true);
@@ -42,7 +46,7 @@ describe('the played nonresidential buildings keep their actual use',()=>{
  });
  it('preserves the crowded residential home exactly, including every named sleeping claim',()=>{
   expect(home.workplaceOnly).toBe(false);
-  expect(createHash('sha256').update(JSON.stringify(home.plan)).digest('hex')).toBe('2ff73787305bcf420aa978e0b7497c8c28dd76334f33c8ed76dd893985e4c988');
+  expect(createHash('sha256').update(JSON.stringify(home.plan)).digest('hex')).toBe('076b8533bf2b3457b8a4c9449b9f0430f12de199f3128fb32e8bd79db1d81f5e');
   expect(home.plan.household?.slots).toHaveLength(13);
  });
  it('keeps legacy resident briefs on their existing bedroom program',()=>{

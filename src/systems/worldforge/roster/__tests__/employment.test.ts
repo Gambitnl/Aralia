@@ -134,10 +134,16 @@ describe('a real town', () => {
       expect(index).toBeGreaterThanOrEqual(0);
       const occ = computeOccupancy(blueprintForPlot(homePlot, townSeed), household, { worksAtHome: false });
       const stationAt = (h: number) => occ.stationsByHour[h].find((st) => st.memberIndex === index);
-      for (const h of [8, 10, 12, 15, 17]) {
+      for (const h of [8, 10, 15, 17]) {
         expect(occupantLocationAt(o, h).activity).toBe('working');
         expect(stationAt(h)?.where).not.toBe('home');
       }
+      // Noon is the household meal hour (12 or 13 by home identity,
+      // occupantSchedule): day-shift earners are home eating, evening
+      // public-house keepers stay covered. Street and house must agree.
+      const noon = occupantLocationAt(o, 12).activity;
+      if (noon === 'home') expect(stationAt(12)?.where).toBe('home');
+      else { expect(noon).toBe('working'); expect(stationAt(12)?.where).not.toBe('home'); }
       expect(stationAt(3)?.where).toBe('home');
       checked++;
     }

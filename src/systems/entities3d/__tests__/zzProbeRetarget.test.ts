@@ -3,9 +3,12 @@ import { somaFramesToEngine6PoseSamples } from '../character/motionBricks/somaRe
 import { buildAnatomicalContract } from '../character/anatomicalContract';
 import * as fs from 'node:fs';
 
+const SOMA_FRAMES = 'G:/AraliaScratch/.agent/scratch/soma-run-frames.json';
+
 describe('zzProbeRetarget', () => {
-  it('reports euler magnitudes for real SOMA run frames', () => {
-    const data = JSON.parse(fs.readFileSync('G:/AraliaScratch/.agent/scratch/soma-run-frames.json', 'utf8'));
+  // Probe data lives in local scratch; skip cleanly on machines without it.
+  it.skipIf(!fs.existsSync(SOMA_FRAMES))('reports euler magnitudes for real SOMA run frames', () => {
+    const data = JSON.parse(fs.readFileSync(SOMA_FRAMES, 'utf8'));
     const contract = buildAnatomicalContract('human', 'male');
     const frames = data.frames;
     const samples = somaFramesToEngine6PoseSamples(contract, frames);

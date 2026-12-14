@@ -28,6 +28,8 @@ import {
   createMockPlayerCharacter,
   getGameDay
 } from '../../../utils/core';
+import { ASTRAL_ELF_DATA } from '../../../data/races/astral_elf';
+import { SKILLS_DATA } from '../../../data/skills';
 
 // ============================================================================
 // Test Fixtures and Helpers
@@ -490,8 +492,11 @@ describe('Gameplay Flow - Long Rest Cycle', () => {
     const elfChar = createMockPlayerCharacter({
       id: 'elf-1',
       name: 'Trance Elf',
-      toolProficiencies: ['thieves_tools'],
-      weaponProficiencies: ['longsword']
+      race: ASTRAL_ELF_DATA,
+      skills: [SKILLS_DATA.athletics],
+      background: 'sailor',
+      toolProficiencies: ["Thieves' Tools"],
+      weaponProficiencies: ['Longsword']
     });
 
     const state: GameState = {
@@ -505,9 +510,9 @@ describe('Gameplay Flow - Long Rest Cycle', () => {
 
     const racialRestChoices: Record<string, Record<string, RacialRestChoiceData>> = {
       'elf-1': {
-        trance_proficiency: {
-          toolIds: ['alchemist_supplies'],
-          weaponIds: ['shortbow']
+        astral_trance: {
+          skillIds: ['survival'],
+          toolIds: ["Cartographer's Tools"]
         }
       }
     };
@@ -518,7 +523,8 @@ describe('Gameplay Flow - Long Rest Cycle', () => {
     } as AppAction);
 
     const updatedElf = nextState.party![0];
-    expect(updatedElf.toolProficiencies).toContain('alchemist_supplies');
-    expect(updatedElf.weaponProficiencies).toContain('shortbow');
+    expect(updatedElf.toolProficiencies).toContain("Cartographer's Tools");
+    expect(updatedElf.skills.map(skill => skill.id)).toContain('survival');
+    expect(updatedElf.weaponProficiencies).toContain('Longsword');
   });
 });

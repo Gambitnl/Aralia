@@ -130,7 +130,6 @@ export const PENDING_JUDGMENTS: readonly JudgmentSubject[] = [
     surface: 'design.html?step=entitydebug',
     against: 'The reference image public/creatures3d/hero/fix00000/reference.png',
     sources: [
-      'public/creatures3d/hero/fix00000/hero.json',
       'src/data/creatures3d/plans/emberwing-dragon-fix00000.json',
     ],
     whyHuman:

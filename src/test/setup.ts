@@ -21,6 +21,26 @@ import { cleanup } from '@testing-library/react';
 // components (minimaps, atlas strips, map tiles) can assert real draw calls.
 import 'vitest-canvas-mock';
 
+// jsdom has no Web Locks; playSession refuses saves without it. Stub a
+// grant-everything lock manager so save/load paths reach mocked storage.
+if (!('locks' in navigator)) {
+  Object.defineProperty(navigator, 'locks', {
+    configurable: true,
+    value: {
+      request: async (
+        _name: string,
+        optionsOrCallback: unknown,
+        callback?: (lock: object) => Promise<unknown>,
+      ) => {
+        const cb = (typeof optionsOrCallback === 'function' ? optionsOrCallback : callback) as (
+          lock: object,
+        ) => Promise<unknown>;
+        return cb({});
+      },
+    },
+  });
+}
+
 // Polyfill ResizeObserver for React Measure/Three.js tests
 global.ResizeObserver = class ResizeObserver {
   observe() {}

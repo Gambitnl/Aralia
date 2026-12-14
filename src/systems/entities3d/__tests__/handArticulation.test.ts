@@ -33,6 +33,12 @@ import {
 } from '../character';
 import { canonicalM5Name } from '../character/wildkinCloth';
 
+// The fitted M5 GLBs live in the gitignored character-atelier assets, so a
+// fresh CI checkout does not have them. Skip (don't fail) when absent.
+const MALE_GLB = 'public/assets/character-atelier/wildkin-male-3817-fitted.glb';
+const FEMALE_GLB = 'public/assets/character-atelier/wildkin-female-3817-fitted.glb';
+const HAS_M5_GLBS = fs.existsSync(MALE_GLB) && fs.existsSync(FEMALE_GLB);
+
 interface ParsedGlbNode {
   name?: string;
   children?: number[];
@@ -115,7 +121,7 @@ describe('Engine #6 & Wildkin M5 5-Digit Hand Rigging, Opposition & Articulation
     clearCharacterEngineCache();
   });
 
-  it('aligns Wildkin M5 Male & Female wrist and forearm bones across all 3 palm axes within <0.5 deg', () => {
+  it.skipIf(!HAS_M5_GLBS)('aligns Wildkin M5 Male & Female wrist and forearm bones across all 3 palm axes within <0.5 deg', () => {
     for (const glbRel of [
       'public/assets/character-atelier/wildkin-male-3817-fitted.glb',
       'public/assets/character-atelier/wildkin-female-3817-fitted.glb',
@@ -159,7 +165,7 @@ describe('Engine #6 & Wildkin M5 5-Digit Hand Rigging, Opposition & Articulation
     }
   });
 
-  it('keeps M5 index metacarpal1 undistorted while driving symmetric thumb opposition and wider open fan', () => {
+  it.skipIf(!HAS_M5_GLBS)('keeps M5 index metacarpal1 undistorted while driving symmetric thumb opposition and wider open fan', () => {
     for (const glbRel of [
       'public/assets/character-atelier/wildkin-male-3817-fitted.glb',
       'public/assets/character-atelier/wildkin-female-3817-fitted.glb',

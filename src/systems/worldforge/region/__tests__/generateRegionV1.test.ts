@@ -60,6 +60,6 @@ describe('explicit retained terrain source',()=>{
  },120000);
 
  it('refuses unknown and future source identities',()=>{
-  for(const value of [0,3,'1',null,NaN])expect(()=>requireTerrainSourceRevision(value)).toThrow('unsupported terrain');
+  for(const value of [0,6,'1',null,NaN])expect(()=>requireTerrainSourceRevision(value)).toThrow('unsupported terrain');
  });
 });

@@ -719,5 +719,5 @@ describe('buildingSceneModel - Dressing-3 weathered surfaces', () => {
       'roof-soot-patch',
       'roof-repair-patch',
     ]));
-  }, 20000);
+  }, 60000);
 });

@@ -196,16 +196,18 @@ describe('MainMenu', () => {
         expect(screen.getByText(/"Low Poly Hand" by ronildo\.facanha/)).toBeInTheDocument();
     });
 
-    it('shows Continue button when a save exists', () => {
+    it('shows Resume Journey button when a save exists', () => {
         render(<MainMenu {...defaultProps} hasSaveGame={true} latestSaveTimestamp={Date.now()} />);
-        // Use regex to match text that might be split across elements or have extra whitespace
-        expect(screen.getByRole('button', { name: /Continue Journey/i })).toBeInTheDocument();
+        // The direct "Continue Journey" button was replaced by Resume Journey,
+        // which opens the load modal instead of loading immediately.
+        expect(screen.getByRole('button', { name: /Resume Journey/i })).toBeInTheDocument();
     });
 
-    it('calls onLoadGame when Continue button is clicked', () => {
+    it('opens the load modal instead of loading immediately when Resume Journey is clicked', () => {
         render(<MainMenu {...defaultProps} hasSaveGame={true} latestSaveTimestamp={Date.now()} />);
-        fireEvent.click(screen.getByRole('button', { name: /Continue Journey/i }));
-        expect(defaultProps.onLoadGame).toHaveBeenCalledTimes(1);
+        fireEvent.click(screen.getByRole('button', { name: /Resume Journey/i }));
+        expect(screen.getByRole('dialog', { name: 'Resume Journey Modal' })).toBeInTheDocument();
+        expect(defaultProps.onLoadGame).not.toHaveBeenCalled();
     });
 
     it('does not render Quick Start directly on the main menu anymore', () => {

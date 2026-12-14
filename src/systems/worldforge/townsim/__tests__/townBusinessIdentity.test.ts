@@ -3,6 +3,9 @@
 // GG-552 (2026-11-01): the town-look rules re-lay out every NEW town (Remy's
 // ruling q2, layout revision 2). This booked inn is a played save, so the
 // ground view and registration both read the save's layout revision 1.
+// 2026-12-14: registered name re-pinned to 'The Howling Goat' (avalanche
+// merchant seed) and the ground fallback now shares that seed, so both
+// surfaces agree again (see townBusinessIdentity.ts merchantPlotSeed).
 const LIFE = {layoutRevision: 1 as const, villagers: {}};
 import { describe, expect, it } from 'vitest';
 import { getWorldforgeLocalForCell } from '../../bridge/legacySubmapBridge';
@@ -19,7 +22,7 @@ describe('the booked inn keeps its source identity in the ground view', () => {
     const registered = computeBurgMerchants(seed, 3, 1, {}, {}, LIFE).businesses
       .find(business => business.id === 'biz_burg_3_plot_120');
     expect(registered?.businessType).toBe('tavern');
-    expect(registered?.name).toBe('The Laughing Boar');
+    expect(registered?.name).toBe('The Howling Goat');
     expect(inn?.name).toBe(registered?.name);
   }, 60000);
 
