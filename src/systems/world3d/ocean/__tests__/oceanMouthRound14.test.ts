@@ -22,8 +22,12 @@ import { beachToWorld, G, stricklerManningN } from '../oceanBeachMath';
 const cas = oceanSeaState('surf');
 const seed = 0x0cea9;
 const coast = deriveSurfCoast(cas, OCEAN_FFT_N, seed, 300);
-const d = deriveMouthDesign({ cascades: cas, n: OCEAN_FFT_N, seed, coast });
-const flat = deriveMouthDesign({ cascades: cas, n: OCEAN_FFT_N, seed, coast, washover: false, terrace: false });
+// Round 14 pins its own design state: the record's day sea was Hs 0.215 in
+// this round (round 15 re-measured it as 0.29), and the low-flow channel /
+// surf-band terrace front are round-15 rulings. Pin all three so the
+// terrace closure law and pond spin-up below test round 14's design.
+const d = deriveMouthDesign({ cascades: cas, n: OCEAN_FFT_N, seed, coast, lowFlow: false, surfBand: false, daySeaHsM: 0.215 });
+const flat = deriveMouthDesign({ cascades: cas, n: OCEAN_FFT_N, seed, coast, washover: false, terrace: false, lowFlow: false, surfBand: false, daySeaHsM: 0.215 });
 const sp = d.spit!;
 
 /** J0 and J1 by their power series (enough terms under x = 4). */

@@ -125,12 +125,16 @@ export const WORLD_BATTLE_SCENARIO_PRESETS: readonly WorldBattleScenarioPreset[]
       description:
         "A real atlas highway crossing a broad river, proving one Region crossing receipt drives the Ground bridge deck, tactical passability, and bank-aware deployment.",
       worldSeed: 42,
-      entryCellId: 853,
+      // GG-585: moved from cell 853, whose 3000 ft window no longer contains
+      // its bridge after the GG-582 bank routing (crossing sits ~1,050 ft
+      // beyond the window edge). Cell 1633's window holds the route-10
+      // highway bridge over river 297 (crossing:10:297:0:bridge).
+      entryCellId: 1633,
       theme: "forest",
       dimensions: { width: 80, height: 60 },
       anchorMode: "nearest-crossing",
       encounterKind: "river-crossing",
-      sourceRouteQuery: "phase=world3d&ground=1&dcell=853&wfseed=42",
+      sourceRouteQuery: "phase=world3d&ground=1&dcell=1633&wfseed=42",
     },
     {
       id: "river-ford-crossing",

@@ -256,7 +256,10 @@ describe('waterfall, pool and branching rapids', () => {
     expect(designLevelAt(205)).toBeCloseTo(1.2);
   });
 
-  it('connects the waterfall inlet to both east-edge outlets through wet cells', () => {
+  it('connects the waterfall inlet to both branch outlets through wet cells', () => {
+    // The main rapids course leaves by the east edge; the preserved
+    // offshoot bends away and leaves by the far long edge. Both must be
+    // wet-connected to the inflow (measured 56 and 21 reached edge cells).
     const { nx, nz } = reach.grid;
     const seen = new Uint8Array(nx * nz);
     const queue = new Int32Array(nx * nz);
@@ -275,7 +278,10 @@ describe('waterfall, pool and branching rapids', () => {
       const c = j * nx + nx - 1;
       if (!seen[c]) continue;
       if (reach.cellS[c] >= MAIN_CHANNEL_S) main += 1;
-      else offshoot += 1;
+    }
+    for (let i = 0; i < nx; i += 1) {
+      const c = (nz - 1) * nx + i;
+      if (seen[c] && reach.cellS[c] < MAIN_CHANNEL_S) offshoot += 1;
     }
     expect(main).toBeGreaterThan(0);
     expect(offshoot).toBeGreaterThan(0);

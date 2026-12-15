@@ -22,7 +22,10 @@ import { beachToWorld, G } from '../oceanBeachMath';
 const cas = oceanSeaState('surf');
 const seed = 0x0cea9;
 const coast = deriveSurfCoast(cas, OCEAN_FFT_N, seed, 300);
-const d = deriveMouthDesign({ cascades: cas, n: OCEAN_FFT_N, seed, coast });
+// Round 13 predates the round-15 low-flow channel: pin it off so the
+// thalweg law below is tested on the mean section it was written for
+// (with it on, valleyCutAt follows the day channel instead).
+const d = deriveMouthDesign({ cascades: cas, n: OCEAN_FFT_N, seed, coast, lowFlow: false });
 const straight = deriveMouthDesign({ cascades: cas, n: OCEAN_FFT_N, seed, coast, planform: 'straight' });
 const sp = d.spit!;
 

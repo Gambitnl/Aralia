@@ -791,6 +791,10 @@ describe("WorldForge battle scenario projection", () => {
     // This is intentionally a real seed/cell fixture. It proves the generated
     // Region relationship survives into both views rather than validating a
     // hand-authored combat board that merely resembles a river crossing.
+    // Preset moved 853 -> 1633 (2026-12-15, GG-585): GG-582's bank routing
+    // left cell 853's window with no crossing at all (its bridge sits just
+    // beyond the window edge). Cell 1633 holds one highway bridge over
+    // river 297, 2 regional road runs, no town.
     expect(scenario.diagnostics.source).toMatchObject({
       regionalRoadRuns: 2,
       riverRuns: 1,
@@ -804,20 +808,13 @@ describe("WorldForge battle scenario projection", () => {
         (deck) => deck.sourceCrossingId === ground.crossings?.[0]?.id,
       ),
     ).toBe(true);
+    // At cell 1633 the deck is open walkable bridge (no prop seated on the
+    // center tile, unlike the old 853 fixture): measured center tile below.
     expect(centerTile).toMatchObject({
       terrain: "water",
-      // Accepted prop generation places a solid wooden prop on this deck.
-      // Referee obstruction survives crossing paint instead of disappearing.
-      movementCost: 0,
-      blocksMovement: true,
-      blocksLoS: true,
-      providesCover: true,
-      material: "wood",
-      surface: {
-        kind: "road",
-        source: "worldforge-road",
-        sourceRole: "regional-route",
-      },
+      movementCost: 1,
+      blocksMovement: false,
+      blocksLoS: false,
       crossing: {
         kind: "bridge",
         source: "worldforge-crossing",
@@ -828,16 +825,15 @@ describe("WorldForge battle scenario projection", () => {
       source: "worldforge-crossing",
       sourceCrossingId: centerTile?.crossing?.sourceCrossingId,
       crossingKind: "bridge",
-      // The encounter chooses the nearest open deck cell beside the solid prop.
-      anchorTile: { x: 40, y: 29 },
+      anchorTile: { x: 40, y: 30 },
       deployment: {
         player: "near-bank",
         enemy: "far-bank",
       },
     });
     expect(scenario.diagnostics.tactical.bridgeTiles).toBeGreaterThan(0);
-    expect(scenario.diagnostics.tactical.crossingTiles).toBe(127);
-    expect(scenario.diagnostics.tactical.passableCrossingTiles).toBe(123);
+    expect(scenario.diagnostics.tactical.crossingTiles).toBe(373);
+    expect(scenario.diagnostics.tactical.passableCrossingTiles).toBe(373);
     expect(scenario.diagnostics.tactical.encounterContext).toBe(
       "river-crossing",
     );
@@ -850,7 +846,7 @@ describe("WorldForge battle scenario projection", () => {
       scenario.diagnostics.parity.find(
         (check) => check.id === "crossing-semantics",
       )?.status,
-    ).toBe("gap"); // The existing diagnostic truthfully reports obstructed deck cells.
+    ).toBe("pass"); // Open deck at this cell: no obstructed crossing cells.
     expect(
       scenario.diagnostics.parity.find(
         (check) => check.id === "encounter-framing",
