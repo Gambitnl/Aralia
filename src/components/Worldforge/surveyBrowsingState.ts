@@ -21,7 +21,7 @@
 
 import type {FmgAtlasResult} from '../../systems/worldforge/fmg/generateAtlas';
 import type {RegionArtifact,LocalArtifact} from '../../systems/worldforge/artifacts';
-import {CURRENT_TERRAIN_REVISION,type TerrainSourceRevision} from '../../systems/worldforge/region/terrainSource';
+import {CURRENT_TERRAIN_REVISION,TERRAIN_SOURCE_REVISIONS,type TerrainSourceRevision} from '../../systems/worldforge/region/terrainSource';
 import type {LocaleMapSource} from '../../systems/world3d/localeMapSource';
 import {CURRENT_TOWN_LAYOUT_REVISION,type TownLayoutStates} from '../../systems/worldforge/town/townLayoutRevision';
 import {createAtlasSurveyRegion,createAtlasSurveyLocal} from '../../systems/worldforge/leaf3d/atlasSurveyArtifacts';
@@ -56,10 +56,15 @@ export interface SurveyBrowsingState {
 type StoragePort=Pick<Storage,'getItem'|'setItem'>;
 const finite=(value:unknown):value is number=>typeof value==='number'&&Number.isFinite(value);
 const integer=(value:unknown)=>finite(value)&&Number.isSafeInteger(value);
-const bounds=(value:any)=>value&&['x','y','width','height'].every(k=>finite(value[k]))&&value.width>0&&value.height>0;
+const isRecord=(value:unknown):value is Record<string,unknown>=>typeof value==='object'&&value!==null;
+const bounds=(value:unknown):value is Bounds=>{
+  if(!isRecord(value))return false;
+  const {x,y,width,height}=value;
+  return finite(x)&&finite(y)&&finite(width)&&finite(height)&&width>0&&height>0;
+};
 const sameBounds=(a:Bounds,b:Bounds)=>a.x===b.x&&a.y===b.y&&a.width===b.width&&a.height===b.height;
-const validScope=(s:any):s is SurveyBrowsingScope=>s&&integer(s.worldSeed)&&typeof s.leaderId==='string'&&s.leaderId.length>0&&s.leaderId.length<=1024
-  &&[1,2,3,4].includes(s.terrainRevision)&&typeof s.acceptedAddress==='string'&&s.acceptedAddress.length<=8192;
+const validScope=(s:unknown):s is SurveyBrowsingScope=>isRecord(s)&&integer(s.worldSeed)&&typeof s.leaderId==='string'&&s.leaderId.length>0&&s.leaderId.length<=1024
+  &&(TERRAIN_SOURCE_REVISIONS as readonly unknown[]).includes(s.terrainRevision)&&typeof s.acceptedAddress==='string'&&s.acceptedAddress.length<=8192;
 const sameScope=(a:SurveyBrowsingScope,b:SurveyBrowsingScope)=>a.worldSeed===b.worldSeed&&a.leaderId===b.leaderId
   &&a.terrainRevision===b.terrainRevision&&a.acceptedAddress===b.acceptedAddress;
 export function surveyBrowsingKey(scope:SurveyBrowsingScope):string {
@@ -69,23 +74,28 @@ export function surveyViewportKey(tier:'region'|'local',seedPath:string,frame:Bo
   // Rounded seed paths alone do not identify a fractional clicked window.
   return JSON.stringify([tier,seedPath,frame.x,frame.y,frame.width,frame.height,anchor??null]);
 }
-function camera(value:any,atlas=false):boolean {
+function camera(value:unknown,atlas=false):boolean {
   if(value===undefined)return true;
+  if(!isRecord(value))return false;
   const keys=atlas?['k','x','y']:['scale','offsetX','offsetY'];
-  return value&&integer(value.width)&&integer(value.height)&&value.width>0&&value.height>0&&value.width<=32768&&value.height<=32768
-    &&value.view&&keys.every(key=>finite(value.view[key])&&Math.abs(value.view[key])<=1e9)&&value.view[keys[0]]>0&&value.view[keys[0]]<=10000;
+  const {width,height,view}=value;
+  if(!finite(width)||!finite(height)||!integer(width)||!integer(height)||!isRecord(view))return false;
+  return width>0&&height>0&&width<=32768&&height<=32768
+    &&keys.every(key=>finite(view[key])&&Math.abs(view[key] as number)<=1e9)&&(view[keys[0]] as number)>0&&(view[keys[0]] as number)<=10000;
 }
-function valid(value:any,scope:SurveyBrowsingScope):value is SurveyBrowsingState {
-  if(!value||value.version!==1||!validScope(scope)||!validScope(value.scope)||!sameScope(value.scope,scope)||!['atlas','region','local'].includes(value.tier)
+function valid(value:unknown,scope:SurveyBrowsingScope):value is SurveyBrowsingState {
+  if(!isRecord(value)||value.version!==1||!validScope(scope)||!validScope(value.scope)||!sameScope(value.scope,scope)
+    ||!(['atlas','region','local'] as readonly unknown[]).includes(value.tier)
     ||!camera(value.atlasCamera,true)||!camera(value.regionCamera)||!camera(value.localCamera))return false;
-  if(value.visitedCameras!==undefined&&(!Array.isArray(value.visitedCameras)||value.visitedCameras.length>24
-    ||!value.visitedCameras.every((entry:any)=>entry&&typeof entry.key==='string'&&entry.key.length>0&&entry.key.length<=2048
-      &&entry.camera?.view&&camera(entry.camera,entry.key==='atlas'))))return false;
+  const visited=value.visitedCameras;
+  if(visited!==undefined&&(!Array.isArray(visited)||visited.length>24
+    ||!visited.every((entry:unknown)=>isRecord(entry)&&typeof entry.key==='string'&&entry.key.length>0&&entry.key.length<=2048
+      &&entry.camera!==undefined&&camera(entry.camera,entry.key==='atlas'))))return false;
   const r=value.region,l=value.local;
-  if(value.tier!=='atlas'&&(!r||!integer(r.cellId)||r.cellId<0||typeof r.seedPath!=='string'||!bounds(r.bounds)
-    ||r.sourceBurgId!==undefined&&(!integer(r.sourceBurgId)||r.sourceBurgId<=0)))return false;
-  return !(value.tier==='local'||value.tier==='region'&&l!==undefined)||!!(l&&typeof l.seedPath==='string'&&bounds(l.bounds)
-    &&(!l.town||integer(l.town.burgId)&&l.town.burgId>0&&[1,2,3,4].includes(l.town.layoutRevision)));
+  if(value.tier!=='atlas'&&(!isRecord(r)||!integer(r.cellId)||(r.cellId as number)<0||typeof r.seedPath!=='string'||!bounds(r.bounds)
+    ||r.sourceBurgId!==undefined&&(!integer(r.sourceBurgId)||(r.sourceBurgId as number)<=0)))return false;
+  return !(value.tier==='local'||value.tier==='region'&&l!==undefined)||!!(isRecord(l)&&typeof l.seedPath==='string'&&bounds(l.bounds)
+    &&(!l.town||(isRecord(l.town)&&integer(l.town.burgId)&&(l.town.burgId as number)>0&&([1,2,3,4] as readonly unknown[]).includes(l.town.layoutRevision))));
 }
 /** Quota/private-mode errors affect only map preference retention. If an old
  * rejected blob cannot be retained, leave its original key untouched too. */
@@ -180,8 +190,8 @@ export function groundReaderFrameKey(cellId:number,source:LocaleMapSource,layout
 export function groundReaderBrowsingKey(scope:SurveyBrowsingScope):string {
   return 'aralia:ground-reader:v1:'+JSON.stringify([scope.worldSeed,scope.leaderId,scope.terrainRevision,scope.acceptedAddress]);
 }
-function validGroundReader(value:any,scope:SurveyBrowsingScope):value is GroundReaderBrowsingState {
-  return value&&value.version===1&&validScope(scope)&&validScope(value.scope)&&sameScope(value.scope,scope)
+function validGroundReader(value:unknown,scope:SurveyBrowsingScope):value is GroundReaderBrowsingState {
+  return isRecord(value)&&value.version===1&&validScope(scope)&&validScope(value.scope)&&sameScope(value.scope,scope)
     &&typeof value.frameKey==='string'&&value.frameKey.length>0&&value.frameKey.length<=4096
     &&typeof value.showReader==='boolean'&&camera(value.camera);
 }

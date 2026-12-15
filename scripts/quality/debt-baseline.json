@@ -282,14 +282,6 @@
       "tsExpectError": 0,
       "tsNoCheck": 0
     },
-    "src/components/World3D/InteriorLights.tsx": {
-      "anyType": 0,
-      "anyAssertion": 0,
-      "eslintDisable": 1,
-      "tsIgnore": 0,
-      "tsExpectError": 0,
-      "tsNoCheck": 0
-    },
     "src/components/World3D/VolumeGroundBubble.tsx": {
       "anyType": 0,
       "anyAssertion": 0,
@@ -483,7 +475,7 @@
       "tsNoCheck": 0
     },
     "src/components/ui/LongRestModal.tsx": {
-      "anyType": 3,
+      "anyType": 1,
       "anyAssertion": 1,
       "eslintDisable": 0,
       "tsIgnore": 0,
