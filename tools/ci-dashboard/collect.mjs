@@ -75,12 +75,13 @@ const LANE_DEFS = [
 
 const jobNameToLane = new Map(LANE_DEFS.map((d) => [d.jobName, d.id]));
 
-/** Map a GitHub job name to its lane, including matrix legs ("Typecheck (components)"). */
+/** Map a GitHub job name to its lane, including matrix legs ("Typecheck (components)")
+ * and workflow_call jobs ("Publish Checked Build / deploy"). */
 function laneForJobName(name) {
   const direct = jobNameToLane.get(name);
   if (direct) return direct;
   for (const [jobName, laneId] of jobNameToLane) {
-    if (name.startsWith(`${jobName} (`)) return laneId;
+    if (name.startsWith(`${jobName} (`) || name.startsWith(`${jobName} / `)) return laneId;
   }
   return null;
 }
