@@ -1462,7 +1462,9 @@ describe("makeGroundWorld building terrain pads", () => {
     expect(oldWalls.length).toBeGreaterThan(0);
     expect(newWalls.length).toBeLessThanOrEqual(oldWalls.length);
     expect(newWorld).toEqual(oldWorld);
-  });
+    // Two full ground builds: measured 39.7s solo; exceeded the generation
+    // lane's 60s cap on loaded CI (run 49675936523).
+  }, 120000);
 
   it("opens the wall ring at road gatehouses (not only water gates)", () => {
     const local = makeLocalArtifact();

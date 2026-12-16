@@ -130,6 +130,9 @@ const SLOW_SUITE_GLOBS = [
     'src/systems/worldforge/leaf3d/__tests__/atlasGroundDrilldown.test.ts',
     'src/components/World3D/__tests__/dungeonEntryRuntime.test.ts',
     'src/systems/worldforge/terrain/__tests__/volumeBubbleCore.test.ts',
+    // residentStreetMotion's planner tests measure 3.4s solo and exceeded
+    // the app lane's 5s default on loaded CI (run 49675936523).
+    'src/components/World3D/__tests__/residentStreetMotion.test.ts',
     'src/systems/worldforge/bridge/__tests__/**/*.{test,spec}.?(c|m)[jt]s?(x)',
     'src/systems/worldforge/local/__tests__/**/*.{test,spec}.?(c|m)[jt]s?(x)',
     'src/components/BattleMap/__tests__/**/*.{test,spec}.?(c|m)[jt]s?(x)',

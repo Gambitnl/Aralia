@@ -12,7 +12,7 @@ import {groundProposalSupportHeight,resolveGroundWalk} from '../groundBuildingMo
 describe('fresh household physical preparation',()=>{
  let result:ReturnType<typeof prepareFreshHouseholdWorld>;
  beforeAll(()=>{result=prepareFreshHouseholdWorld({worldSeed:20261108,burgId:856,wardIndex:1,
-  sourceKey:'physical-fixture:Loueiras:ward1',terrainRevision:2,frontSetbackFt:5,unusedCandidates:'withdraw'});},60000);
+  sourceKey:'physical-fixture:Loueiras:ward1',terrainRevision:2,frontSetbackFt:5,unusedCandidates:'withdraw'});},120000); // full fresh-world preparation; exceeded 60s hook cap on loaded CI (run 49675936523)
  it('builds every complete fitted home through ordinary terrain, interior and resident production',()=>{
   expect(result.status).toBe('prepared');if(result.status!=='prepared')throw Error(JSON.stringify(result));
   expect(result.local.townPlan).toEqual(result.prepared.content.adapted.plan);
