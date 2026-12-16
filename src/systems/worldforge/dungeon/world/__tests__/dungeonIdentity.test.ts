@@ -71,7 +71,9 @@ describe('world-to-interior dungeon identity continuity', () => {
     expect(identity).toEqual(dungeonIdentityForSite(site));
     expect(identity.dungeonId).toBe(canonicalDungeonId(identity.seedPath));
     expect(identity.seedPath).toBe(site.sitePath);
-  });
+    // Real bridge local generation: measured 2.6s solo; exceeded the app
+    // lane's 5s default on loaded CI (run 49753194123).
+  }, 60000);
 
   it('resolves the same plan after exit, JSON save/load, and revisit', () => {
     const { site, identity } = firstWorldAttachment();
