@@ -91,6 +91,29 @@ const derivative=(r:number)=>Math.abs(r)<.5?-2*r:Math.abs(r)<1.5?-Math.sign(r)*(
 const cubicDerivative=(r:number)=>{const a=Math.abs(r);return a<1?Math.sign(r)*(-12*a+9*a*a)/6:a<2?-Math.sign(r)*(2-a)**2/2:0;};
 const radicalInverse=(index:number,base:number)=>{let value=0,fraction=1/base;while(index>0){value+=(index%base)*fraction;index=Math.floor(index/base);fraction/=base;}return value;};
 
+
+// Project M^-1 D^T lambda into the nullspace of the APIC impulse row w.
+// Per axis, subtract (M^-1 w) * (w^T u)/(w^T M^-1 w). Applying this
+// inside the Gram operator preserves the coupled divergence constraint.
+const momentumNeutralProjection = (faceWeight:Float64Array, metric:Float64Array, axisEnds:readonly number[]) => {
+  const support:{face:number;weight:number;direction:number}[][]=[[],[],[]];
+  const normSquared=[0,0,0];
+  for(let c=0;c<3;c++)for(let f=c===0?0:axisEnds[c-1];f<axisEnds[c];f++){
+    if(metric[f]<=0||faceWeight[f]===0)continue;
+    const weight=faceWeight[f],direction=weight/metric[f];
+    support[c].push({face:f,weight,direction});normSquared[c]+=weight*direction;
+  }
+  return (velocity:Float64Array)=>{
+    for(let c=0;c<3;c++){
+      if(normSquared[c]===0)continue;
+      let impulse=0;
+      for(const {face,weight} of support[c])impulse+=weight*velocity[face];
+      const scale=impulse/normSquared[c];
+      for(const {face,direction} of support[c])velocity[face]-=scale*direction;
+    }
+  };
+};
+
 export class WaterfallCrestLiquid {
   readonly origin:CrestVec3;readonly cells:CrestVec3;readonly cellSize:number;readonly dt:number;readonly crest:number;
   readonly lipX:number;readonly inletX:number;readonly channelDepth:number;readonly channelWidth:number;
@@ -262,18 +285,47 @@ export class WaterfallCrestLiquid {
     }return out;
   }
   private cellAt(i:number,j:number,k:number){const [nx,ny,nz]=this.cells;return i<0||j<0||k<0||i>=nx||j>=ny||k>=nz?-1:i+nx*(j+ny*k);}
-  private project(active:number[],dt:number) {
+  private momentumAxisEnds(){return [this.offsets[1],this.offsets[2],this.field.length];}
+  private project(active:number[],dt:number,isolated:boolean) {
     const n=active.length,area=this.cellSize**2,rhs=new Float64Array(n),diag=new Float64Array(n),lambda=new Float64Array(n),scratch=new Float64Array(this.field.length);
     // Constant physical liquid density belongs in pressure, not the smoothed
     // APIC deposition density. A fluid/air face has a half-cell dual volume:
     // p=0 is at its voxel interface. This is not a subcell reconstructed surface.
     this.projectionMass.fill(0);const known=new Uint8Array(this.field.length);
     this.eachFace((f,c,i,j,k)=>{const left=[i,j,k];left[c]--;const a=this.cellAt(...left as CrestVec3),b=this.cellAt(i,j,k);const wetA=a>=0&&this.fluid[a]>=0,wetB=b>=0&&this.fluid[b]>=0;if(wetA||wetB){known[f]=1;if(!this.fixed[f])this.projectionMass[f]=rho*this.cellSize**3*(wetA&&wetB?1:.5);}});
+
+    // Build the two extrapolation layers once. For isolated liquid, the
+    // transpose of this linear extension pulls APIC's actual support mass
+    // back to the pressure DOFs, including samples in nominal air cells.
+    const extension:{face:number;parents:number[]}[]=[];
+    for(let layer=0;layer<2;layer++){
+      const previous=known.slice();
+      this.eachFace((f,c,i,j,k)=>{
+        if(previous[f]||this.fixed[f])return;const parents:number[]=[],d=this.dims[c];
+        for(let axis=0;axis<3;axis++)for(const sign of [-1,1]){
+          const q=[i,j,k];q[axis]+=sign;if(q[axis]<0||q[axis]>=d[axis])continue;
+          const neighbor=this.index(c,q[0],q[1],q[2]);if(previous[neighbor])parents.push(neighbor);
+        }
+        if(parents.length){extension.push({face:f,parents});known[f]=1;}
+      });
+    }
+    let neutralize:((velocity:Float64Array)=>void)|undefined;
+    if(isolated){
+      // P2G and G2P share the same APIC weights: sum_p m_p times the
+      // interpolation weight is exactly faceMass, not projectionMass.
+      const effectiveMass=this.faceMass.slice();
+      for(let i=extension.length-1;i>=0;i--){
+        const {face,parents}=extension[i],share=effectiveMass[face]/parents.length;
+        for(const parent of parents)effectiveMass[parent]+=share;
+      }
+      neutralize=momentumNeutralProjection(effectiveMass,this.projectionMass,this.momentumAxisEnds());
+    }
     for(let row=0;row<n;row++)for(let side=0;side<6;side++) {const face=this.faces[active[row]][side],sign=side%2?1:-1;rhs[row]+=sign*area*this.field[face];if(this.projectionMass[face]>0)diag[row]+=area**2/this.projectionMass[face];}
     if(diag.some(x=>!(x>0)&&n>0))throw Error('Closed or unsupported fluid pressure component');
     const apply=(x:Float64Array,out:Float64Array)=>{
       scratch.fill(0);for(let row=0;row<n;row++)for(let side=0;side<6;side++){const face=this.faces[active[row]][side];if(this.projectionMass[face]>0)scratch[face]+=(side%2?1:-1)*area*x[row];}
       for(let f=0;f<scratch.length;f++)if(this.projectionMass[f]>0)scratch[f]/=this.projectionMass[f];
+      neutralize?.(scratch);
       for(let row=0;row<n;row++){let s=0;for(let side=0;side<6;side++)s+=(side%2?1:-1)*area*scratch[this.faces[active[row]][side]];out[row]=s;}
     };
     const residual=rhs.slice(),z=new Float64Array(n),direction=new Float64Array(n),product=new Float64Array(n);
@@ -290,13 +342,9 @@ export class WaterfallCrestLiquid {
     // than diffusing the predicted velocity. Zero correction preserves affine
     // freefall transport. Extension impulse is a separate numerical ledger.
     const correction=Float64Array.from(scratch,v=>-v);
-    for(let layer=0;layer<2;layer++) {
-      const old=correction.slice(),previous=known.slice();
-      this.eachFace((f,c,i,j,k)=>{
-        if(previous[f]||this.fixed[f])return;let sum=0,count=0;const d=this.dims[c];
-        for(let axis=0;axis<3;axis++)for(const sign of [-1,1]){const q=[i,j,k];q[axis]+=sign;if(q[axis]<0||q[axis]>=d[axis])continue;const neighbour=this.index(c,q[0],q[1],q[2]);if(previous[neighbour]){sum+=old[neighbour];count++;}}
-        if(count){correction[f]=sum/count;known[f]=1;}
-      });
+    for(const {face,parents} of extension){
+      let sum=0;for(const parent of parents)sum+=correction[parent];
+      correction[face]=sum/parents.length;
     }
     this.eachFace((f,c)=>{if(this.projectionMass[f]===0&&!this.fixed[f]){this.field[f]+=correction[f];this.extensionImpulse[c]+=this.faceMass[f]*correction[f];}});
     let maximum=0;for(const cell of active){let flux=0;for(let side=0;side<6;side++)flux+=(side%2?1:-1)*area*this.field[this.faces[cell][side]];maximum=Math.max(maximum,Math.abs(flux)/this.cellSize**3);}
@@ -392,7 +440,7 @@ export class WaterfallCrestLiquid {
       }
     }return{velocity,gradient,divergence:gradient[0]+gradient[4]+gradient[8]};
   }
-  private extendSolenoidally(active:number[],source:ReturnType<WaterfallCrestLiquid['sourceAt']>) {
+  private extendSolenoidally(active:number[],source:ReturnType<WaterfallCrestLiquid['sourceAt']>,isolated:boolean) {
     // This is a numerical velocity extension, with no air mass or pressure.
     // The common quadratic divergence kernel needs two complete cell layers.
     // Wet faces and actual normal boundary planes are never correction DOFs.
@@ -426,10 +474,19 @@ export class WaterfallCrestLiquid {
       const target=this.index(c,...ijk);owner[f]=allowed[target]?target:-1;signs[f]=sign;
     });
     const metric=new Float64Array(this.field.length);for(let f=0;f<owner.length;f++)if(owner[f]>=0)metric[owner[f]]++;
+
+    let neutralize:((velocity:Float64Array)=>void)|undefined;
+    if(isolated){
+      // Pull the APIC impulse row back through the same signed ghost map
+      // as the halo divergence constraint.
+      const effectiveMass=new Float64Array(this.field.length);
+      for(let f=0;f<owner.length;f++)if(owner[f]>=0)effectiveMass[owner[f]]+=signs[f]*this.faceMass[f];
+      neutralize=momentumNeutralProjection(effectiveMass,metric,this.momentumAxisEnds());
+    }
     const rows:{cell:number;coefficients:[number,number][]}[]=[],rhsList:number[]=[],diagList:number[]=[];
     for(const cell of halo){let flux=0;const coefficients=new Map<number,number>();for(let side=0;side<6;side++){const f=this.faces[cell][side],sign=side%2?1:-1;flux+=sign*area*this.field[f];if(owner[f]>=0)coefficients.set(owner[f],(coefficients.get(owner[f])??0)+sign*area*signs[f]);}const entries=[...coefficients].filter(([,v])=>v!==0);let diagonal=0;for(const [f,v] of entries)diagonal+=v*v/metric[f];if(diagonal===0){if(Math.abs(flux)/h**3>1e-8)throw Error('Crest wall-compatible extension has incompatible fixed flux');continue;}rows.push({cell,coefficients:entries});rhsList.push(flux);diagList.push(diagonal);}
     const rhs=Float64Array.from(rhsList),diag=Float64Array.from(diagList),n=rows.length,lambda=new Float64Array(n),scratch=new Float64Array(this.field.length);
-    const apply=(x:Float64Array,out:Float64Array)=>{scratch.fill(0);for(let row=0;row<n;row++)for(const [f,v] of rows[row].coefficients)scratch[f]+=v*x[row];for(let f=0;f<scratch.length;f++)if(metric[f]>0)scratch[f]/=metric[f];for(let row=0;row<n;row++){let flux=0;for(const [f,v] of rows[row].coefficients)flux+=v*scratch[f];out[row]=flux;}};
+    const apply=(x:Float64Array,out:Float64Array)=>{scratch.fill(0);for(let row=0;row<n;row++)for(const [f,v] of rows[row].coefficients)scratch[f]+=v*x[row];for(let f=0;f<scratch.length;f++)if(metric[f]>0)scratch[f]/=metric[f];neutralize?.(scratch);for(let row=0;row<n;row++){let flux=0;for(const [f,v] of rows[row].coefficients)flux+=v*scratch[f];out[row]=flux;}};
     const residual=rhs.slice(),z=new Float64Array(n),direction=new Float64Array(n),product=new Float64Array(n);for(let i=0;i<n;i++)z[i]=residual[i]/diag[i];direction.set(z);let rz=dot(residual,z),iterations=0;
     if(!Number.isFinite(rz))throw Error('Nonfinite crest extension residual');
     const absoluteFlux=h**3*1e-9;
@@ -512,9 +569,13 @@ export class WaterfallCrestLiquid {
     this.applyBoundarySupport(source,true);
     this.last.inletArea=0;this.last.inletFlux=0;
     this.eachFace((f,c,i,j,k)=>{if(c===0&&Math.abs(this.origin[0]+i*this.cellSize-this.inletX)<1e-8&&this.cellAt(i,j,k)>=0&&this.fluid[this.cellAt(i,j,k)]>=0){this.last.inletArea+=this.cellSize**2;this.last.inletFlux+=this.cellSize**2*this.field[f];}});
-    this.project(active,dt);
+    // Do not constrain physical wall/inlet reactions. A fixed wet face or
+    // fixed face in the actual APIC sampling support signals boundary contact.
+    const isolated=!active.some(cell=>this.faces[cell].some(face=>this.fixed[face]))
+      && !this.faceMass.some((mass,face)=>mass>0&&this.fixed[face]!==0);
+    this.project(active,dt,isolated);
     this.applyBoundarySupport(source,false);
-    if(this.transport!=='quadratic')this.extendSolenoidally(active,source);
+    if(this.transport!=='quadratic')this.extendSolenoidally(active,source,isolated);
     if(this.transport==='flux-cell')this.applyBoundarySupport(source,false);
     this.last.interpolatedDivergence=0;
     const afterMomentum=vec(),surviving:MaterialParticle[]=[];
