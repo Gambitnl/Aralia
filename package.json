@@ -4,7 +4,7 @@
   "version": "0.4.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node scripts/windowsDevPortPreflight.mjs",
     "dev:verification": "vite --mode verification-no-watch",
     "agora": "node tools/agora/server.mjs",
     "matrix": "node scripts/matrix-server.mjs",

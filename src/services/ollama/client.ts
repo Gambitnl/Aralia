@@ -494,6 +494,7 @@ export class OllamaClient {
         model: string;
         prompt: string;
         format?: ResponseFormat;
+        think?: boolean;
         temperature?: number;
         numPredict?: number;
         topP?: number;
@@ -516,6 +517,7 @@ export class OllamaClient {
                 model: options.model,
                 prompt: options.prompt,
                 format: options.format,
+                ...(options.think === undefined ? {} : {think:options.think}),
                 stream: false,
                 options: ollamaOptions
             };
@@ -646,13 +648,18 @@ export class OllamaClient {
         }
 
         const merged: ModelParams = { ...profile.params, ...(options.overrides ?? {}) };
+        const localQwenOpening = options.taskType === 'opening_situation' && /^qwen3(?::|$)/i.test(model);
         const result = await this.generate({
             signal: options.signal,
             model,
             prompt: options.prompt,
             format: options.format ?? profile.format,
+            // Normal-play captures hit 420 tokens twice: first without an answer,
+            // then mid-JSON with thinking off. Budget enough for the final
+            // scene and optional threat, only for this known local model path.
+            think: localQwenOpening ? false : undefined,
             temperature: merged.temperature,
-            numPredict: merged.numPredict,
+            numPredict: localQwenOpening && options.overrides?.numPredict === undefined ? 800 : merged.numPredict,
             topP: merged.topP,
             repeatPenalty: merged.repeatPenalty,
             numCtx: merged.numCtx,

@@ -288,7 +288,7 @@ export function advanceBusinessMarketVisit(business:WorldBusiness,id:string,revi
     else{move=transfer(business,visit,{kind:'shop'},{kind:'location',id:visit.loadLocationId},true);phase='outbound';}
   }else if(phase==='outbound'&&atStall&&index===visit.route.length-1)phase='setting_up';
   else if(phase==='setting_up'&&atStall&&elapsed>=MARKET_SETUP_MS){
-    if(now>=visit.closesAt)phase='inbound';
+    if(visit.closesAt-now<MIN_TRADE_MS)phase='inbound';
     else{move=transfer(business,visit,{kind:'location',id:visit.loadLocationId},{kind:'location',id:visit.stallLocationId});phase='trading';}
   }else if(phase==='trading'&&now>=visit.closesAt)phase='packing';
   else if(phase==='packing'&&atStall&&elapsed>=MARKET_PACK_MS){

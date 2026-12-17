@@ -1352,7 +1352,10 @@ export function createAgoraServer({ dir = DEFAULT_DIR, dashboardDir = DASHBOARD_
     } else if (to === 'me') {
       const token = bearerToken(req);
       const agent = token ? store.getAgentByToken(token) : null;
-      to = agent ? agent.id : undefined; // no token + me => treat as 'all'
+      // A caller asking for its own inbox must never receive the archive if
+      // its identity cannot be resolved. Explicit archive reads are unchanged.
+      if (!agent) return sendJson(res, 401, { error: 'unauthorized: missing or invalid bearer token' });
+      to = agent.id;
     }
     sendJson(res, 200, { messages: store.getMessages({ since, to, channel }) });
   });

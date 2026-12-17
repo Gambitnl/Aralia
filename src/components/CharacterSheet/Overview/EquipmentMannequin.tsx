@@ -39,11 +39,42 @@
 // Brings in React, standard icons, character validation logic, and defines the
 // details of the 13 slots mapped to the paper doll silhouette grid.
 // ============================================================================
-import React from 'react';
+import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { getDuelingDamageBonus } from '../../../utils/combat/fightingStyleDamage';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, Box } from 'lucide-react';
 import { PlayerCharacter, EquipmentSlotType, Item, ArmorCategory } from '../../../types';
 import Tooltip from '../../ui/Tooltip';
+import { recipeFromCharacter } from '../../../systems/entities3d/recipeFromCharacter';
+import { generateEntityBlueprint } from '../../../systems/entities3d/generateEntityBlueprint';
+
+const AppearancePreview3D = lazy(() => import('../../CharacterCreator/AppearancePreview3D'));
+
+function canUseWebGl(): boolean {
+  if (typeof document === 'undefined') return false;
+  try {
+    const canvas = document.createElement('canvas');
+    return Boolean(canvas.getContext('webgl2') || canvas.getContext('webgl'));
+  } catch {
+    return false;
+  }
+}
+
+class MannequinPreviewErrorBoundary extends React.Component<{ children: React.ReactNode }, { hasError: boolean }> {
+  state = { hasError: false };
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+  render(): React.ReactNode {
+    if (this.state.hasError) {
+      return (
+        <div className="flex items-center justify-center h-full text-xs text-gray-500 italic px-3 text-center">
+          3D view unavailable on this renderer.
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 // Import default icon components
 import HeadIcon from '../../../assets/icons/HeadIcon';
@@ -193,6 +224,12 @@ const EquippedItemVisual: React.FC<{ item: Item }> = ({ item }) => {
 // ============================================================================
 
 const EquipmentMannequin: React.FC<EquipmentMannequinProps> = ({ character, onSlotClick, activeFilterSlot, onAutoEquip }) => {
+  const [show3d, setShow3d] = useState(false);
+  const webGlAvailable = useMemo(() => canUseWebGl(), []);
+  const previewBlueprint = useMemo(
+    () => (show3d ? generateEntityBlueprint(recipeFromCharacter(character)) : null),
+    [show3d, character],
+  );
   const characterMaxProficiencyLevel = getCharacterMaxArmorProficiency(character);
   const charMaxProficiencyValue = getArmorCategoryHierarchy(characterMaxProficiencyLevel.charAt(0).toUpperCase() + characterMaxProficiencyLevel.slice(1) as ArmorCategory);
 
@@ -200,6 +237,19 @@ const EquipmentMannequin: React.FC<EquipmentMannequinProps> = ({ character, onSl
     <div className="flex w-full max-w-full flex-col items-center font-quattrocento">
       <div className="flex flex-wrap items-center justify-center gap-3 mb-2">
         <h3 className="text-xl font-semibold text-amber-400 font-cinzel">Equipment</h3>
+        <Button
+          onClick={() => setShow3d((prev) => !prev)}
+          type="button"
+          variant={show3d ? 'primary' : 'secondary'}
+          size="sm"
+          className="min-h-11 gap-1.5"
+          data-testid="equipment-3d-toggle"
+          aria-pressed={show3d}
+          aria-label={show3d ? 'Switch to Paper Doll equipment grid' : 'Switch to 3D character equipment preview'}
+        >
+          <Box size={14} />
+          {show3d ? 'Paper Doll' : '3D View'}
+        </Button>
         {onAutoEquip && (
           <Tooltip content="Automatically equips the best available gear from your inventory based on your proficiencies. Only items you are proficient with will be equipped.">
             <Button
@@ -219,6 +269,50 @@ const EquipmentMannequin: React.FC<EquipmentMannequinProps> = ({ character, onSl
         data-testid="equipment-mannequin-frame"
         className="relative w-full max-w-[340px] h-[480px] bg-gray-900/50 rounded-xl border border-gray-700 shadow-2xl overflow-hidden"
       >
+        {show3d && previewBlueprint ? (
+          <div className="flex flex-col h-full w-full" data-testid="equipment-3d-viewer">
+            <div className="relative flex-1 bg-gradient-to-b from-slate-900/80 to-gray-950">
+              {webGlAvailable ? (
+                <MannequinPreviewErrorBoundary>
+                  <Suspense
+                    fallback={
+                      <div className="flex items-center justify-center h-full text-xs text-gray-500">
+                        Loading 3D preview...
+                      </div>
+                    }
+                  >
+                    <AppearancePreview3D blueprint={previewBlueprint} />
+                  </Suspense>
+                </MannequinPreviewErrorBoundary>
+              ) : (
+                <div className="flex items-center justify-center h-full text-xs text-gray-400 px-3 text-center">
+                  3D equipment preview requires WebGL.
+                </div>
+              )}
+            </div>
+            <div className="p-2 bg-gray-950/90 border-t border-gray-800 flex flex-wrap gap-1 justify-center max-h-24 overflow-y-auto">
+              {equipmentSlots.map((slotInfo) => {
+                const equippedItem = character.equippedItems[slotInfo.id];
+                if (!equippedItem) return null;
+                return (
+                  <button
+                    key={slotInfo.id}
+                    type="button"
+                    onClick={() => onSlotClick?.(slotInfo.id, equippedItem)}
+                    title={`Click to unequip ${equippedItem.name} (${slotInfo.label})`}
+                    className="text-[10px] px-2 py-0.5 rounded bg-amber-950/50 text-amber-200 border border-amber-700/50 hover:bg-red-950/60 hover:border-red-600/60 transition-colors"
+                  >
+                    {slotInfo.label}: {equippedItem.name}
+                  </button>
+                );
+              })}
+              {Object.keys(character.equippedItems).length === 0 && (
+                <span className="text-[11px] text-gray-500 italic py-1">No gear currently equipped</span>
+              )}
+            </div>
+          </div>
+        ) : (
+        <>
 
         {/* Background Silhouette */}
         <div className="absolute inset-0 flex items-center justify-center top-4">
@@ -376,6 +470,8 @@ const EquipmentMannequin: React.FC<EquipmentMannequinProps> = ({ character, onSl
             );
           })}
         </div>
+        </>
+        )}
       </div>
     </div>
   );

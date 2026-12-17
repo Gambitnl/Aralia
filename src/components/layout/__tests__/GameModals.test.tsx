@@ -13,12 +13,22 @@ import { createMockGameState, createMockPlayerCharacter, createMockCombatCharact
 import { characterReducer } from '../../../state/reducers/characterReducer';
 import type { Companion, GameState, Location, TempPartyMember } from '../../../types';
 import { GamePhase } from '../../../types';
+import { createInitialJournalState } from '../../../types/journal';
 import { enterDungeonExpedition, recordDungeonProgress } from '../../../systems/worldforge/dungeon/world/dungeonLifecycle';
 import { canonicalDungeonId } from '../../../systems/worldforge/dungeon/world/dungeonIdentity';
 import type { ComponentType } from 'react';
 import {consumeTerrainSurvey} from '../../Worldforge/mapFocusSignal';
 
 let boardGameState: GameState;
+const { requestPortAtlas } = vi.hoisted(() => ({ requestPortAtlas: vi.fn() }));
+vi.mock('../../Worldforge/responsiveAtlasPreparation', () => ({
+    canPrepareResponsiveAtlasOffThread: () => true,
+    // These are request assertions, not a second map implementation.
+    prepareResponsiveAtlas: (request: { seed: number }) => {
+        requestPortAtlas(request);
+        return new Promise(() => {});
+    },
+}));
 
 vi.mock('../../../hooks/useDialogueSystem', () => ({
     useDialogueSystem: vi.fn(() => ({
@@ -70,10 +80,13 @@ vi.mock('../../QuestLog', () => ({
     ),
 }));
 vi.mock('../../CharacterSheet/CharacterSheetModal', () => ({
-    default: ({ companion }: { companion?: Companion | null }) => (
+    default: ({ companion, quests, journal }: { companion?: Companion | null; quests?: unknown[]; journal?: { entries: unknown[]; pendingEvents: unknown[] } }) => (
         <div
             data-testid="character-sheet-modal"
             data-companion-id={companion?.id ?? 'none'}
+            data-quest-count={quests?.length ?? 0}
+            data-journal-pending={journal?.pendingEvents.length ?? 0}
+            data-journal-entries={journal?.entries.length ?? 0}
         />
     ),
 }));
@@ -428,6 +441,32 @@ describe('GameModals focus-trap coverage', () => {
         expect(screen.getByTestId('character-sheet-modal')).toHaveAttribute('data-companion-id', companionId);
     });
 
+    it('forwards live quests and journal state into the Character Sheet Journal tab', async () => {
+        const journal = {
+            ...createInitialJournalState(),
+            pendingEvents: [{
+                id: 'pending-lost-map',
+                type: 'quest_accepted' as const,
+                timestamp: 1,
+                gameTime: '0351-01-01T07:00:00.000Z',
+                title: 'Quest Accepted: The Lost Map',
+                description: 'Accepted "The Lost Map" and added it to the quest log.',
+                questId: 'lost_map',
+            }],
+        };
+
+        createProps(withOpenModal({
+            characterSheetModal: { isOpen: true, character: basePlayer },
+            questLog: [{ id: 'lost_map', title: 'The Lost Map', description: '', giverId: 'villager_generic', status: 'Active', objectives: [] } as any],
+            journal,
+        }));
+
+        const sheet = await screen.findByTestId('character-sheet-modal');
+        expect(sheet).toHaveAttribute('data-quest-count', '1');
+        expect(sheet).toHaveAttribute('data-journal-pending', '1');
+        expect(sheet).toHaveAttribute('data-journal-entries', '0');
+    });
+
     it('closes economy ledger modal through fallback Escape handler', () => {
         const dispatch = vi.fn();
 
@@ -622,5 +661,37 @@ describe('Party Roster distinguishes planning from active combat', () => {
         const roster = await screen.findByTestId('party-overlay');
         expect(roster).toHaveAttribute('data-combat-active', 'false');
         await waitFor(() => expect(roster.getAttribute('data-rest-reason')).toContain('inside this expedition'));
+    });
+});
+
+
+describe('naval Atlas preparation follows an admitted world or explicit map', () => {
+    it('does not request the placeholder Atlas while browsing or loading Chronicle metadata', () => {
+        const placeholderSeed = 1965843793000;
+        const waiting = withOpenModal({ phase: GamePhase.MAIN_MENU, worldSeed: placeholderSeed, isMapVisible: false });
+        requestPortAtlas.mockClear();
+        const view = createProps(waiting);
+        const waitingForSave = {...waiting, isLoading: true};
+        view.rerender(<GameModals {...createGameModalsProps(waitingForSave)} />);
+        expect(requestPortAtlas).not.toHaveBeenCalled();
+    });
+
+    it('requests the admitted saved seed through the same Atlas path once playing', () => {
+        const savedSeed = 1965843793001;
+        const placeholder = withOpenModal({ phase: GamePhase.MAIN_MENU, worldSeed: 1965843793002, isMapVisible: false });
+        const view = createProps(placeholder);
+        requestPortAtlas.mockClear();
+        view.rerender(<GameModals {...createGameModalsProps({...placeholder, phase: GamePhase.PLAYING, worldSeed: savedSeed})} />);
+        expect(requestPortAtlas.mock.calls).toEqual([[{seed:savedSeed}]]);
+    });
+
+    it('retains the ordinary world-map path when explicitly opened from the menu', async () => {
+        const mapSeed = 1965843793003;
+        const menu = withOpenModal({ phase: GamePhase.MAIN_MENU, worldSeed: mapSeed, isMapVisible: false });
+        const view = createProps(menu);
+        requestPortAtlas.mockClear();
+        view.rerender(<GameModals {...createGameModalsProps({...menu, isMapVisible: true})} />);
+        expect(await screen.findByTestId('map-pane')).toBeInTheDocument();
+        expect(requestPortAtlas.mock.calls).toEqual([[{seed:mapSeed}]]);
     });
 });

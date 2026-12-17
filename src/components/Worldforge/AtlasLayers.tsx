@@ -52,6 +52,12 @@ export interface AtlasLayersProps {
    */
   deferDecorativeGlyphs?: boolean;
   /**
+   * Suspend deferred decorative glyph reveal while the owning view is hidden
+   * (for example the flat atlas kept mounted behind the globe projection).
+   * Progress is preserved so reveal resumes instead of replaying hidden frames.
+   */
+  revealPaused?: boolean;
+  /**
    * P1 perf — whether the `#atlas-soften` Gaussian-blur filter should be applied
    * to the biome/overlay groups. AtlasSvgView already zeroes the filter's
    * `stdDeviation` once zoomed in past ~2× the fit scale (`zoomedIn`), but a
@@ -84,26 +90,21 @@ const DECORATIVE_GLYPHS_PER_FRAME = 150;
 function useProgressiveGlyphCount(
   glyphs: readonly unknown[],
   defer: boolean,
+  paused: boolean,
 ): number {
   const [count, setCount] = React.useState(() => (defer ? 0 : glyphs.length));
 
   React.useEffect(() => {
-    if (!defer) {
-      setCount(glyphs.length);
-      return;
-    }
-
-    let frame = 0;
-    let nextCount = 0;
-    setCount(0);
-    const revealNextSlice = () => {
-      nextCount = Math.min(glyphs.length, nextCount + DECORATIVE_GLYPHS_PER_FRAME);
-      setCount(nextCount);
-      if (nextCount < glyphs.length) frame = window.requestAnimationFrame(revealNextSlice);
-    };
-    frame = window.requestAnimationFrame(revealNextSlice);
-    return () => window.cancelAnimationFrame(frame);
+    setCount(defer ? 0 : glyphs.length);
   }, [defer, glyphs]);
+
+  React.useEffect(() => {
+    if (!defer || paused || count >= glyphs.length) return;
+    const frame = window.requestAnimationFrame(() => {
+      setCount((current) => Math.min(glyphs.length, current + DECORATIVE_GLYPHS_PER_FRAME));
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [count, defer, glyphs, paused]);
 
   return count;
 }
@@ -111,11 +112,13 @@ function useProgressiveGlyphCount(
 function ProgressiveReliefGlyphs({
   glyphs,
   defer,
+  paused,
 }: {
   glyphs: NonNullable<AtlasSvgModel['reliefGlyphs']>;
   defer: boolean;
+  paused: boolean;
 }): React.ReactElement {
-  const count = useProgressiveGlyphCount(glyphs, defer);
+  const count = useProgressiveGlyphCount(glyphs, defer, paused);
   return (
     <g
       data-testid="atlas-relief-glyphs"
@@ -153,11 +156,13 @@ function ProgressiveReliefGlyphs({
 function ProgressiveForestGlyphs({
   glyphs,
   defer,
+  paused,
 }: {
   glyphs: NonNullable<AtlasSvgModel['forestGlyphs']>;
   defer: boolean;
+  paused: boolean;
 }): React.ReactElement {
-  const count = useProgressiveGlyphCount(glyphs, defer);
+  const count = useProgressiveGlyphCount(glyphs, defer, paused);
   return (
     <g
       data-testid="atlas-forest-glyphs"
@@ -181,11 +186,13 @@ function ProgressiveForestGlyphs({
 function ProgressiveRoutes({
   routes,
   defer,
+  paused,
 }: {
   routes: NonNullable<AtlasSvgModel['routes']>;
   defer: boolean;
+  paused: boolean;
 }): React.ReactElement {
-  const count = useProgressiveGlyphCount(routes, defer);
+  const count = useProgressiveGlyphCount(routes, defer, paused);
   return (
     <g
       data-testid="atlas-routes"
@@ -222,7 +229,7 @@ function ProgressiveRoutes({
  * nodes on every mouse move). Props are shallow-compared: same `model` + same
  * `visible` ref ⇒ skipped.
  */
-function AtlasLayersImpl({ model, visible, softenActive = true, deferDecorativeGlyphs = false, onInspectPoi }: AtlasLayersProps): React.ReactElement {
+function AtlasLayersImpl({ model, visible, softenActive = true, deferDecorativeGlyphs = false, revealPaused = false, onInspectPoi }: AtlasLayersProps): React.ReactElement {
   const ocean = model.layers.find((l) => l.id === 'ocean');
   const land = model.layers.find((l) => l.id === 'land')!;
   // P1 perf: only reference the expensive `#atlas-soften` blur filter when it is
@@ -327,6 +334,7 @@ function AtlasLayersImpl({ model, visible, softenActive = true, deferDecorativeG
         <ProgressiveReliefGlyphs
           glyphs={model.reliefGlyphs ?? []}
           defer={deferDecorativeGlyphs}
+          paused={revealPaused}
         />
       ) : null}
       {/* Forest tree glyphs (forests campaign T6) — tiny per-cell tree stamps
@@ -339,6 +347,7 @@ function AtlasLayersImpl({ model, visible, softenActive = true, deferDecorativeG
         <ProgressiveForestGlyphs
           glyphs={model.forestGlyphs ?? []}
           defer={deferDecorativeGlyphs}
+          paused={revealPaused}
         />
       ) : null}
       {visible.ice ? (
@@ -396,6 +405,7 @@ function AtlasLayersImpl({ model, visible, softenActive = true, deferDecorativeG
         <ProgressiveRoutes
           routes={model.routes ?? []}
           defer={deferDecorativeGlyphs}
+          paused={revealPaused}
         />
       ) : null}
       {/* Pass marks (mountains campaign T9) — a paired chevron flanking each

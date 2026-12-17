@@ -547,7 +547,18 @@ const CharacterCreator: React.FC<CharacterCreatorProps> = ({
       case CreationStep.Visuals:
         return <VisualsSelection visuals={state.visuals} onVisualsChange={handleVisualsChange} appearance={state.appearance} onAppearanceChange={handleAppearanceChange} selectedRace={state.selectedRace} selectedClass={state.selectedClass} onNext={() => dispatch({ type: 'SET_STEP', payload: CreationStep.Class })} onBack={goBack} />;
       case CreationStep.Class:
-        return <ClassSelection classes={Object.values(CLASSES_DATA)} onClassSelect={handleClassSelect} onBack={goBack} />;
+        return (
+          <ClassSelection
+            classes={Object.values(CLASSES_DATA)}
+            onClassSelect={handleClassSelect}
+            onBack={goBack}
+            selectedRace={state.selectedRace}
+            appearance={state.appearance}
+            visuals={state.visuals}
+            onVisualsChange={handleVisualsChange}
+            onAppearanceChange={handleAppearanceChange}
+          />
+        );
       case CreationStep.AbilityScores:
         if (!selectedRace || !selectedClass) return <StepLockedPlaceholder message={getPrerequisiteLockMessage({ requiresRace: true, requiresClass: true })} />;
         return <AbilityScoreAllocation race={selectedRace} selectedClass={selectedClass} onAbilityScoresSet={handleAbilityScoresSet} onBack={goBack} />;

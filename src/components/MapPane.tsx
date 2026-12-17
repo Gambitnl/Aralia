@@ -64,7 +64,6 @@ import {
   prepareResponsiveAtlasOnCurrentThread,
   responsiveAtlasPreparationKey,
 } from './Worldforge/responsiveAtlasPreparation';
-import { dungeonStatesForWorld } from '../systems/worldforge/dungeon/world/dungeonStates';
 import SubmapSvgView from './Worldforge/SubmapSvgView';
 import TownPlanView from './Worldforge/TownPlanView';
 import TownBuildingInspector from './Worldforge/TownBuildingInspector';
@@ -920,15 +919,6 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
     // each discovered place stays individually visible/clickable on the atlas.
     return spreadColocatedPoints(pins);
   }, [worldforgeAtlas, discoveredHiddenSites]);
-
-  // Pillar 2, Task 8 (living ecology): dungeon-site states for the danger
-  // overlay — every UNCLEARED site bumps the danger around its cell so the map
-  // visibly reacts to nearby uncleared dungeons. Only the real world atlas (not
-  // the pre-game preview) has enumerable sites; a null seed yields none.
-  const worldforgeDungeonSites = useMemo(() => {
-    if (!worldforgeAtlas || worldforgeSeed === 0) return undefined;
-    return dungeonStatesForWorld(worldforgeSeed, clearedDungeonPaths);
-  }, [worldforgeAtlas, worldforgeSeed, clearedDungeonPaths]);
 
   // Native-atlas cell pick → map the cell centroid to the legacy grid tile and
   // route to Enter-3D (preferred) or Travel to maintain travel contracts.
@@ -1998,7 +1988,6 @@ const PreparedMapPane: React.FC<PreparedMapPaneProps> = ({
                 provisionRings={provisionRings}
                 provisionLineForMinutes={provisionLineForMinutes}
                 prefsScope={worldforgeSeed}
-                dungeonSites={worldforgeDungeonSites}
               />
             )}
             {/* Keep map controls available for actual route comparisons. This is
@@ -2200,6 +2189,7 @@ const MapPane: React.FC<MapPaneProps> = (props) => {
     request.clearedDungeonPaths,
   );
 
+  const [attempt, setAttempt] = useState(0);
   const [preparation, setPreparation] = useState<MapPanePreparationState>(() => ({
     key: preparationKey,
     prepared: canPrepareResponsiveAtlasOffThread()
@@ -2227,7 +2217,7 @@ const MapPane: React.FC<MapPaneProps> = (props) => {
       },
     );
     return () => { cancelled = true; };
-  }, [preparationKey, request]);
+  }, [preparationKey, request, attempt]);
 
   const currentPreparation = preparation.key === preparationKey
     ? preparation
@@ -2262,11 +2252,17 @@ const MapPane: React.FC<MapPaneProps> = (props) => {
           <div>
             <p className="font-semibold text-red-300">The world atlas could not be prepared.</p>
             <p className="mt-2 max-w-xl text-sm text-slate-300">{currentPreparation.error}</p>
+            <button type="button" className="mt-4 rounded border border-amber-500 bg-slate-800 px-3 py-2 text-sm text-amber-200 hover:bg-slate-700"
+              onClick={() => {
+                setPreparation({ key: preparationKey, prepared: null, error: null });
+                setAttempt(value => value + 1);
+              }}
+            >Retry world atlas</button>
           </div>
         ) : (
           <div>
             <p className="font-semibold text-amber-300">Preparing the world atlas…</p>
-            <p className="mt-2 text-sm text-slate-300">Geography and map paths are being built without freezing this window.</p>
+            <p className="mt-2 text-sm text-slate-300">The map is still loading. You can close it and return to it later.</p>
           </div>
         )}
       </div>

@@ -22,8 +22,8 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 09/11/2026, 01:39:23
- * Dependents: components/DesignPreview/steps/townMesh.ts, components/Worldforge/TownPlanView.tsx, devtools/buildingIdentityLab/buildingIdentityLabModel.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/town/canonicalTown.ts, systems/worldforge/town/householdDistrictSites.ts, systems/worldforge/town/observedTownSource.ts, systems/worldforge/town/preparedHouseholdTown.ts, systems/worldforge/townsim/buildingHistoryCompaction.ts, systems/worldforge/townsim/registerBurgMerchants.ts, systems/worldforge/townsim/townSimRegistration.ts
+ * Last Sync: 13/12/2026, 14:00:09
+ * Dependents: components/DesignPreview/steps/townMesh.ts, components/Worldforge/TownPlanView.tsx, devtools/buildingIdentityLab/buildingIdentityLabModel.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/town/bankConnection.ts, systems/worldforge/town/canonicalTown.ts, systems/worldforge/town/householdDistrictSites.ts, systems/worldforge/town/observedTownSource.ts, systems/worldforge/town/preparedHouseholdTown.ts, systems/worldforge/townsim/buildingHistoryCompaction.ts, systems/worldforge/townsim/registerBurgMerchants.ts, systems/worldforge/townsim/townSimRegistration.ts
  * Imports: 12 files
  *
  * MULTI-AGENT SAFETY:
@@ -125,7 +125,7 @@ const edgeKey = (a: Pt, b: Pt): string => {
 };
 
 /** Points along a polyline (both ends included), spaced ≤ STREET_NODE_SPACING_FT. */
-function subdividePolyline(line: readonly Pt[]): Pt[] {
+export function subdividePolyline(line: readonly Pt[]): Pt[] {
   const pts: Pt[] = [[line[0][0], line[0][1]]];
   for (let s = 0; s < line.length - 1; s++) {
     const a = line[s];

@@ -14,7 +14,7 @@
  */
 // @dependencies-end
 
-import { publishSaveNotice } from '../../services/saveLoad/playSession';
+import { publishSaveNotice, readSaveNotice } from '../../services/saveLoad/playSession';
 import { SafeSession } from '../../utils/core';
 /**
  * Keeps saved startup preferences and deferred catalogs beside the existing
@@ -138,7 +138,7 @@ export function useAppPreferences(gameState: GameState, dispatch: Dispatch<AppAc
   useEffect(() => {
     let previous = '';
     const report = (event?: Event) => {
-      const message = event instanceof CustomEvent ? String(event.detail) : SafeSession.getItem('aralia_rpg_save_notice');
+      const message = event instanceof CustomEvent ? String(event.detail) : readSaveNotice();
       if (!message || message === previous) return;
       previous = message;
       dispatch({ type: 'ADD_NOTIFICATION', payload: { type: 'error', message } });

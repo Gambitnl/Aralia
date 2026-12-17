@@ -1,6 +1,6 @@
 # Developer environment
 
-Verified: 2026-11-03 (Playwright launch hardening); immutable application verification copies last checked 2026-10-31; local service proxy recovery last checked 2026-10-29; other environment sections last checked 2026-10-25.
+Verified: 2026-11-03 (Playwright launch hardening); immutable application verification copies last checked 2026-12-16; local service proxy recovery last checked 2026-10-29; other environment sections last checked 2026-10-25.
 
 Aralia supports local Windows development and GitHub Codespaces. Both run the
 same Vite application and dev-only Hero Lab API. Codespaces is an optional
@@ -228,9 +228,9 @@ Aralia styles components primarily through Tailwind CSS (`tailwindcss ^3.4.17`),
 
 ## Immutable application copies for gameplay verification
 
-Verified: 2026-10-31. No-watch mode prevents automatic reloads but cannot prevent an uncached module from reading a later checkout edit. Use [sourceCut.mjs](../../../scripts/verification/sourceCut.mjs) for a fixed application copy before native gameplay in the shared checkout. The version3 contract copies src, public, the root bootstrap, style/package/configuration files, vendor/ez-tree and the four raw-imported preview documents. A complete inventory, hashes and metadata fence must agree before publication. Existing cuts are never overwritten. No .env or save data is copied.
+Verified: 2026-12-16. No-watch mode prevents automatic reloads but cannot prevent an uncached module from reading a later checkout edit. Use [sourceCut.mjs](../../../scripts/verification/sourceCut.mjs) for a fixed application copy before native gameplay in the shared checkout. The version3 contract copies src, public, the root bootstrap, style/package/configuration files, vendor/ez-tree and the four raw-imported preview documents. A complete inventory, hashes and metadata fence must agree before publication. Existing cuts are never overwritten. No .env or save data is copied.
 
-Capture with node scripts/verification/sourceCut.mjs capture .agent/scratch/<new-cut>. Serve with node scripts/verification/sourceCut.mjs serve .agent/scratch/<cut> <port>. The existing Vite verification-no-watch mode uses the copy's root, aliases, styles, public directory and private optimizer cache. A guard rejects live application imports. Configuration and package contracts are checked before serving. Installed dependencies and dev-only configuration plugins remain part of the existing environment; this is not a container or deployment guarantee. Use a separate fresh origin for a new world. A source copy does not establish existing-campaign compatibility.
+Capture with node scripts/verification/sourceCut.mjs capture .agent/scratch/<new-cut>. Serve with node scripts/verification/sourceCut.mjs serve .agent/scratch/<cut> <port>. For a disposable run, add `--ttl-ms 1800000` to close only that verification server after 30 minutes. Use the deadline only when the verification browser/save is disposable or checkpointed. The existing Vite verification-no-watch mode uses the copy's root, aliases, styles, public directory and private optimizer cache. A guard rejects live application imports. Configuration and package contracts are checked before serving. Installed dependencies and dev-only configuration plugins remain part of the existing environment; this is not a container or deployment guarantee. Use a separate fresh origin for a new world. A source copy does not establish existing-campaign compatibility.
 
 If a published copy lacks a required input, use node scripts/verification/sourceCut.mjs complete .agent/scratch/<base> .agent/scratch/<new-cut> <missing-input>. Completion verifies and preserves every base file and adds only missing declared dependencies. It refuses replacement of any base file. This avoids adopting later town-source changes while repairing an incomplete verification copy.
 

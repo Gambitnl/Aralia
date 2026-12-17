@@ -75,7 +75,7 @@ export interface UsageSummaryStats {
 interface GlobPatternRule {
   baseDirLower: string;
   prefixLower: string;
-  suffixLower: string;
+  suffixesLower: string[];
   recursive: boolean;
   caller: string;
   kind: 'glob' | 'template';
@@ -144,10 +144,19 @@ const indexCache = new Map<string, RepoReferenceIndex>();
 // Regex Extractors for Imports, HTML Tags, Globs, Templates, and Strings
 // ============================================================================
 
-const JS_IMPORT_RE = /(?:import|export)[^'"`\n]*?\bfrom\s*['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)|require\s*\(\s*['"]([^'"]+)['"]\s*\)|^\s*import\s*['"]([^'"]+)['"]|new\s+URL\(\s*['"]([^'"]+)['"]\s*,\s*import\.meta\.url\s*\)/gm;
+// Match static single-line and multi-line ES imports/re-exports (`import {\n  a,\n} from './x'`),
+// dynamic `import()`, CommonJS `require()`, side-effect `import './x'`, and `new URL(..., import.meta.url)`.
+const JS_IMPORT_RE = /^\s*(?:import|export)\b[^'"`;]*?\bfrom\s*['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)|require\s*\(\s*['"]([^'"]+)['"]\s*\)|^\s*import\s*['"]([^'"]+)['"]|new\s+URL\(\s*['"]([^'"]+)['"]\s*,\s*import\.meta\.url\s*\)/gm;
 const HTML_TAG_RE = /\b(?:src|href)\s*=\s*["']([^"'#?]+)(?:[?#][^"']*)?["']/gi;
 const CSS_URL_RE = /@import\s+["']([^"']+)["']|url\(\s*["']?([^"')#?]+)(?:[?#][^"')]*)?["']?\s*\)/gi;
-const GLOB_CALL_RE = /import\.meta\.glob(?:Eager)?\(\s*(['"`])([^'"`]+)\1/g;
+// Match Vite import.meta.glob(...) including TypeScript generic type args
+// (`import.meta.glob<Mod>(...)`), cast forms (`(import.meta as any).glob(...)`),
+// multiline formatting, and single-string or string-array arguments.
+const GLOB_CALL_RE = /(?:import\.meta|\(\s*import\.meta\s+as\s+[^)]+\))\.glob(?:Eager)?(?:<[^()]*?>)?\(\s*(\[[\s\S]*?\]|['"`][^'"`]+['"`])/g;
+const STRING_LITERAL_RE = /['"`]([^'"`]+)['"`]/g;
+// Strip /* ... */ and // ... comments while preserving string/template literals so
+// glob paths like '/src/data/creatures3d/plans/*.json' (which contain '/*') are never eaten.
+const COMMENT_PRESERVE_STRINGS_RE = /('(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
 const TEMPLATE_ASSET_RE = /`([A-Za-z0-9_./-]*?)\$\{[^}`]+\}([A-Za-z0-9_./-]*)`/g;
 const QUOTED_TOKEN_RE = /["']([A-Za-z0-9_@./-]+\.[A-Za-z0-9]{1,10})(?:[?#][^"']*)?["']/g;
 const MD_LINK_RE = /\]\(\s*<?([A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,10})(?:[?#][^)\s>]*)?>?\s*\)/g;
@@ -172,6 +181,33 @@ function cleanSpecifier(raw: string): string | null {
   if (!s) return null;
   if (/^(https?:|data:|mailto:|tel:|javascript:|blob:|about:|#|file:)/i.test(s)) return null;
   return s.split(/[?#]/)[0];
+}
+
+// Expand simple brace groups in glob suffixes (e.g. `.{ts,tsx}` -> `['.ts', '.tsx']`)
+// so Vite multi-extension globs match every listed extension cleanly.
+function expandBraceSuffix(rawSuffix: string): string[] {
+  const low = rawSuffix.toLowerCase();
+  const m = low.match(/^(.*)\{([^{}]+)\}(.*)$/);
+  if (!m) return [low];
+  const [, pre, body, post] = m;
+  return body
+    .split(',')
+    .map((part) => `${pre}${part.trim()}${post}`)
+    .filter(Boolean);
+}
+
+function matchesGlobRule(lower: string, rule: GlobPatternRule): boolean {
+  const prefixOk = !rule.prefixLower || lower.startsWith(rule.prefixLower);
+  if (!prefixOk) return false;
+  const suffixOk =
+    rule.suffixesLower.length === 0 ||
+    rule.suffixesLower.some((suf) => !suf || lower.endsWith(suf));
+  if (!suffixOk) return false;
+  if (rule.kind === 'glob' && !rule.recursive) {
+    const inner = lower.slice(rule.prefixLower.length);
+    if (inner.includes('/')) return false;
+  }
+  return true;
 }
 
 function addToMapSet(map: Map<string, Set<string>>, key: string, val: string) {
@@ -280,11 +316,9 @@ async function indexSingleTextFile(
   const callerLower = relPosix.toLowerCase();
 
   if (CODE_TEXT_EXTS.has(ext)) {
-    // Strip comments before scanning static ES/CommonJS imports so commented-out
-    // imports do not falsely mark deleted modules as active dependencies.
-    const stripped = text
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/^\s*\/\/.*$/gm, '');
+    // Strip comments while preserving string/template literals so commented-out
+    // imports are ignored without accidentally eating '/*' inside glob patterns.
+    const stripped = text.replace(COMMENT_PRESERVE_STRINGS_RE, (match, str) => (str ? match : ''));
 
     for (const m of stripped.matchAll(JS_IMPORT_RE)) {
       const spec = m[1] || m[2] || m[3] || m[4] || m[5];
@@ -298,29 +332,36 @@ async function indexSingleTextFile(
     }
 
     for (const m of stripped.matchAll(GLOB_CALL_RE)) {
-      const pattern = m[2];
-      // Convert glob pattern relative to caller dir into normalized prefix + suffix
-      const starIdx = pattern.indexOf('*');
-      const rawPrefix = starIdx >= 0 ? pattern.slice(0, starIdx) : pattern;
-      const rawSuffix = starIdx >= 0 ? pattern.slice(pattern.lastIndexOf('*') + 1) : '';
-      const resolvedPrefix = rawPrefix.startsWith('@/')
-        ? 'src/' + rawPrefix.slice(2)
-        : rawPrefix.startsWith('/')
-          ? rawPrefix.slice(1)
-          : cleanDir
-            ? path.posix.join(cleanDir, rawPrefix)
-            : rawPrefix;
-      const normPrefix = normLower(resolvedPrefix);
-      const baseLower = normLower(cleanDir);
-      const finalPrefix = normPrefix ? normPrefix + (rawPrefix.endsWith('/') ? '/' : '') : (baseLower ? baseLower + '/' : '');
-      idx.globRules.push({
-        baseDirLower: baseLower,
-        prefixLower: finalPrefix,
-        suffixLower: rawSuffix.toLowerCase(),
-        recursive: pattern.includes('**'),
-        caller: relPosix,
-        kind: 'glob',
-      });
+      const argText = m[1] || '';
+      const patterns: string[] = [];
+      for (const sm of argText.matchAll(STRING_LITERAL_RE)) {
+        const pat = sm[1];
+        if (pat && !pat.startsWith('!')) patterns.push(pat);
+      }
+      for (const pattern of patterns) {
+        // Convert glob pattern relative to caller dir into normalized prefix + expanded suffixes
+        const starIdx = pattern.indexOf('*');
+        const rawPrefix = starIdx >= 0 ? pattern.slice(0, starIdx) : pattern;
+        const rawSuffix = starIdx >= 0 ? pattern.slice(pattern.lastIndexOf('*') + 1) : '';
+        const resolvedPrefix = rawPrefix.startsWith('@/')
+          ? 'src/' + rawPrefix.slice(2)
+          : rawPrefix.startsWith('/')
+            ? rawPrefix.slice(1)
+            : cleanDir
+              ? path.posix.join(cleanDir, rawPrefix)
+              : rawPrefix;
+        const normPrefix = normLower(resolvedPrefix);
+        const baseLower = normLower(cleanDir);
+        const finalPrefix = normPrefix ? normPrefix + (rawPrefix.endsWith('/') ? '/' : '') : (baseLower ? baseLower + '/' : '');
+        idx.globRules.push({
+          baseDirLower: baseLower,
+          prefixLower: finalPrefix,
+          suffixesLower: expandBraceSuffix(rawSuffix),
+          recursive: pattern.includes('**'),
+          caller: relPosix,
+          kind: 'glob',
+        });
+      }
     }
 
     for (const m of stripped.matchAll(TEMPLATE_ASSET_RE)) {
@@ -343,7 +384,7 @@ async function indexSingleTextFile(
       idx.globRules.push({
         baseDirLower: baseLower,
         prefixLower: scopedPrefix,
-        suffixLower: rawSuffix.toLowerCase(),
+        suffixesLower: [rawSuffix.toLowerCase()],
         recursive: false,
         caller: relPosix,
         kind: 'template',
@@ -657,6 +698,63 @@ function findUsedDeclarationSibling(
   return null;
 }
 
+const AMBIENT_DECL_BASENAMES = new Set([
+  'vite-env.d.ts',
+  'env.d.ts',
+  'global.d.ts',
+  'globals.d.ts',
+  'ambient.d.ts',
+]);
+
+// Identify global ambient declaration files (such as `src/vite-env.d.ts` or `src/types/*.d.ts`)
+// that TypeScript automatically includes via tsconfig.json without explicit runtime imports.
+// Declarations paired with an unwired sibling source file or stale `*.test.d.ts` files are excluded.
+function isAmbientDeclaration(lower: string, idx: RepoReferenceIndex): boolean {
+  if (!idx.entryFiles.has('tsconfig.json')) return false;
+  if (!/\.d\.[cm]?ts$/.test(lower)) return false;
+  if (/\.(test|spec)\.d\.[cm]?ts$/.test(lower)) return false;
+
+  // If a matching sibling source file exists (even if unreferenced), this is a sibling
+  // module declaration rather than a standalone ambient declaration.
+  for (const { declSuffix, sourceExts } of DECLARATION_SIBLING_EXTS) {
+    if (!lower.endsWith(declSuffix)) continue;
+    const stem = lower.slice(0, -declSuffix.length);
+    if (sourceExts.some((srcExt) => idx.repoFiles.has(`${stem}${srcExt}`))) {
+      return false;
+    }
+    break;
+  }
+
+  const base = path.posix.basename(lower);
+  if (AMBIENT_DECL_BASENAMES.has(base)) return true;
+  return /(?:^|\/)types\/[^/]+\.d\.[cm]?ts$/.test(lower);
+}
+
+// Match Vitest/Jest snapshot files (`.../__snapshots__/Foo.test.ts.snap`) to their
+// owning test suite file (`.../Foo.test.ts`) when that test file is active.
+function findSnapshotOwnerTest(
+  lower: string,
+  idx: RepoReferenceIndex,
+  visited: Set<string>,
+): string | null {
+  if (!lower.endsWith('.snap')) return null;
+  const snapMarker = '/__snapshots__/';
+  const markerIdx = lower.lastIndexOf(snapMarker);
+  if (markerIdx < 0) return null;
+  const ownerLower = `${lower.slice(0, markerIdx)}/${lower.slice(markerIdx + snapMarker.length, -'.snap'.length)}`;
+  const ownerCanonical = idx.repoFiles.get(ownerLower);
+  if (!ownerCanonical || visited.has(ownerLower)) return null;
+  const ownerInfo = classifyFileUsage(ownerCanonical, idx, visited);
+  if (
+    ownerInfo.status === 'entry' ||
+    ownerInfo.status === 'imported' ||
+    ownerInfo.status === 'referenced'
+  ) {
+    return ownerCanonical;
+  }
+  return null;
+}
+
 export function classifyFileUsage(
   repoRelPosix: string,
   idx: RepoReferenceIndex,
@@ -703,13 +801,7 @@ export function classifyFileUsage(
   const globCallers: string[] = [];
   for (const rule of idx.globRules) {
     if (rule.caller.toLowerCase() === lower) continue;
-    const prefixOk = !rule.prefixLower || lower.startsWith(rule.prefixLower);
-    const suffixOk = !rule.suffixLower || lower.endsWith(rule.suffixLower);
-    if (prefixOk && suffixOk) {
-      if (rule.kind === 'glob' && !rule.recursive) {
-        const inner = lower.slice(rule.prefixLower.length);
-        if (inner.includes('/')) continue;
-      }
+    if (matchesGlobRule(lower, rule)) {
       globCallers.push(`${rule.caller} (${rule.kind})`);
       if (globCallers.length >= 4) break;
     }
@@ -755,15 +847,33 @@ export function classifyFileUsage(
     }
   }
 
-  // 6. Sibling TypeScript declaration files (.d.ts/.d.mts/.d.cts) paired with a used source module.
-  // TypeScript emits or ships `.d.ts` alongside `.ts`/`.tsx` files; imports target the source
-  // module, so a sibling `.d.ts` is active whenever its matching source file is used.
+  // 6. Sibling TypeScript declaration files (.d.ts/.d.mts/.d.cts) paired with a used source module,
+  // plus global ambient declaration files (vite-env.d.ts, src/types/*.d.ts) included by tsconfig.json.
   const usedSibling = findUsedDeclarationSibling(lower, idx, visited);
   if (usedSibling) {
     return {
       status: 'referenced',
       reason: `TypeScript declaration sibling of used ${usedSibling}`,
       referencedBy: [usedSibling],
+      uses,
+    };
+  }
+  if (isAmbientDeclaration(lower, idx)) {
+    return {
+      status: 'referenced',
+      reason: 'Ambient TypeScript declaration included by tsconfig.json',
+      referencedBy: ['tsconfig.json'],
+      uses,
+    };
+  }
+
+  // 6b. Vitest/Jest snapshot files (`__snapshots__/<testFile>.snap`) paired with an active test suite.
+  const snapOwner = findSnapshotOwnerTest(lower, idx, visited);
+  if (snapOwner) {
+    return {
+      status: 'referenced',
+      reason: `Test snapshot owned by ${snapOwner}`,
+      referencedBy: [snapOwner],
       uses,
     };
   }
@@ -942,13 +1052,7 @@ export function buildScopeConnections(params: {
     for (const rule of idx.globRules) {
       const callerLower = rule.caller.toLowerCase();
       if (callerLower === low) continue;
-      const prefixOk = !rule.prefixLower || low.startsWith(rule.prefixLower);
-      const suffixOk = !rule.suffixLower || low.endsWith(rule.suffixLower);
-      if (!prefixOk || !suffixOk) continue;
-      if (rule.kind === 'glob' && !rule.recursive) {
-        const inner = low.slice(rule.prefixLower.length);
-        if (inner.includes('/')) continue;
-      }
+      if (!matchesGlobRule(low, rule)) continue;
       addUniquePair(callerLower, rule.caller, low, info.repoRel, ['glob']);
     }
   }

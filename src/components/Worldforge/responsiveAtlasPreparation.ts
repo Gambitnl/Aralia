@@ -59,6 +59,8 @@ import type {
 
 type WorkerFactory = () => Worker;
 
+const ATLAS_WORKER_DEADLINE_MS = 120_000;
+
 const preparedCache = new Map<string, Promise<ResponsiveAtlasPrepared>>();
 
 export function hasPreparedResponsiveAtlasForSeed(seed: number): boolean {
@@ -142,6 +144,10 @@ export function prepareResponsiveAtlas(
 
   let atlasPart: Pick<ResponsiveAtlasPrepared, 'atlas' | 'transferProperties'> | null = null;
   let modelPart: Pick<ResponsiveAtlasPrepared, 'model'> | null = null;
+  const controller = new AbortController();
+  // Closing a subscriber does not cancel a shared preparation. The deadline
+  // belongs to this one worker/cache attempt, never to the world or its save.
+  const deadline = setTimeout(() => controller.abort(), ATLAS_WORKER_DEADLINE_MS);
 
   // The shared one-shot owner releases the worker on either outcome. Keep both
   // replies together, then install into the same canonical cache after release.
@@ -150,6 +156,7 @@ export function prepareResponsiveAtlas(
   const pending: Promise<ResponsiveAtlasPrepared> = runWorkerTask<ResponsiveAtlasRequest, ResponsiveAtlasResponse, ResponsiveAtlasPrepared>({
     factory: workerFactory,
     request,
+    signal: controller.signal,
     formatError: (event) => {
       const message = event && typeof event === 'object' && 'message' in event ? event.message : '';
       return typeof message === 'string' && message ? message : 'Atlas preparation worker failed.';
@@ -187,8 +194,11 @@ export function prepareResponsiveAtlas(
         hasPreparedResponsiveAtlasForSeed(request.seed),
       );
     }
+    if (controller.signal.aborted) {
+      throw new Error('Atlas preparation timed out before both parts arrived.');
+    }
     throw error;
-  });
+  }).finally(() => clearTimeout(deadline));
 
   touchWorldSeedCache(request.seed);
   preparedCache.set(key, pending);

@@ -13,9 +13,8 @@
  *
  * Location authority: the threat owns only its bestiary roster. Where the battle
  * happens comes from the frozen receipt plus the currently mounted GroundWorld.
- * If either is absent or rejects the receipt, the encounter launches WITHOUT a
- * map so CombatView presents its source-gap boundary. It is never replaced with
- * procedural terrain.
+ * If either is absent or rejects the receipt, keep dialogue active so the
+ * player can retry once the real terrain has loaded.
  */
 import type React from 'react';
 import type { AppAction } from '../../state/actionTypes';
@@ -58,9 +57,7 @@ export async function startThreatCombat(args: StartThreatCombatArgs): Promise<vo
     const monsters = threatToMonsters(threat);
     const source = threat.battlefieldSource;
     if (!source) {
-        console.warn('[intent] threat carried NO battlefieldSource — combat launches mapless.');
-        await startEncounter(dispatch, { monsters });
-        return;
+        throw new Error('Combat did not start: no canonical battlefield source for this encounter.');
     }
 
     // The receipt names the ground, but only a mounted GroundWorld can crop it.
@@ -69,15 +66,16 @@ export async function startThreatCombat(args: StartThreatCombatArgs): Promise<vo
         args.ensureGroundMounted();
         const mounted = await awaitActiveGroundOpeningProvider(GROUND_MOUNT_TIMEOUT_MS);
         if (!mounted) {
-            console.warn('[intent] GroundWorld did not mount in time — combat launches mapless.');
+            throw new Error('The world is still preparing the battlefield. Try again once the terrain has loaded.');
         }
     }
 
     const projection = await prepareOpeningEncounter({ source, enemies: threat.enemies });
     if (projection.status !== 'ready') {
-        console.warn('[intent] projection not ready:', projection.status, projection.detail, 'source:', source);
-        await startEncounter(dispatch, { monsters });
-        return;
+        if (projection.status === 'unavailable') {
+            throw new Error('The world is still preparing the battlefield. Try again once the terrain has loaded.');
+        }
+        throw new Error('Combat did not start: ' + projection.detail);
     }
 
     // Accept the generated scene into save-backed world history before the

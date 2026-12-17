@@ -32,6 +32,7 @@ import { solveKnee } from '../ik';
 import { ARM_LINK_K, bipedBodyRadii, bipedHandDigits, bipedShoulderOutM, bipedSkullRadiusM, bipedSlimT } from '../skeletonBuilder';
 import { TreadmillLeg } from '../legs';
 import { BaseDriver } from './baseDriver';
+import type { LocomotionState } from './poseUtils';
 import { V_BEND, V_HAND, V_HIP, V_KNEE, wrapIntersectYZ } from './poseUtils';
 
 const EULER = new Euler();
@@ -60,7 +61,10 @@ const M_GRIP = new Matrix4();
 
 /* ------------------------------------------------------------------ biped */
 
+const BIPED_STANCE_DUTY = .62;
+
 export class BipedDriver extends BaseDriver {
+  private admittedGroundStep: number | undefined;
   private readonly legs: [TreadmillLeg, TreadmillLeg];
   private pelvisY = 0;
   private chestY = 0;
@@ -85,6 +89,40 @@ export class BipedDriver extends BaseDriver {
     if (this.gesture === 'wave_both') return true;
     if (this.gesture !== 'wave') return false;
     return sgn === (this.grips?.R ? -1 : 1);
+  }
+
+  /** True when the upper limb uses an explicit RPG gesture elbow target placed in `advance()`. */
+  private hasRpgArmPose(sgn: 1 | -1): boolean {
+    if (this.waves(sgn)) return true;
+    switch (this.gesture) {
+      case 'spell_cast':
+      case 'bow_shoot':
+      case 'shield_block':
+      case 'dodge_evade':
+      case 'stealth_sneak':
+      case 'swim_tread':
+      case 'play_lute':
+      case 'read_spellbook':
+      case 'emote_bow':
+        return true;
+      case 'drink_potion':
+        return sgn > 0;
+      default:
+        return false;
+    }
+  }
+
+  /** Per-frame RPG posture vertical & forward torso modulations so combat/exploration gestures read clearly in gameplay. */
+  private rpgBodyMod(): { dy: number; dz: number; swayAdd: number } {
+    switch (this.gesture) {
+      case 'spell_cast': return { dy: Math.sin(this.t * 4.2) * this.hM * 0.024, dz: 0, swayAdd: 0 };
+      case 'shield_block': return { dy: -0.05 * this.hM, dz: 0.01 * this.hM, swayAdd: 0 };
+      case 'dodge_evade': return { dy: -0.08 * this.hM, dz: 0, swayAdd: Math.sin(this.t * 5.2) * this.hM * 0.09 };
+      case 'stealth_sneak': return { dy: -0.10 * this.hM, dz: 0.05 * this.hM, swayAdd: 0 };
+      case 'swim_tread': return { dy: Math.sin(this.t * 4.5) * this.hM * 0.03, dz: 0.04 * this.hM, swayAdd: 0 };
+      case 'emote_bow': return { dy: -0.05 * this.hM, dz: 0.09 * this.hM, swayAdd: 0 };
+      default: return { dy: 0, dz: 0, swayAdd: 0 };
+    }
   }
 
   constructor(
@@ -128,20 +166,40 @@ export class BipedDriver extends BaseDriver {
     const stanceFloorK = 0.68 - 0.34 * Math.min(0.5, Math.max(0, frame.bulk - 1)) - 0.1 * bipedSlimT(frame);
     const stance = Math.max(((frame.stanceWidthFt * FT_TO_M) / 2) * 1.12, shoulderVisualHalf * stanceFloorK) * 0.85;
     this.legs = [
-      new TreadmillLeg(-stance, 0.01, 0, { liftH: this.hM * 0.06 }),
-      new TreadmillLeg(stance, 0.01, 0.5, { liftH: this.hM * 0.06 }),
+      new TreadmillLeg(-stance, 0.01, 0, { liftH: this.hM * 0.06, duty: BIPED_STANCE_DUTY }),
+      new TreadmillLeg(stance, 0.01, 0.5, { liftH: this.hM * 0.06, duty: BIPED_STANCE_DUTY }),
     ];
   }
 
+  private residentHalfStride(): number {
+    // Anatomical stride must not change under a foot already in stance.
+    return Math.min(.5 / Math.min(1.5 + 1 / Math.max(this.legLenM, .2) / 2.4, 3), this.legLenM * .42);
+  }
+
+  update(t: number, dt: number, loco: LocomotionState): void {
+    this.admittedGroundStep = loco.residentGroundStepM;
+    if (this.admittedGroundStep === undefined) {
+      super.update(t, dt, loco);
+      return;
+    }
+    const half = this.residentHalfStride();
+    if (half > 0 && Number.isFinite(this.admittedGroundStep) && this.admittedGroundStep > 0) {
+      this.gaitPhase += this.admittedGroundStep * BIPED_STANCE_DUTY / (2 * half);
+    }
+    // Preserve clock time for gestures without adding clock-driven stride.
+    super.update(t, 0, loco);
+  }
+
   protected advance(): void {
-    const stride = this.strideHalf();
+    const admitted = this.admittedGroundStep;
+    const stride = admitted === undefined ? this.strideHalf() : admitted > 0 ? this.residentHalfStride() : 0;
     // round 4 (humanoid-anatomy): the planted idle base is wide (feet under
     // hips at ~68% of the visual shoulder span); a walk cannot ride that wide
     // track without waddling, so the feet pull toward the centerline as speed
     // rises. TreadmillLeg.update rewrites pos every call, so scaling x here is
     // stateless — and at speed 0 the factor is exactly 1, preserving rest-pose
     // parity with skeletonBuilder.bipedRestPose.
-    const track = 1 - 0.32 * this.speedFactor;
+    const track = 1 - 0.32 * (admitted === undefined ? this.speedFactor : admitted > 0 ? 1 / 1.2 : 0);
     for (const leg of this.legs) {
       leg.update(this.gaitPhase, stride);
       leg.pos.x *= track;
@@ -163,9 +221,11 @@ export class BipedDriver extends BaseDriver {
     // forward knee break; the walk blends back down to the old crouch as
     // speed rises so deep strides stay reachable. Mirror:
     // skeletonBuilder.bipedRestPose pelvisY.
+    const rpgMod = this.rpgBodyMod();
+    this.sway += rpgMod.swayAdd;
     const idlePelvisY = this.legLenM * 1.04 * 0.96 + this.baseR * 0.3;
     const walkPelvisY = this.legLenM * 1.0;
-    this.pelvisY = idlePelvisY + (walkPelvisY - idlePelvisY) * this.speedFactor + this.bob;
+    this.pelvisY = idlePelvisY + (walkPelvisY - idlePelvisY) * this.speedFactor + this.bob + rpgMod.dy;
     this.chestY = this.pelvisY + (this.hM - this.legLenM) * 0.45;
     // round 3 (humanoid-anatomy): real neck — the head rises when a bulky or
     // big-headed frame leaves no daylight between the chest top and the skull
@@ -218,7 +278,7 @@ export class BipedDriver extends BaseDriver {
     // skeletonBuilder.bipedRestPose bigHead. Mirror: bipedRestPose.
     const bigHead = Math.max(0, this.frame.headScale - 1) * Math.max(0, 1 - 1.5 * hunch);
     const neckLift = Math.min(0.62, Math.max(0.26 + 1.0 * bigHead, 0.36 - 0.28 * Math.max(0, this.frame.bulk - 1)) + 0.35 * hunch);
-    const hunchZ = this.hM * 0.09 * hunch;
+    const hunchZ = this.hM * 0.09 * hunch + rpgMod.dz;
     this.headY = this.chestY + this.baseR * 0.35 + this.skullR * (0.59 + neckLift) - this.skullR * 0.35 * hunch;
     // round 13 (humanoid-anatomy): bulky frames push the whole arm chain
     // outward (shoulderOut) — the round-12 orc's left arm fused into the
@@ -270,6 +330,96 @@ export class BipedDriver extends BaseDriver {
         const elbow = this.waveElbow[sgn < 0 ? 0 : 1].copy(V_SH).addScaledVector(V_BEND, armLink);
         // forearm: up, leaning a little inward and forward; the rock swings it
         V_BEND.set(-sgn * (0.25 - rock), 0.92, 0.3).normalize();
+        hand.pos.copy(elbow).addScaledVector(V_BEND, armLink);
+      } else if (this.hasRpgArmPose(sgn)) {
+        // Procedural RPG action gestures placed with exact `armLink` chords so limbs never stretch.
+        const idx = sgn < 0 ? 0 : 1;
+        V_SH.set(sgn * shoulderX, this.chestY + this.baseR * 0.45, 0.02 + hunchZ);
+        let ux = sgn * 0.25, uy = -0.5, uz = 0.8;
+        let fx = -sgn * 0.15, fy = 0.6, uzF = 0.7;
+        switch (this.gesture) {
+          case 'spell_cast': {
+            const pulse = Math.sin(this.t * 4.5) * 0.18;
+            ux = sgn * 0.30; uy = 0.25 + pulse; uz = 0.90;
+            fx = -sgn * 0.12; fy = 0.70 + pulse; uzF = 0.68;
+            break;
+          }
+          case 'bow_shoot': {
+            if (sgn < 0) {
+              ux = 0.05; uy = 0.22; uz = 0.97;
+              fx = 0.05; fy = 0.18; uzF = 0.98;
+            } else {
+              const draw = 0.5 + 0.5 * Math.sin(this.t * 2.6);
+              ux = 0.76; uy = 0.34; uz = 0.35 - 0.12 * draw;
+              fx = -0.82; fy = 0.16; uzF = 0.52 - 0.15 * draw;
+            }
+            break;
+          }
+          case 'shield_block': {
+            if (sgn < 0) {
+              ux = 0.15; uy = -0.35; uz = 0.92;
+              fx = 0.85; fy = 0.45; uzF = 0.22;
+            } else {
+              ux = 0.45; uy = -0.38; uz = 0.76;
+              fx = 0.12; fy = 0.66; uzF = 0.72;
+            }
+            break;
+          }
+          case 'dodge_evade': {
+            ux = sgn * 0.35; uy = -0.45; uz = 0.80;
+            fx = -sgn * 0.35; fy = 0.75; uzF = 0.55;
+            break;
+          }
+          case 'stealth_sneak': {
+            ux = sgn * 0.46; uy = -0.68; uz = 0.45;
+            fx = sgn * 0.08; fy = -0.20; uzF = 0.95;
+            break;
+          }
+          case 'swim_tread': {
+            const sweep = Math.cos(this.t * 4.5);
+            ux = sgn * (0.45 + 0.40 * Math.max(0, -sweep)); uy = 0.15; uz = 0.75 + 0.20 * sweep;
+            fx = sgn * 0.25 * sweep; fy = 0.22; uzF = 0.92;
+            break;
+          }
+          case 'drink_potion': {
+            ux = -0.10; uy = 0.12; uz = 0.98;
+            fx = -0.42; fy = 0.88; uzF = -0.18;
+            break;
+          }
+          case 'play_lute': {
+            if (sgn < 0) {
+              ux = 0.25; uy = -0.35; uz = 0.90;
+              fx = -0.65; fy = 0.48; uzF = 0.58;
+            } else {
+              ux = -0.15; uy = -0.45; uz = 0.88;
+              fx = -0.82; fy = 0.25 + 0.32 * Math.sin(this.t * 9.0); uzF = 0.38;
+            }
+            break;
+          }
+          case 'read_spellbook': {
+            if (sgn < 0) {
+              ux = 0.16; uy = -0.40; uz = 0.89;
+              fx = -0.60; fy = 0.56; uzF = 0.56;
+            } else {
+              ux = -0.18; uy = -0.40; uz = 0.88;
+              fx = 0.56; fy = 0.50 + 0.14 * Math.sin(this.t * 3.0); uzF = 0.62;
+            }
+            break;
+          }
+          case 'emote_bow': {
+            if (sgn < 0) {
+              ux = -0.35; uy = -0.78; uz = -0.50;
+              fx = -0.20; fy = -0.82; uzF = -0.52;
+            } else {
+              ux = 0.10; uy = -0.42; uz = 0.88;
+              fx = -0.88; fy = 0.12; uzF = 0.45;
+            }
+            break;
+          }
+        }
+        V_BEND.set(ux, uy, uz).normalize();
+        const elbow = this.waveElbow[idx].copy(V_SH).addScaledVector(V_BEND, armLink);
+        V_BEND.set(fx, fy, uzF).normalize();
         hand.pos.copy(elbow).addScaledVector(V_BEND, armLink);
       } else {
         hand.pos.set(
@@ -325,7 +475,7 @@ export class BipedDriver extends BaseDriver {
     // head, shoulders, and wrists all lean forward together. Mirror:
     // skeletonBuilder.bipedRestPose hunch terms.
     const hunch = this.frame.hunch ?? 0;
-    const hunchZ = this.hM * 0.09 * hunch;
+    const hunchZ = this.hM * 0.09 * hunch + this.rpgBodyMod().dz;
     sink.seg('torso.pelvis', this.sway, this.pelvisY - r * 0.2, 0, this.sway * 0.6, beltY, 0.007, r * 0.9, r * waistK);
     // round 22 (humanoid-anatomy): slim frames widen the UPPER CHEST (1.12 →
     // 1.20 r) — the round-21 verdict's "widen the human deltoid/upper-chest
@@ -458,7 +608,7 @@ export class BipedDriver extends BaseDriver {
       V_BEND.normalize();
       // round 17 (humanoid-anatomy): links 0.4 armLen (see ARM_LINK_K)
       // the joint-angle wave already placed its elbow (see the hand block)
-      if (waving) V_KNEE.copy(this.waveElbow[sgn < 0 ? 0 : 1]);
+      if (waving || this.hasRpgArmPose(sgn)) V_KNEE.copy(this.waveElbow[sgn < 0 ? 0 : 1]);
       else solveKnee(V_SH, V_HAND.copy(hand), armLen * ARM_LINK_K, armLen * ARM_LINK_K, V_BEND, V_KNEE);
       // deltoid before the upper segment: the segment's later write drives
       // the upperArm bone; the ball only adds shoulder mass at the joint

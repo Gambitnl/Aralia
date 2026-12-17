@@ -116,9 +116,8 @@ export function useGameHotkeys({
           break;
         }
 
-        // [M] or [Tab] -> Toggle World Map
-        case 'KeyM':
-        case 'Tab': {
+        // [M] -> Toggle World Map. Tab stays native for HUD and dialog focus.
+        case 'KeyM': {
           e.preventDefault();
           if (onAction) {
             onAction({ type: 'toggle_map', label: gameState.isMapVisible ? 'Close Map' : 'World Map' });

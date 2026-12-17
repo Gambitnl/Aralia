@@ -20,6 +20,7 @@
  * Enhanced with quality tiers, time advancement, and recipe discovery.
  */
 import { Item, PlayerCharacter } from '../../types';
+import { ALL_ITEMS } from '../../data/items';
 import { CraftingRecipe, CraftingTool, ALL_RECIPES } from './alchemyRecipes';
 import { rollDice } from '../dice/rollers';
 import type { CraftingBenchAction } from '../../state/actionTypes';
@@ -72,6 +73,25 @@ export interface CraftingResult {
 
 // Crafting time in minutes per workday
 const MINUTES_PER_WORKDAY = 480; // 8 hours
+
+/**
+ * Resolves a crafted output id the same way ADD_ITEM does in characterReducer.
+ * A successful craft must resolve to a grantable catalog item before any
+ * material, gold or time cost is charged.
+ */
+export function resolveCraftingOutputItem(itemId: string): Item | undefined {
+    return ALL_ITEMS[itemId] ?? Object.values(ALL_ITEMS).find(item => item.id === itemId);
+}
+
+/**
+ * Returns why a recipe output cannot be granted, or null when it is grantable.
+ */
+export function getCraftingOutputUnavailableMessage(recipe: CraftingRecipe): string | null {
+    if (resolveCraftingOutputItem(recipe.outputItemId)) {
+        return null;
+    }
+    return `Cannot craft: output item "${recipe.outputItemId}" is not in the item catalog.`;
+}
 
 /**
  * Counts matching inventory rows for older callers that still want entry count.
@@ -232,6 +252,25 @@ export function attemptCrafting(
         };
     }
 
+    const outputUnavailableMessage = getCraftingOutputUnavailableMessage(recipe);
+    if (outputUnavailableMessage) {
+        return {
+            success: false,
+            roll: 0,
+            rawRoll: 0,
+            dc: recipe.craftingDC,
+            message: outputUnavailableMessage,
+            materialsConsumed: false,
+            goldSpent: 0,
+            quality: 'ruined',
+            qualityResult: determineCraftingQuality(0, recipe.craftingDC, false, false),
+            xpGained: 0,
+            timeSpentMinutes: 0,
+            isNat20: false,
+            isNat1: false
+        };
+    }
+
     // Roll the crafting check: d20 + modifier + progression bonus
     // RALPH: Core mechanics loop.
     // Roll = d20 + Stat + Progression Bonus.
@@ -333,6 +372,15 @@ export function generateCraftingActions(
     result: CraftingResult
 ): CraftingBenchAction[] {
     const actions: CraftingBenchAction[] = [];
+
+    // Fail-safe: never charge materials, gold or time for a successful craft
+    // whose output cannot be resolved to a grantable catalog item.
+    if (result.success) {
+        if (getCraftingOutputUnavailableMessage(recipe)) return actions;
+        if (!result.outputItem || !resolveCraftingOutputItem(result.outputItem.itemId)) {
+            return actions;
+        }
+    }
 
     // Consume ingredients
     if (result.materialsConsumed) {

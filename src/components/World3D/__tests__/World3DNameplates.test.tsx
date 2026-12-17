@@ -3,20 +3,22 @@
  * Verifies the distance and LOD gates for in-3D site labels.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { Group, Scene } from 'three';
 import type { PlayerWorldPosition } from '../../../types';
 import type { LoadedChunk } from '@/systems/world3d/types';
 import type { SceneOrigin } from '@/systems/world3d/sceneOrigin';
-import World3DNameplates, { makeNameplates } from '../World3DNameplates';
+import World3DNameplates, { makeNameplates, siteLabelShift } from '../World3DNameplates';
+import { SceneCastNameplate } from '../SceneCastNameplate';
 
 // Drive the component's normal frame subscription without a WebGL context.
 let labelScene: Scene;
 let labelFrame: ((state: unknown, delta: number) => void) | undefined;
-beforeEach(() => { labelScene = new Scene(); labelFrame = undefined; });
+const labelFrames: NonNullable<typeof labelFrame>[] = [];
+beforeEach(() => { labelScene = new Scene(); labelFrame = undefined; labelFrames.length = 0; });
 vi.mock('@react-three/fiber', () => ({
   useThree: (select: (state: {scene: Scene}) => unknown) => select({scene: labelScene}),
-  useFrame: (callback: typeof labelFrame) => { labelFrame = callback; },
+  useFrame: (callback: NonNullable<typeof labelFrame>) => { labelFrame = callback; labelFrames.push(callback); },
 }));
 
 vi.mock('@react-three/drei', () => ({
@@ -69,6 +71,87 @@ const sceneOrigin: SceneOrigin = { x: 0, z: 0 };
 const playerPos: PlayerWorldPosition = { x: 64, y: 0, z: 64 };
 
 describe('World3DNameplates', () => {
+
+  it('moves only a site chip around the standalone Talk button and resets it at street separation', () => {
+    const onTalk = vi.fn();
+    const loaded = [makeChunk(0, 0, 'full', [
+      makeSiteData({id: 'anvil', name: 'The Silver Anvil', localX: 90, localZ: 64}),
+      makeSiteData({id: 'town', name: 'Piglialedino', localX: 155, localZ: 64}),
+    ])];
+    render(<div data-testid="world3d-scene-layer"><canvas />
+      <SceneCastNameplate id="elara" name="Elara" onTalk={onTalk} />
+      <World3DNameplates loaded={loaded} sceneOrigin={sceneOrigin} playerWorldPos={playerPos} />
+    </div>);
+    const canvas = screen.getByTestId('world3d-scene-layer').querySelector('canvas')!;
+    const shop = screen.getByText('The Silver Anvil'), town = screen.getByText('Piglialedino');
+    const talk = screen.getByRole('button', {name: 'Talk to Elara'});
+    let actorRect = new DOMRect(700, 440, 104, 24);
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1440, 1000));
+    vi.spyOn(talk, 'getBoundingClientRect').mockImplementation(() => actorRect);
+    vi.spyOn(town, 'getBoundingClientRect').mockReturnValue(new DOMRect(950, 450, 75, 24));
+    vi.spyOn(shop, 'getBoundingClientRect').mockImplementation(() => {
+      const currentY = Number.parseFloat(shop.style.translate.split(' ')[1] ?? '0') || 0;
+      return new DOMRect(660, 448 + currentY, 95, 24);
+    });
+    const advance = () => act(() => labelFrames[0]({gl: {domElement: canvas}}, .2));
+    expect(labelFrames).toHaveLength(2);
+    advance();
+    expect(shop.style.translate).toBe('0 20px');
+    expect(shop.getBoundingClientRect().top - actorRect.bottom).toBe(4);
+    expect(shop.style.pointerEvents).toBe('none');
+    expect(talk.style.translate).toBe('');
+    expect(talk.style.pointerEvents).toBe('auto');
+    expect(town.style.translate).toBe('');
+    fireEvent.click(talk, {button:0});
+    expect(onTalk).toHaveBeenCalledOnce();
+    advance();
+    expect(shop.style.translate).toBe('0 20px'); // no feedback oscillation
+
+    actorRect = new DOMRect(1200, 440, 104, 24);
+    advance();
+    expect(shop.style.translate).toBe('');
+    actorRect = new DOMRect(700, 440, 104, 24);
+    talk.style.visibility = 'hidden';
+    advance();
+    expect(shop.style.translate).toBe('');
+    talk.style.visibility = '';
+    actorRect = new DOMRect(700, 440, 0, 24);
+    advance();
+    expect(shop.style.translate).toBe('');
+    actorRect = new DOMRect(700, 330, 104, 265);
+    advance();
+    expect(shop.style.translate).toBe(''); // neither side fits within the 80px cap
+  });
+
+  it('reads the protected avatar wrapper once and does not re-add its nested Talk button', () => {
+    const loaded = [makeChunk(0, 0, 'full', [makeSiteData({id:'anvil',name:'The Silver Anvil',localX:90,localZ:64})])];
+    render(<div data-testid="world3d-scene-layer"><canvas />
+      <div data-testid="player-avatar-label"><SceneCastNameplate id="companion" name="Companion" onTalk={vi.fn()} /></div>
+      <World3DNameplates loaded={loaded} sceneOrigin={sceneOrigin} playerWorldPos={playerPos} />
+    </div>);
+    const canvas = screen.getByTestId('world3d-scene-layer').querySelector('canvas')!;
+    const avatar = screen.getByTestId('player-avatar-label');
+    const talk = screen.getByRole('button', {name:'Talk to Companion'});
+    const shop = screen.getByText('The Silver Anvil');
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1440, 1000));
+    vi.spyOn(avatar, 'getBoundingClientRect').mockReturnValue(new DOMRect(700, 440, 104, 24));
+    const nestedBox = vi.spyOn(talk, 'getBoundingClientRect');
+    vi.spyOn(shop, 'getBoundingClientRect').mockReturnValue(new DOMRect(660, 448, 95, 24));
+    act(() => labelFrames[0]({gl:{domElement:canvas}}, .2));
+    expect(shop.style.translate).toBe('0 20px');
+    expect(nestedBox).not.toHaveBeenCalled();
+  });
+
+
+  it('moves an overlapping shop caption away from the player without covering a nearby site', () => {
+    const shop = {left:378, top:510, right:467, bottom:534};
+    const player = {left:396, top:515, right:464, bottom:540};
+    const neighbor = {left:385, top:471, right:534, bottom:495};
+    const viewport = {left:0, top:0, right:906, bottom:900};
+    expect(siteLabelShift(shop, [player], [neighbor], viewport)).toBe(34);
+    expect(siteLabelShift(shop, [{...player, left:520, right:588}], [neighbor], viewport)).toBe(0);
+    expect(siteLabelShift(shop, [player], [neighbor], {...viewport, bottom:545})).toBe(-67);
+  });
   it('leaves a loaded resident to the live body label, including OUT hours and another chunk', () => {
     const marker = makeSiteData({id: 'wf-occ-675-84', kind: 'landmark', name: 'Fenna Hartham · working', markerOnly: true, localX: 64, localZ: 64});
     const packet = {id: 84, burgId: 675, householdMemberId: 'b34:head', name: 'Fenna Hartham', ageBand: 'adult', body: {} as never, stationsByHour: Array(24).fill(null)};

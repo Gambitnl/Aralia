@@ -1304,8 +1304,80 @@ async function cmdReport(plan) {
   return 0;
 }
 
+/** Validate every target before building or committing any replacement. This
+ * stops an ownership refusal for one registry from authorizing the others.
+ * Per-file rename is atomic; the entire batch is not a filesystem transaction. */
+async function applyReconciledGaps(plan, entries) {
+  const { assertOwnedAgoraLock, createGuardedStage } = await import('./lockGuard.mjs');
+  const { parseGapsMarkdownWithWarnings, renderGapRowUpdate } = await import('./gapIndex.mjs');
+  const options = { repoRoot: REPO, baseUrl: plan.baseUrl,
+    env: { ...process.env, AGORA_DIR: orchIdentityDir(plan) } };
+  const targets = new Map();
+  for (const entry of entries) {
+    const file = path.resolve(REPO, entry.gap.file), relative = path.relative(REPO, file);
+    if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+      throw new Error('Reconcile refuses write targets outside this checkout: ' + entry.gap.file);
+    }
+    const group = targets.get(file) || [];
+    group.push(entry);
+    targets.set(file, group);
+  }
+  const authorize = async (file, expectedLease) => {
+    try { return await assertOwnedAgoraLock(file, { ...options, expectedLease }); }
+    catch (error) { throw new Error('Reconcile refusing ownership for ' + path.relative(REPO, file) + ': ' + error.message); }
+  };
+  const leases = new Map();
+  for (const file of targets.keys()) leases.set(file, await authorize(file));
+  const pending = [];
+  let started = false;
+  try {
+    for (const [file, group] of targets) {
+      const mode = fs.statSync(file).mode & 0o777;
+      const before = fs.readFileSync(file);
+      let text = before.toString('utf8');
+      if (!Buffer.from(text).equals(before)) throw new Error('Reconcile refuses invalid UTF-8: ' + path.relative(REPO, file));
+      const rows = parseGapsMarkdownWithWarnings(text).rows;
+      for (const { gap, task } of group) {
+        const matches = rows.filter(row => row.id === gap.id);
+        if (matches.length !== 1 || matches[0].status !== gap.status) {
+          throw new Error('Reconcile target row changed or is ambiguous: ' + gap.id);
+        }
+        text = renderGapRowUpdate(text, gap.id, {
+          status: 'resolved',
+          appendEvidence: ('board-reconciled 2026: task "' + task.title + '"' + (task.result ? ' - ' + task.result : ''))
+            .replace(/[\r\n]+/g, ' '),
+        });
+        if (text === null) throw new Error('Reconcile row disappeared: ' + gap.id);
+      }
+      const after = Buffer.from(text);
+      const stage = createGuardedStage(file, before, after, { repoRoot: REPO });
+      pending.push({file, before, after, stage});
+      fs.chmodSync(stage.file, mode);
+    }
+    for (const {file} of pending) await authorize(file, leases.get(file));
+    // Check ALL baselines after the final authority read and before the first
+    // synchronous rename. Never swallow or overwrite a known intervening edit.
+    for (const {file, before} of pending) {
+      if (!fs.readFileSync(file).equals(before)) throw new Error('Reconcile observed intervening bytes: ' + path.relative(REPO, file));
+    }
+    started = true;
+    for (const {file, stage} of pending) fs.renameSync(stage.file, file);
+    for (const {file, after} of pending) {
+      if (!fs.readFileSync(file).equals(after)) throw new Error('Reconcile readback did not match: ' + path.relative(REPO, file));
+    }
+  } catch (error) {
+    if (started) {
+      for (const {stage} of pending) stage.retain();
+      throw new Error('Reconcile commit interrupted; registries may be partially updated. Original/candidate evidence retained at: '
+        + pending.map(({stage}) => stage.directory).join(', ') + '. ' + error.message);
+    }
+    throw error;
+  } finally {
+    for (const {stage} of pending) stage.cleanup();
+  }
+}
+
 async function cmdReconcile(plan, root = 'docs/projects', { apply = false } = {}) {
-  const { updateGapRow } = await import('./gapIndex.mjs');
   const tasks = (await fetchTasks(plan)).filter((t) => t.state === 'done' && (t.refs || []).length);
   // Always include the workflow registry so `workflow:WF-Gn` refs resolve.
   const gaps = indexGaps({ root }).concat(root === 'tools/agora' ? [] : indexGaps({ root: 'tools/agora' }));
@@ -1314,28 +1386,15 @@ async function cmdReconcile(plan, root = 'docs/projects', { apply = false } = {}
   if (!rec.staleOpen.length && !rec.pendingRestart.length && !rec.invalidVisual.length) console.log('  ✅ no stale-open gaps — tracker matches the board.');
   for (const entry of rec.buildOnly) console.log(`  BUILD ONLY ${entry.task.id}: ${entry.ref} remains held for separate visual acceptance; no gap closure.`);
   for (const entry of rec.invalidVisual) console.log(`  VISUAL DELIVERY HELD ${entry.task.id}: ${entry.reason}`);
-  // --apply respects Agora locks: a registry file locked by another agent is skipped.
-  let heldPaths = [];
-  if (apply) {
-    const lr = await board(plan, ['locks']);
-    heldPaths = (lr.locks || []).flatMap((l) => [...(l.paths || []), ...(l.globs || [])]);
-  }
   for (const s of rec.staleOpen) {
     console.log(`  ⚠ ${s.ref} is DONE on the board but still "${s.gap.status}" in ${s.gap.file}`);
     console.log(`      task: ${s.task.title}`);
     if (s.task.result) console.log(`      evidence: ${s.task.result}`);
-    if (apply) {
-      const locked = heldPaths.some((p) => s.gap.file.includes(p) || p.includes(s.gap.file));
-      if (locked) { console.log('      ⏭ SKIPPED — that registry file is Agora-locked by another agent.'); continue; }
-      const abs = path.resolve(REPO, s.gap.file);
-      const ok = updateGapRow(abs, s.gap.id, {
-        status: 'resolved',
-        appendEvidence: `board-reconciled 2026: task "${s.task.title}"${s.task.result ? ` — ${s.task.result}` : ''}`,
-      });
-      console.log(ok ? '      ✍ row updated → resolved (evidence appended).' : '      ✗ row not found in the file — update manually.');
-    } else {
-      console.log(`      → update that GAPS.md row (status + evidence), or re-run with --apply.`);
-    }
+    if (!apply) console.log('      → update that GAPS.md row (status + evidence), or re-run with --apply.');
+  }
+  if (apply && rec.staleOpen.length) {
+    await applyReconciledGaps(plan, rec.staleOpen);
+    for (const _ of rec.staleOpen) console.log('      row updated → resolved (evidence appended).');
   }
   for (const p of rec.pendingRestart) {
     console.log(`  ⏳ ${p.ref} is repaired in source but pending daemon restart in ${p.gap.file}`);
@@ -1592,6 +1651,7 @@ export function probeAgent(agent, registry = loadRegistry()) {
       cwd: REPO,
       timeout: probe.timeoutMs || 70000,
       encoding: 'utf8',
+      input: probe.stdin,
       // Shell only for bare command names (npm .cmd shims need it); absolute
       // paths spawn directly so arg quoting stays intact.
       shell: process.platform === 'win32' && !path.isAbsolute(probe.command),

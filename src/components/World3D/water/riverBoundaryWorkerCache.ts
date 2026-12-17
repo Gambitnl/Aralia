@@ -19,6 +19,7 @@
 // @dependencies-end
 
 import { Box3, Mesh, Object3D, Vector3 } from 'three';
+import { createWorkerClient, type WorkerClient } from '../../../workers/workerClient';
 import { BOUNDARY_LIGHT, type BoundarySurfaceData, type BoundarySurfaceSampler } from './riverBoundaryLight';
 
 export interface BoundaryWorkerPort {
@@ -42,12 +43,12 @@ type PixelCopy = { from: Uint8ClampedArray; to: Uint8ClampedArray; cursor: numbe
 const LENGTH=BOUNDARY_LIGHT.x*BOUNDARY_LIGHT.y*BOUNDARY_LIGHT.z*BOUNDARY_LIGHT.directions*4;
 export class RiverBoundaryWorkerCache {
   horizon:Uint16Array=new Uint16Array(LENGTH);zenith:Uint16Array=new Uint16Array(LENGTH);sun:Uint16Array=new Uint16Array(LENGTH);version=0;
-  private worker:BoundaryWorkerPort|null=null;private generation=0;private revision:string|number='none';private request:BoundaryWorkerRequest|null=null;
+  private worker:WorkerClient<BoundaryWorkerRequest>|null=null;private generation=0;private revision:string|number='none';private request:BoundaryWorkerRequest|null=null;
   private sources:Source[]=[];private sourceIndex=0;private copies:Copy[]=[];private pixels:PixelCopy|null=null;
   private prepared=false;private completed=false;private started=0;private setupMs=0;private mainCopyMs=0;private maximumMainSliceMs=0;private transferMs=0;private geometryBytes=0;private pixelBytes=0;
   private unsupportedMeshes=0;private error:string|null=null;private workerReceipt:Record<string,unknown>={};
   configure(roots:readonly Object3D[],revision:string|number,bounds:Box3,sun:Vector3,sampler?:BoundarySurfaceSampler):void {
-    this.worker?.terminate();this.worker=null;const generation=++this.generation,start=performance.now();
+    this.worker?.dispose();this.worker=null;const generation=++this.generation,start=performance.now();
     this.revision=revision;this.started=start;this.completed=false;this.prepared=false;this.error=null;this.sources=[];this.sourceIndex=0;this.copies=[];this.pixels=null;this.mainCopyMs=0;this.maximumMainSliceMs=0;this.transferMs=0;this.geometryBytes=0;this.pixelBytes=0;this.unsupportedMeshes=0;this.workerReceipt={};
     this.request={meshes:[],bounds:[...bounds.min.toArray(),...bounds.max.toArray()],sun:sun.toArray(),revision};
     const seen=new Set<Mesh>(),preparation=new Set<BoundarySurfaceSampler>();
@@ -97,22 +98,26 @@ export class RiverBoundaryWorkerCache {
       }
       if(this.pixels){const p=this.pixels,end=Math.min(p.from.length,p.cursor+8192);p.to.set(p.from.subarray(p.cursor,end),p.cursor);p.cursor=end;if(end===p.from.length)this.pixels=null;continue;}
       const source=this.sources[this.sourceIndex++];if(source){this.queue(source);continue;}
-      const generation=this.generation;let worker:BoundaryWorkerPort;
-      try{worker=workerFactory();}catch(e){this.error=String(e);break;}
-      this.worker=worker;
-      worker.onmessage=event=>{
-        if(generation!==this.generation)return;
-        const message=event.data as {receipt?:Record<string,unknown>;error?:string;horizon?:Uint16Array;zenith?:Uint16Array;sun?:Uint16Array};
-        if(message.receipt)this.workerReceipt=message.receipt;
-        if(message.error){this.error=message.error;worker.terminate();return;}
-        if(message.horizon&&message.zenith&&message.sun){this.horizon=message.horizon;this.zenith=message.zenith;this.sun=message.sun;this.completed=true;this.version++;worker.terminate();this.request=null;this.sources=[];}
-      };
-      worker.onerror=event=>{if(generation===this.generation)this.error=event.message;worker.terminate();};
+      type Reply = {receipt?:Record<string,unknown>;error?:string;horizon?:Uint16Array;zenith?:Uint16Array;sun?:Uint16Array};
+      const release=()=>{this.worker?.dispose();this.worker=null;};
+      this.worker=createWorkerClient<BoundaryWorkerRequest,Reply>({
+        // Preview factories expose just the Worker protocol used by this bake.
+        factory:()=>workerFactory() as Worker,
+        lazy:true,
+        onMessage:message=>{
+          if(message.receipt)this.workerReceipt=message.receipt;
+          if(message.error){this.error=message.error;release();return;}
+          if(message.horizon&&message.zenith&&message.sun){this.horizon=message.horizon;this.zenith=message.zenith;this.sun=message.sun;this.completed=true;this.version++;release();this.request=null;this.sources=[];}
+        },
+        onError:message=>{this.error=message;release();},
+      });
       const buffers=new Set<ArrayBuffer>();for(const mesh of this.request.meshes){for(const array of [mesh.positions,mesh.normals,mesh.tones,mesh.indices])if(array)buffers.add(array.buffer as ArrayBuffer);if(mesh.surface.kind==='cliff')buffers.add(mesh.surface.pixels.data.buffer as ArrayBuffer);}
-      const transferStart=performance.now();worker.postMessage(this.request,[...buffers]);this.transferMs=performance.now()-transferStart;break;
+      const transferStart=performance.now();
+      try{this.worker.post(this.request,[...buffers]);}catch(e){this.error=String(e);release();}
+      this.transferMs=performance.now()-transferStart;break;
     }
     const elapsed=performance.now()-start;this.mainCopyMs+=elapsed;this.maximumMainSliceMs=Math.max(this.maximumMainSliceMs,elapsed);
   }
   receipt(){return{...this.workerReceipt,ready:this.completed,prepared:this.prepared,revision:this.revision,probes:576,directions:12,textureBytes:this.horizon.byteLength+this.zenith.byteLength+this.sun.byteLength,unsupportedMeshes:this.unsupportedMeshes,setupMs:this.setupMs,mainCopyMs:this.mainCopyMs,maximumMainSliceMs:this.maximumMainSliceMs,transferMs:this.transferMs,geometryBytes:this.geometryBytes,pixelTransferBytes:this.pixelBytes,error:this.error,elapsedMs:this.started?performance.now()-this.started:0,scope:'cliff-only by default; terrain/native rocks unrepresented',approximation:'one-bounce Lambert; 12-direction quadrature; geometric rock normal; base-level scan filtering; no water attenuation'};}
-  dispose():void{this.generation++;this.worker?.terminate();this.worker=null;this.request=null;this.sources=[];}
+  dispose():void{this.generation++;this.worker?.dispose();this.worker=null;this.request=null;this.sources=[];}
 }

@@ -8,9 +8,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 08/11/2026, 03:25:47
+ * Last Sync: 14/12/2026, 00:52:13
  * Dependents: components/World3D/groundWaterMovement.ts, systems/world3d/bridgePublicConnections.ts, systems/worldforge/bridge/groundChunkLoader.ts
- * Imports: 5 files
+ * Imports: 6 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -23,6 +23,7 @@
 // may not import components/ (lint rule C11). The old path re-exports it.
 
 import type { GroundWorld } from '@/systems/worldforge/bridge/groundChunkLoader';
+import { insideSealedCellar } from './waterfrontFoundations';
 import { inspectGroundWater } from '@/systems/worldforge/bridge/groundWaterSurfaceQuery';
 import { GROUND_METERS_PER_CELL } from '@/systems/worldforge/bridge/groundWorldAdapter';
 import { applyMovementCostModifiers } from '@/utils/combat/physicsUtils';
@@ -69,6 +70,10 @@ export function groundWaterMovementAt(ground: GroundWorld, feet: Feet, profile: 
   if (hasUnresolvedRibbonAt(ground, feet)) return { mode: 'blocked', multiplier: Infinity, reason: 'unknown-water' };
   const water = inspectGroundWater(ground, feet.xM, feet.zM);
   if (water.status === 'unavailable') return {mode: 'blocked', multiplier: Infinity, reason: 'unknown-water'};
+  // A published surface above a lined cellar belongs outside its walls.
+  // Leave unsupported/unknown water refusals and the ground floor intact.
+  if (water.surfaceY != null && feet.yM < water.surfaceY &&
+      ground.buildings?.some(b => insideSealedCellar(b,feet))) return { mode:'dry', multiplier:1, depthM:0 };
   const surfaceY = water.surfaceY;
   const depthM = surfaceY == null ? 0 : Math.max(0, surfaceY - feet.yM);
   // This only classifies grounded, source-supported local movement. A dry

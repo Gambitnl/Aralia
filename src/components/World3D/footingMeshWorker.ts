@@ -35,7 +35,9 @@ self.onmessage = (event: MessageEvent<FootingWorkerRequest>) => {
   try {
     // groundSurfaceY reads precisely cols, rows and heights. Keeping that source
     // subset avoids copying residents/buildings to a drawing-only worker.
-    const outputs = buildFootingMeshes(message.request, (x, z) => groundSurfaceY(source as GroundWorld, x, z));
+    // This is the complete replacement set for the request, not a delta from
+    // the previous reply. An empty set restores the renderer’s source chunks.
+    const outputs = buildFootingMeshes(message.request, (x, z) => groundSurfaceY(source as GroundWorld, x, z), { omitUnchanged: true });
     self.postMessage({ id: message.request.id, outputs } satisfies FootingWorkerResponse, { transfer: footingMeshTransfers(outputs) });
   } catch (error) {
     self.postMessage({ id: message.request.id, error: String(error) } satisfies FootingWorkerResponse);

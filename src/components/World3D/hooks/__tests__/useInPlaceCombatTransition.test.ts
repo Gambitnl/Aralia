@@ -10,6 +10,7 @@ import {
   useInPlaceCombatTransition,
   attachWorldforgeBattleMapProvenance,
   standsInSettlement,
+  settlementNameAtCombatAnchor,
 } from '../useInPlaceCombatTransition';
 import type { GroundWorld } from '../../../../systems/worldforge/bridge/groundChunkLoader';
 import type { BattleMapData } from '../../../../types/combat';
@@ -250,6 +251,13 @@ describe('standsInSettlement', () => {
   it('rejects a player outside every town footprint', () => {
     expect(standsInSettlement({ towns }, 140, 200)).toBe(false);
     expect(standsInSettlement({ towns }, 100, 240)).toBe(false);
+  });
+
+  it('carries only a uniquely verified town name from the live fight anchor', () => {
+    expect(settlementNameAtCombatAnchor({ towns }, 120, 215)).toBe('Redhollow');
+    expect(settlementNameAtCombatAnchor({ towns }, 130, 200)).toBeUndefined();
+    const overlap = { burgId: 2, name: 'Greenshore', xM: 120, zM: 200, halfM: 15 };
+    expect(settlementNameAtCombatAnchor({ towns: [...towns, overlap] }, 115, 200)).toBeUndefined();
   });
 
   it('handles a ground artifact with no towns at all', () => {

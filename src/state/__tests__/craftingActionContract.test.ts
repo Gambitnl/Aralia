@@ -38,7 +38,7 @@ const RECIPE: CraftingRecipe = {
         { itemId: 'spring_water', quantity: 2, name: 'Spring Water' },
         { itemId: 'silver_dust', quantity: 1, name: 'Silver Dust' }
     ],
-    outputItemId: 'test_tonic_item',
+    outputItemId: 'antitoxin',
     outputQuantity: 1,
     toolRequired: 'alchemist_supplies',
     category: 'potion'

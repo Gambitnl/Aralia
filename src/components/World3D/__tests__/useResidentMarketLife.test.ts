@@ -9,8 +9,9 @@ import type {ActorBody} from '../actorPersonalSpace';
 import type {PhysicalMerchantContact} from '../physicalMerchantAccess';
 import type {ReadResidentPick} from '../groundResidentInteraction';
 import type {BusinessMarketVisit} from '../../../types/business';
-import type {BusinessMarketDetour} from '../../../systems/economy/businessMarketVisit';
+import {beginBusinessMarketVisit,type BusinessMarketDetour} from '../../../systems/economy/businessMarketVisit';
 import {townBuildingVisit} from '../../../systems/worldforge/town/townBuildingVisit';
+import * as townVisits from '../../../systems/worldforge/town/townBuildingVisit';
 import {householdMemberIdentity} from '../../../systems/worldforge/town/householdBrief';
 import {DAYS_PER_YEAR} from '../../../systems/worldforge/townsim/constants';
 import {getGameDay} from '../../../utils/core';
@@ -35,10 +36,65 @@ function fixture(){
   return {state,groundRef:{current:ground},burgId,read};
 }
 
+function resumableTrip(state:GameState):BusinessMarketVisit {
+  return {id:'resumed',day:getGameDay(state.gameTime),worldSeed:state.worldSeed,sourceId:'stall',phase:'outbound',
+    sourceSignature:JSON.stringify([1,'stall',[]])} as BusinessMarketVisit;
+}
+function activeFixture(){
+  const data=fixture();
+  data.state.worldBusinesses.shop={...data.state.worldBusinesses.shop,marketVisit:resumableTrip(data.state)};
+  return data;
+}
+
 describe('market household contact freshness',()=>{
   beforeEach(()=>validate.mockClear());
+  it('does not rebuild dormant dawn contacts but still binds a resumed visit at dawn',()=>{
+    const {state,groundRef,burgId,read}=fixture(),dispatch=vi.fn(),liveRead=vi.fn(read);
+    const {result,rerender}=renderHook(({state})=>useResidentMarketLife(state,dispatch,groundRef,undefined,false),{initialProps:{state}});
+    const build=vi.spyOn(townVisits,'townBuildingVisit');
+    validate.mockReturnValue('unavailable contact');
+    try{
+      for(let i=0;i<5;i++)result.current.prepare(burgId,liveRead,{} as ActorBody);
+      expect(liveRead).toHaveBeenCalledTimes(5); // Existing reader side effects remain.
+      expect(build.mock.calls.length).toBe(0);
+      expect(validate.mock.calls.length).toBe(0);
+      const visit=resumableTrip(state),shop=state.worldBusinesses.shop;
+      rerender({state:{...state,worldBusinesses:{shop:{...shop,marketVisit:{...visit,phase:'complete'}}}}});
+      result.current.prepare(burgId,liveRead,{} as ActorBody);
+      expect(build.mock.calls.length).toBe(0);
+      expect(validate.mock.calls.length).toBe(0);
+      validate.mockReturnValue(undefined);
+      rerender({state:{...state,worldBusinesses:{shop:{...shop,marketVisit:visit}}}});
+      result.current.prepare(burgId,liveRead,{} as ActorBody);
+      expect(build.mock.calls.length).toBe(2);
+      expect(validate.mock.calls.length).toBe(1);
+      const contact=validate.mock.lastCall?.[1] as PhysicalMerchantContact;
+      const nextRead=vi.fn(read);
+      result.current.prepare(burgId,nextRead,{} as ActorBody);
+      expect(contact.read).toBe(nextRead);
+      expect(build.mock.calls.length).toBe(2);
+      expect(result.current.permitted(visit)).toBe(true);
+      expect(dispatch).not.toHaveBeenCalled();
+    }finally{build.mockRestore();validate.mockReturnValue(undefined);}
+  });
+
+  it('builds a new contact only during its existing afternoon work window',()=>{
+    const {state,groundRef,burgId,read}=fixture(),dispatch=vi.fn();
+    const {result,rerender}=renderHook(({state})=>useResidentMarketLife(state,dispatch,groundRef,undefined,false),{initialProps:{state}});
+    const build=vi.spyOn(townVisits,'townBuildingVisit');
+    try{
+      rerender({state:{...state,gameTime:new Date('0351-01-01T14:30:00Z')}});
+      const notAtWork:ReadResidentPick=()=>({...read()!,activity:'home'});
+      result.current.prepare(burgId,notAtWork,{} as ActorBody);
+      expect(build.mock.calls.length).toBe(0);
+      result.current.prepare(burgId,read,{} as ActorBody);
+      expect(build.mock.calls.length).toBe(2);
+      expect(dispatch).not.toHaveBeenCalled();
+    }finally{build.mockRestore();}
+  });
+
   it('revalidates the same resident after canonical ancestry changes without starting a market trip',()=>{
-    const {state,groundRef,burgId,read}=fixture(),dispatch=vi.fn(),before=JSON.stringify(state);
+    const {state,groundRef,burgId,read}=activeFixture(),dispatch=vi.fn(),before=JSON.stringify(state);
     const {result,rerender}=renderHook(({state})=>useResidentMarketLife(state,dispatch,groundRef,undefined,false),{initialProps:{state}});
     result.current.prepare(burgId,read,{} as ActorBody);
     const first=validate.mock.lastCall?.[1] as PhysicalMerchantContact;
@@ -53,7 +109,7 @@ describe('market household contact freshness',()=>{
   });
 
   it('refreshes the visit on the next day even with the same town reference',()=>{
-    const {state,groundRef,burgId,read}=fixture(),dispatch=vi.fn();
+    const {state,groundRef,burgId,read}=activeFixture(),dispatch=vi.fn();
     const {result,rerender}=renderHook(({state})=>useResidentMarketLife(state,dispatch,groundRef,undefined,false),{initialProps:{state}});
     result.current.prepare(burgId,read,{} as ActorBody);
     expect((validate.mock.lastCall?.[1] as PhysicalMerchantContact).visit.household?.members[0].age).toBe(34);
@@ -81,11 +137,48 @@ describe('market household contact freshness',()=>{
   });
 
   it('keeps the existing contact across unrelated town updates',()=>{
-    const {state,groundRef,burgId,read}=fixture(),dispatch=vi.fn();
+    const {state,groundRef,burgId,read}=activeFixture(),dispatch=vi.fn();
     const {result,rerender}=renderHook(({state})=>useResidentMarketLife(state,dispatch,groundRef,undefined,false),{initialProps:{state}});
     result.current.prepare(burgId,read,{} as ActorBody);
     rerender({state:{...state,townSim:{[burgId]:{...state.townSim[burgId],prosperity:80}}}});
     result.current.prepare(burgId,read,{} as ActorBody);
     expect(validate).toHaveBeenCalledTimes(1);expect(dispatch).not.toHaveBeenCalled();
   });
+});
+
+
+it('validates routes only for matching live identities and refuses duplicate valid visits',()=>{
+  const {state,groundRef,burgId,read}=fixture(),dispatch=vi.fn();
+  const memberId=read()!.memberId;
+  const start={xM:0,yM:0,zM:0},end={xM:2,yM:0,zM:0};
+  const admitted=beginBusinessMarketVisit({...state.worldBusinesses.shop,stock:[{itemId:'torch',quantity:1,priceOverride:1}]},{
+    expectedOwnerId:'keeper',worldSeed:state.worldSeed,day:getGameDay(state.gameTime),holderMemberId:memberId,
+    sourceId:'burg:10:ward:2:stall:0',sourceSignature:'layout1-stall0',shopPosition:start,stallPosition:end,
+    route:[start,end],walkMetersPerSecond:1,body:{radiusM:.45,heightM:1.8},capacityLb:30,personalLoadLb:5,
+    load:[{itemId:'torch',quantity:1,shelfQuantity:1}],closesAt:state.gameTime.getTime()+3600000,returnBy:state.gameTime.getTime()+7200000,
+  },state.gameTime.getTime());
+  if(!admitted.ok) throw new Error(admitted.reason);
+  const business=admitted.business,visit=business.marketVisit!;
+  const route=vi.fn(()=>visit.route);
+  const unrelated=(patch:Partial<BusinessMarketVisit>)=>({...visit,...patch,get route(){return route();}});
+  const seed=state.worldSeed;
+  const worldBusinesses={
+    shop:business,
+    otherMember:{...business,marketVisit:unrelated({holderMemberId:'other'})},
+    otherSeed:{...business,marketVisit:unrelated({worldSeed:seed+1})},
+    otherOwner:{...business,marketVisit:unrelated({ownerId:'former-keeper'})},
+    otherBurg:{...business,burgId:burgId+1,marketVisit:unrelated({})},
+    completed:{...business,marketVisit:unrelated({phase:'complete'})},
+    invalidMatch:{...business,marketVisit:{...visit,route:[]}},
+  };
+  const {result,rerender}=renderHook(({state})=>useResidentMarketLife(state,dispatch,groundRef,undefined,false),
+    {initialProps:{state:{...state,worldBusinesses}}});
+  expect(result.current.read(burgId,memberId)).toBe(visit);
+  const unmatchedRouteTouches=route.mock.calls.length;
+  rerender({state:{...state,worldBusinesses:{...worldBusinesses,duplicate:{...business,marketVisit:{...visit}}}}});
+  expect(result.current.read(burgId,memberId)).toBeNull();
+  expect(result.current.read(undefined,memberId)).toBeNull();
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(unmatchedRouteTouches).toBe(0);
+  expect(route).not.toHaveBeenCalled();
 });

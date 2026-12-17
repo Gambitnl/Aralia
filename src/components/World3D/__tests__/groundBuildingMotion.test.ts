@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { createMountedDeckWalkingSurfaces, isGroundFootingSupported, groundWalkHeight, resolveBuildingMotion, resolveGroundWalk } from '../groundBuildingMotion';
 import { resolveGroundWaterWalk } from '../groundWaterMovement';
@@ -271,6 +271,38 @@ describe('canonical building movement', () => {
 /** Candidate selection may become cheaper; its boundaries and source-order
  * ties must not change support, long sweeps or unknown-geometry refusal. */
 describe('canonical query candidate boundaries',()=>{
+ it('bounds warm town candidate work without changing source order, sweep or malformed refusal',()=>{
+  const slab=(walkSurface:'landing'|'floor'):SitePart=>({x:0,z:0,w:8,d:8,h:.12,baseY:0,colorHex:'#aaa',walkSurface});
+  const first=fixture([slab('landing'),{...wall,w:.04,d:4,x:1}]).ground.buildings![0];
+  const second=fixture([slab('floor')]).ground.buildings![0];
+  const shift=(source:typeof first, id:string, dx:number)=>({...source,id,xM:source.xM+dx,
+   cornersM:source.cornersM.map(c=>({...c,xM:c.xM+dx})),parts:source.parts.map(p=>({...p,x:p.x-dx}))});
+  const near=[shift(first,'first',8),shift(second,'second',-8)];
+  const distant=Array.from({length:60},(_,i)=>({...first,id:'remote-'+i,xM:500+i*40}));
+  const base=fixture([]).ground;
+  const from={xM:100,zM:100,yM:.12},footprint={minXM:-.3,maxXM:.5,minZM:-.2,maxZM:.3,yawRad:0};
+  const query=(ground:GroundWorld)=>[resolveGroundWalk(ground,from,{xM:100.15,zM:100},undefined,undefined,1.9,.4,footprint),
+   resolveBuildingMotion(ground,from,{xM:104,zM:100},from.yM),isGroundFootingSupported(ground,from)];
+  const sparse={...base,buildings:near};
+  const dense={...base,buildings:[near[0],...distant,near[1]]};
+  const outcome=query(sparse);
+  expect(outcome[0]).toMatchObject({onStairs:true,yM:.12,blocked:false});
+  expect(outcome[1]).toMatchObject({blocked:true});
+  expect(outcome[2]).toBe(true);
+  expect(query(dense)).toEqual(outcome);
+  const distances=vi.spyOn(Math,'hypot');
+  try {
+   expect(query(dense)).toEqual(outcome);
+   expect(distances.mock.calls.length).toBeLessThan(250);
+  }finally{distances.mockRestore();}
+  const unknown={...distant[0], parts:[{...wall,w:Infinity}]};
+  const invalidSparse={...base,buildings:[...near,unknown]};
+  const invalidDense={...base,buildings:[...near,...distant,unknown]};
+  const refusal=query(invalidSparse);
+  expect(refusal[0]).toMatchObject({...from,blocked:true});
+  expect(query(invalidDense)).toEqual(refusal);
+ });
+
  function packet(parts:SitePart[]):GroundWorld{return {cols:1,rows:1,heights:[0],buildings:[{id:'candidate-test',xM:100,zM:100,cornersM:[{x:96,z:96},{x:104,z:96},{x:104,z:104},{x:96,z:104}],parts}]} as unknown as GroundWorld;}
  for(const wideFirst of [true,false])it('keeps original support order across broad and local surfaces: '+wideFirst,()=>{
   const wide:SitePart={x:0,z:0,w:1000,d:1000,h:.12,baseY:0,colorHex:'#aaa',walkSurface:'floor'};

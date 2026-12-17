@@ -35,6 +35,7 @@
 
 import * as THREE from 'three';
 import type { ProceduralCharacterHandle } from '../character';
+import { setClothGrab } from '../three/cloth/clothSystem';
 
 export type DollHandleId = 'hand.L' | 'hand.R' | 'foot.L' | 'foot.R' | 'chest' | 'head';
 
@@ -56,14 +57,72 @@ export interface DollJointEulerDeg {
   roll: number;  // Z-axis (side raise/abduction in degrees)
 }
 
+export type DollGrabMode = 'limbs' | 'cloak';
+
 export interface DollPoserState {
   enabled: boolean;
+  /** Whether pointer drags in 3D manipulate articulated limbs or tug cloth directly. */
+  grabMode: DollGrabMode;
   /** World-space IK target overrides created by grabbing & dragging a hand/foot sphere. */
   ikTargets: Partial<Record<'hand.L' | 'hand.R' | 'foot.L' | 'foot.R', [number, number, number]>>;
   /** Per-joint Euler angle offsets (degrees) layered on top of the current pose. */
   jointAngles: Partial<Record<DollJointKey, DollJointEulerDeg>>;
   /** Currently selected handle/joint for highlighting in the UI. */
   selectedHandle: DollHandleId | null;
+}
+
+export interface SavedDollPose {
+  id: string;
+  name: string;
+  createdAt: number;
+  ikTargets: DollPoserState['ikTargets'];
+  jointAngles: DollPoserState['jointAngles'];
+}
+
+const SAVED_POSES_STORAGE_KEY = 'aralia.engine6.dollPoser.savedPoses.v1';
+
+/** Loads user-saved Doll Poser snapshots from `localStorage` safely. */
+export function loadSavedDollPoses(): SavedDollPose[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(SAVED_POSES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SavedDollPose[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Saves or updates a named pose snapshot in `localStorage` and returns the full updated list. */
+export function saveDollPoseSnapshot(name: string, state: DollPoserState): SavedDollPose[] {
+  const cleanName = name.trim() || `Pose ${new Date().toLocaleTimeString()}`;
+  const existing = loadSavedDollPoses();
+  const nextEntry: SavedDollPose = {
+    id: `pose_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    name: cleanName,
+    createdAt: Date.now(),
+    ikTargets: JSON.parse(JSON.stringify(state.ikTargets ?? {})),
+    jointAngles: JSON.parse(JSON.stringify(state.jointAngles ?? {})),
+  };
+  const updated = [nextEntry, ...existing.filter((p) => p.name !== cleanName)].slice(0, 16);
+  try {
+    window.localStorage?.setItem(SAVED_POSES_STORAGE_KEY, JSON.stringify(updated));
+  } catch {
+    // Ignore storage quota errors cleanly.
+  }
+  return updated;
+}
+
+/** Deletes a saved pose snapshot from `localStorage` by id. */
+export function deleteSavedDollPose(id: string): SavedDollPose[] {
+  const updated = loadSavedDollPoses().filter((p) => p.id !== id);
+  try {
+    window.localStorage?.setItem(SAVED_POSES_STORAGE_KEY, JSON.stringify(updated));
+  } catch {
+    // Ignore storage errors cleanly.
+  }
+  return updated;
 }
 
 export type DollPresetId = 'reset' | 'arms_back' | 'high_kick' | 't_pose' | 'hero_twist';
@@ -83,6 +142,7 @@ export const DOLL_HANDLE_META: Record<
 export function createInitialDollPoserState(): DollPoserState {
   return {
     enabled: false,
+    grabMode: 'limbs',
     ikTargets: {},
     jointAngles: {},
     selectedHandle: null,
@@ -90,9 +150,10 @@ export function createInitialDollPoserState(): DollPoserState {
 }
 
 /** One-click test poses built specifically to test cloak interaction. */
-export function buildDollPresetState(preset: DollPresetId, enabled = true): DollPoserState {
+export function buildDollPresetState(preset: DollPresetId, enabled = true, grabMode: DollGrabMode = 'limbs'): DollPoserState {
   const base: DollPoserState = {
     enabled,
+    grabMode,
     ikTargets: {},
     jointAngles: {},
     selectedHandle: null,
@@ -306,6 +367,15 @@ export class DollPoserController {
   private readonly ndc = new THREE.Vector2();
   private readonly hitPoint = new THREE.Vector3();
 
+  // Direct 3D Cloak Grab & Tug gizmo state (Doll Poser 2.0)
+  private clothTugActive = false;
+  private readonly clothAnchor = new THREE.Vector3();
+  private readonly clothTarget = new THREE.Vector3();
+  private readonly clothRadius = 0.22;
+  private readonly clothTugSphere: THREE.Mesh;
+  private readonly clothTugLine: THREE.Line;
+  private readonly clothTugLinePos = new Float32Array(6);
+
   constructor() {
     this.group.name = 'doll_poser_handles';
     this.group.visible = false;
@@ -334,6 +404,37 @@ export class DollPoserController {
       this.group.add(mesh);
       this.handleMeshes.set(id, mesh);
     }
+
+    const tugSphereMat = new THREE.MeshStandardMaterial({
+      color: 0xf97316,
+      emissive: 0xf97316,
+      emissiveIntensity: 0.9,
+      roughness: 0.2,
+      transparent: true,
+      opacity: 0.9,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.clothTugSphere = new THREE.Mesh(geo, tugSphereMat);
+    this.clothTugSphere.name = 'doll_cloth_tug_sphere';
+    this.clothTugSphere.scale.setScalar(0.036);
+    this.clothTugSphere.renderOrder = 1000;
+    this.clothTugSphere.visible = false;
+    this.group.add(this.clothTugSphere);
+
+    const lineGeo = new THREE.BufferGeometry();
+    lineGeo.setAttribute('position', new THREE.BufferAttribute(this.clothTugLinePos, 3));
+    const lineMat = new THREE.LineBasicMaterial({
+      color: 0xfdba74,
+      transparent: true,
+      opacity: 0.95,
+      depthTest: false,
+    });
+    this.clothTugLine = new THREE.Line(lineGeo, lineMat);
+    this.clothTugLine.name = 'doll_cloth_tug_line';
+    this.clothTugLine.renderOrder = 1000;
+    this.clothTugLine.visible = false;
+    this.group.add(this.clothTugLine);
   }
 
   /** Capture the character's current un-overridden bone rotations (call right after `tick()`). */
@@ -449,12 +550,14 @@ export class DollPoserController {
       handle.rig.rootBone.updateMatrixWorld(true);
     }
 
-    // 3. Position & style the 6 3D grab spheres on the live skeleton.
+    // 3. Position & style the 6 3D grab spheres (only shown in 'limbs' grabMode;
+    //    in 'cloak' grabMode only the active orange cloth-tug gizmo is shown).
     if (state.enabled) {
+      const showLimbSpheres = state.grabMode === 'limbs';
       handle.rig.rootBone.updateMatrixWorld(true);
       for (const [id, mesh] of this.handleMeshes.entries()) {
         const bone = handle.rig.boneByName.get(id);
-        if (!bone) {
+        if (!bone || !showLimbSpheres) {
           mesh.visible = false;
           continue;
         }
@@ -599,12 +702,139 @@ export class DollPoserController {
     this.draggingId = null;
   }
 
+  get isTuggingCloth(): boolean {
+    return this.clothTugActive;
+  }
+
+  /**
+   * Raycasts against live cloth vertex clouds (`readPositions()`) across both GPU Sim
+   * and Jolt WASM garments, anchoring a 3D tug sphere if the pointer clicks within 11 cm of fabric.
+   */
+  beginClothTug(
+    clientX: number,
+    clientY: number,
+    domElement: HTMLElement,
+    camera: THREE.Camera,
+    handle: ProceduralCharacterHandle | undefined,
+  ): boolean {
+    const clothHandles = handle?.getActiveClothHandles?.() ?? [];
+    if (clothHandles.length === 0) return false;
+    const rect = domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    this.ndc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(this.ndc, camera);
+
+    const ray = this.raycaster.ray;
+    const maxTubeSq = 0.11 * 0.11;
+    const v = new THREE.Vector3();
+    let bestRayDist = Infinity;
+    let found = false;
+
+    for (const ch of clothHandles) {
+      if (!ch.mesh.visible) continue;
+      const pts = ch.readPositions();
+      if (!pts) continue;
+      for (let i = 0; i < pts.length; i += 3) {
+        v.set(pts[i], pts[i + 1], pts[i + 2]);
+        if (ray.distanceSqToPoint(v) <= maxTubeSq) {
+          const along = ray.origin.distanceTo(v);
+          if (along < bestRayDist) {
+            bestRayDist = along;
+            this.clothAnchor.copy(v);
+            found = true;
+          }
+        }
+      }
+    }
+    if (!found) return false;
+
+    this.clothTarget.copy(this.clothAnchor);
+    this.clothTugActive = true;
+    const camDir = new THREE.Vector3();
+    camera.getWorldDirection(camDir);
+    this.dragPlane.setFromNormalAndCoplanarPoint(camDir.negate(), this.clothAnchor);
+    this.syncClothTugGizmo();
+    setClothGrab({
+      anchor: [this.clothAnchor.x, this.clothAnchor.y, this.clothAnchor.z],
+      target: [this.clothTarget.x, this.clothTarget.y, this.clothTarget.z],
+      radius: this.clothRadius,
+      strength: 0.92,
+    });
+    return true;
+  }
+
+  /** Programmatic/UI helper for scripted cloth tug testing at an explicit 3D anchor & pull target. */
+  setProgrammaticClothTug(anchor: [number, number, number], target: [number, number, number]): void {
+    this.clothAnchor.set(anchor[0], anchor[1], anchor[2]);
+    this.clothTarget.set(target[0], target[1], target[2]);
+    this.clothTugActive = true;
+    this.syncClothTugGizmo();
+    setClothGrab({
+      anchor,
+      target,
+      radius: this.clothRadius,
+      strength: 0.92,
+    });
+  }
+
+  /** Updates the 3D cloth-tug target as the user drags across the camera plane. */
+  updateClothTug(clientX: number, clientY: number, domElement: HTMLElement, camera: THREE.Camera): void {
+    if (!this.clothTugActive) return;
+    const rect = domElement.getBoundingClientRect();
+    this.ndc.set(
+      ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+      -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(this.ndc, camera);
+    if (!this.raycaster.ray.intersectPlane(this.dragPlane, this.hitPoint)) return;
+    this.hitPoint.y = Math.max(0.05, this.hitPoint.y);
+    this.clothTarget.copy(this.hitPoint);
+    // Advance anchor gently behind target so sustained pulls carry fabric fluidly through space.
+    this.clothAnchor.lerp(this.clothTarget, 0.22);
+    this.syncClothTugGizmo();
+    setClothGrab({
+      anchor: [this.clothAnchor.x, this.clothAnchor.y, this.clothAnchor.z],
+      target: [this.clothTarget.x, this.clothTarget.y, this.clothTarget.z],
+      radius: this.clothRadius,
+      strength: 0.92,
+    });
+  }
+
+  /** Releases the grabbed fabric back to gravity, elasticity, and wind. */
+  endClothTug(): void {
+    if (!this.clothTugActive) return;
+    this.clothTugActive = false;
+    this.clothTugSphere.visible = false;
+    this.clothTugLine.visible = false;
+    setClothGrab(null);
+  }
+
+  private syncClothTugGizmo(): void {
+    this.clothTugSphere.position.copy(this.clothTarget);
+    this.clothTugSphere.visible = this.clothTugActive;
+    this.clothTugLinePos[0] = this.clothAnchor.x;
+    this.clothTugLinePos[1] = this.clothAnchor.y;
+    this.clothTugLinePos[2] = this.clothAnchor.z;
+    this.clothTugLinePos[3] = this.clothTarget.x;
+    this.clothTugLinePos[4] = this.clothTarget.y;
+    this.clothTugLinePos[5] = this.clothTarget.z;
+    (this.clothTugLine.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    this.clothTugLine.visible = this.clothTugActive;
+  }
+
   dispose(): void {
+    this.endClothTug();
     for (const mesh of this.handleMeshes.values()) {
       (mesh.material as THREE.Material).dispose();
     }
     const first = this.handleMeshes.values().next().value as THREE.Mesh | undefined;
     first?.geometry.dispose();
+    (this.clothTugSphere.material as THREE.Material).dispose();
+    this.clothTugLine.geometry.dispose();
+    (this.clothTugLine.material as THREE.Material).dispose();
     this.handleMeshes.clear();
   }
 }

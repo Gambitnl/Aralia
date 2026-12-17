@@ -24,6 +24,7 @@ import React from 'react';
 import type { LoadedChunk } from '@/systems/world3d/types';
 /** Chunks within this Chebyshev radius of the player's chunk grow grass. */
 export declare const GRASS_CHUNK_RADIUS = 1;
+export declare const GrassWindDriver: React.FC;
 export declare const GrassLayer: React.FC<{
     chunk: LoadedChunk;
     anchor: {

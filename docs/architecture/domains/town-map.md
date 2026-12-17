@@ -1,5 +1,31 @@
 # Town Map
 
+## Village river connections
+
+Verified: 2026-12-13 for this section only.
+
+GG-704. After placing streets and civic sites, fresh canonical lane villages on revisions 2 and 5 check the resident street graph for separated banks. A village with a bridge keeps its existing crossing. Otherwise, `bankConnection.ts` considers nearby street ends in different components across a single river crossing. It tries short, nearly perpendicular spans first, then parallel diversions that leave clearance for plots and docks. It can decline all candidates. A successful connection appends one street and one civic deck. The raw regional roads, existing plot order and observed town sources stay unchanged.
+
+The ground loader measures both banks and requests a sloped deck and landings through `proposeBridgeApproachProfile`. If construction exceeds the profile limits, the existing deck fitting rules apply. Walkability on such terrain needs separate verification. The Saracos fixture in `bridge/__tests__/saracosBridge.test.ts` routes between both road ends with straight fallback disabled and walks the resident path both ways over the clipped deck geometry.
+
+In `World3DScene.tsx`, `DeckPiece` renders both faces and casts shadows from the back faces. On a WebGPU reload the implicit double-sided shadow pass could leave a bridge visible only in reflections. Checking the saved map or the presence of the mesh alone missed that failure.
+
+The save records the source streets, decks and building parts. `sampleGroundChunk` fits the visible crossing without rewriting that source. `bridgeLandingRoads` matches the through street to its two banks, trims coincident regional road ends and eases an offset street into the landing where space permits. The other bank can meet a parallel street at a T. The final paving and verge triangles are clipped against the landing footprint. The arched span carries paving, a soffit and parapets along the same height profile. The Saracos test checks the final meshes as well as both walking directions.
+
+The civic dock remains in the plan. For docks near a village crossing, the chunk omits a deck whose tip lacks a river surface, has less than 0.6 m of water below it or sits outside the interval from just above water to 0.8 m above. The shortened dock at Saracos fails this test. This is a placement check only. No vessel route, mooring or bridge clearance is certified.
+
+On sloping ground, the visible foundation and corner supports reach below the lower of the local grid and the terrain triangles at the walls. The exterior batch extends the walls to the ceiling height where it omits the top slab. Door openings, room parts, roof history and floor heights stay unchanged. The river and dry land share the same terrain triangles. The lake terrain refinement pass also samples the river corridor, including both banks. A live reach supplies wet shading on those same indices. The simulation grid supplies flow data and the water surface. The overlap experiment failed at the low 265 degree view in Saracos and was removed. Paving and verge meshes use the same height and blend functions as the refined bank so the coarser original road cannot dip below the new ground.
+
+For map inspection, MapControls multiplies each pan by its eye-to-target distance. FreeRoamCameraController compensates below 8 m with a maximum fivefold multiplier. This changes drag distance only. The camera can still enter the terrain when a low pan crosses rising ground.
+
+## Living World century replay
+
+Verified: 2026-12-13 for this section only.
+
+Open `/Aralia/?phase=livingworld&century=1` or follow the century link from Living World. [The founding recipe](../../../src/components/Worldforge/century/history.ts) shares the preview roster, family and role generators. The replay uses burg 1 on a synthetic temperate cell with seed 7777 and layout input 2,000. Only named people count in the census. It seeds shops from the roster and extension candidates from the original blueprints. No save or atlas registration is required.
+
+[The replay](../../../src/components/Worldforge/century/VillageCentury.tsx) keeps the founding state and 100 year-end snapshots in memory. Each call to `advanceTown` rolls 365 individual days. Recording new event IDs at every boundary preserves the full story beyond the six-year registry window. Person lookup uses the last available record by occupant ID up to the selected year. Highlights group entries by kind, while All preserves event order. Plot colours show residence or recorded vacancy and ruin on the founding footprints. Gold dots identify open shops. Physical expansions, street growth and individual movement are outside this map.
+
 ## Ordinary cellar samples require lined construction
 
 The wall-seam correction is implemented through the existing source-version system as explicit town layout revision 5, `JOINED_WALL_TOWN_LAYOUT_REVISION`. It generates revision-2 town facts plus `walls.runPolicy: closed-seam-v2`. The normalized-to-feet transform and existing artifact adapter retain that policy; the ground bridge uses it for town and bailey wall runs. Revisions 1–4, omitted policies, observed sources without this field, the historical-recovery candidate list and current default revision 2 keep the original traversal. Unknown runtime policies refuse. No save migration, observed-source resealing, household reroll or normal-game default adoption is authorized by this candidate. Source handoff 18165 releases all product leases after the checked wave. The six production paths are groundChunkLoader.ts, wallGateRuns.ts, townLayoutRevision.ts, townEngine.ts, canonicalTown.ts and townPlanAdapter.ts; their ordered path/hash/EOL manifest digest is a1d81e375a7a8c97cfc63443f2bbddbac2c48a78618df09aea690d57332609b5. The ignored qualified-cut.json records exact per-path hashes and bounded receipts; it is not a replacement for the source/tests or these canonical records.

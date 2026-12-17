@@ -2,7 +2,7 @@
  * or merely because its position was selected as a walking destination. */
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { sameAvatarFootfall, furnishingReachError, type FurnishingPick } from '../groundFurnishingInteraction';
+import { sameAvatarFootfall, furnishingReachError, furnishingFootfallTrace, type FurnishingPick } from '../groundFurnishingInteraction';
 import type { BlueprintPlan } from '../../../systems/worldforge/interior/blueprintTypes';
 import { buildInteriorParts } from '../../../systems/worldforge/bridge/interiorParts';
 import { generateBuilding } from '../../../systems/worldforge/interior/generateBuilding';
@@ -96,4 +96,16 @@ describe('same admitted avatar footfall',()=>{
   expect(sameAvatarFootfall({...at,yawRad:NaN},{...at,yawRad:NaN})).toBe(false);
   expect(sameAvatarFootfall({...at,xM:Infinity},at)).toBe(false);
  });
+});
+
+
+it('classifies furnishing trace timing without returning a player position or changing the freshness limit', () => {
+  const ground = {}, pose = { xM: 1, yM: 2, zM: 3 };
+  const actual = { ground, at: 100, pose };
+  expect(furnishingFootfallTrace(null,ground,150)).toEqual({kind:'missing'});
+  expect(furnishingFootfallTrace(actual,{},150)).toEqual({kind:'source-mismatch',ageMs:50});
+  expect(furnishingFootfallTrace(actual,ground,599.5)).toEqual({kind:'fresh',ageMs:500});
+  expect(furnishingFootfallTrace(actual,ground,600)).toEqual({kind:'stale',ageMs:500});
+  expect(furnishingFootfallTrace({...actual,pose:{...pose,yM:NaN}},ground,150)).toEqual({kind:'nonfinite',ageMs:50});
+  expect(actual).toEqual({ground,at:100,pose:{xM:1,yM:2,zM:3}});
 });

@@ -20,6 +20,7 @@
 
 import React,{useRef,useState,useEffect,useMemo,useContext} from 'react';
 import {useFrame} from '@react-three/fiber';
+import {beginWorld3DWork,endWorld3DWork} from '@/devtools/perf/world3dLivePerf';
 import type {GroundWorld} from '@/systems/worldforge/bridge/groundChunkLoader';
 import type {SceneOrigin} from '@/systems/world3d/sceneOrigin';
 import type {GroundWalkSurfaces} from './groundBuildingMotion';
@@ -71,6 +72,8 @@ function Follower({member,index,...props}:Omit<Props,'members'>&{member:PartyCom
  const initialized=useRef(member.canFollow);
  useEffect(()=>{blocked.current=false;yieldRoute.current={};},[props.ground,props.openDoors]);
  useFrame(({clock},delta)=>{
+  const _partyT0=beginWorld3DWork();
+  try {
   frameTime.current=clock.elapsedTime;
   const leader=props.leader.current;if(!leader||props.paused){target.current=null;return;}
   const near=Math.hypot(leader.xM-feet.current.xM,leader.zM-feet.current.zM,leader.yM-feet.current.yM)<=3;
@@ -116,6 +119,9 @@ function Follower({member,index,...props}:Omit<Props,'members'>&{member:PartyCom
   }
   yieldRoute.current={};yieldGoal.current=null;
   target.current=blocked.current?null:trailGoal;
+  } finally {
+   endWorld3DWork('gameplay: party actors',_partyT0);
+  }
  },-.7);
  return <PlayerAvatar character={member.character} recipe={recipe}
   actorId={member.character.id} trackCamera={false} routeTarget={target}

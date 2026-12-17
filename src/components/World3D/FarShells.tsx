@@ -9,10 +9,27 @@
  * and fog treat near and far ground as one surface. Both meshes ignore
  * raycasting so ground picking and click-to-move never hit the backdrop.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 13/12/2026, 17:26:09
+ * Dependents: components/World3D/World3DScene.tsx
+ * Imports: 6 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import React, { useMemo } from 'react';
 import * as THREE from 'three';
 import type { GroundWorld } from '@/systems/worldforge/bridge/groundChunkLoader';
-import type { FarShellGrid } from '@/systems/worldforge/bridge/farShells';
+import { horizonDrawingGrid, type FarShellGrid } from '@/systems/worldforge/bridge/farShells';
 import type { SceneOrigin } from '@/systems/world3d/sceneOrigin';
 import { isWebGpuWorldEnabled } from './webgpuWorldFlag';
 import { getGroundDetailTexture, getGroundNormalTexture } from './terrain/groundDetailTexture';
@@ -133,15 +150,16 @@ const ShellMesh: React.FC<{ grid: FarShellGrid; origin: SceneOrigin; groundLook?
 export const FarShells: React.FC<{
   ground: GroundWorld | null | undefined;
   sceneOrigin: SceneOrigin;
-}> = ({ ground, sceneOrigin }) => {
+}> = React.memo(({ ground, sceneOrigin }) => {
   const shells = ground?.farShells;
+  const horizon = useMemo(() => shells ? horizonDrawingGrid(shells) : null, [shells]);
   if (!shells) return null;
   return (
     <>
       <ShellMesh grid={shells.region} origin={sceneOrigin} groundLook />
-      {shells.horizon && <ShellMesh grid={shells.horizon} origin={sceneOrigin} />}
+      {horizon && <ShellMesh grid={horizon} origin={sceneOrigin} />}
     </>
   );
-};
+});
 
 export default FarShells;

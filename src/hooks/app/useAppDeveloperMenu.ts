@@ -72,7 +72,7 @@ export function useAppDeveloperMenu(
             // Load the procedural companion generator only for this dev action.
             // It pulls in character, NPC, and local-AI helpers that the main menu
             // does not need during normal startup.
-            const { generateCompanion } =
+            const { generateCompanion, generateSkeleton } =
               await import("../../services/CompanionGenerator");
             const newParty: PlayerCharacter[] = [];
             // Generate a party of 3 for now
@@ -83,7 +83,8 @@ export function useAppDeveloperMenu(
             ];
 
             for (const config of configs) {
-              const companion = await generateCompanion(config);
+              // Fall back to deterministic named skeleton when Ollama/AI is offline.
+              const companion = (await generateCompanion(config)) ?? generateSkeleton(config);
               if (companion) {
                 newParty.push(companion);
               }

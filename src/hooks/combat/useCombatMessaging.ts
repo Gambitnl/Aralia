@@ -20,7 +20,18 @@ import * as messageFactory from '../../utils/combat/messageFactory';
 // means no toast surface to dispatch to, which is not an error.
 import { useOptionalGameState } from '../../state/GameContext';
 
-export function useCombatMessaging(): UseCombatMessagingReturn {
+/**
+ * Optional channel consumers for non-log combat channels (CMB-GAP-004/005).
+ * Every callback is optional so existing callers of `useCombatMessaging()` keep
+ * working unchanged while VFX and audio surfaces can subscribe cleanly.
+ */
+export interface UseCombatMessagingOptions {
+  onVisualEffect?: (draft: messageFactory.CombatVisualEffectDraft) => void;
+  onAudioCue?: (draft: messageFactory.CombatAudioCueDraft) => void;
+}
+
+export function useCombatMessaging(options: UseCombatMessagingOptions = {}): UseCombatMessagingReturn {
+  const { onVisualEffect, onAudioCue } = options;
   // Toast surface for the NOTIFICATION channel (CMB-GAP-004/005). May be null.
   const gameState = useOptionalGameState();
   const dispatch = gameState?.dispatch;
@@ -80,7 +91,30 @@ export function useCombatMessaging(): UseCombatMessagingReturn {
         dispatch({ type: 'ADD_NOTIFICATION', payload: draft });
       }
     }
-  }, [config.maxLogEntries, config.enableNotifications, dispatch]);
+
+    // Forward VISUAL_EFFECT and AUDIO_CUE channel payloads to registered UI/audio
+    // consumers when those channels are enabled in the messaging config (CMB-GAP-004/005).
+    if (onVisualEffect && config.enableVisualEffects) {
+      const vfxDraft = messageFactory.toVisualEffectDraft(newMessage);
+      if (vfxDraft) {
+        onVisualEffect(vfxDraft);
+      }
+    }
+    if (onAudioCue && config.enableAudioCues) {
+      const audioDraft = messageFactory.toAudioCueDraft(newMessage);
+      if (audioDraft) {
+        onAudioCue(audioDraft);
+      }
+    }
+  }, [
+    config.maxLogEntries,
+    config.enableNotifications,
+    config.enableVisualEffects,
+    config.enableAudioCues,
+    dispatch,
+    onVisualEffect,
+    onAudioCue,
+  ]);
 
   const removeMessage = useCallback((messageId: string) => {
     setMessages(prev => prev.filter(msg => msg.id !== messageId));

@@ -37,10 +37,12 @@ import {
 import {
     bakedToonNodeMaterial,
     blobShadowNodeMaterial,
+    litDoubleSidedClothNodeMaterial,
     outlineNodeMaterial,
     DEATH_FADE_UNIFORM_KEY,
     CONDITION_TINT_UNIFORM_KEY,
     CONDITION_TINT_STRENGTH_UNIFORM_KEY,
+    SKIN_VEIN_STRENGTH_UNIFORM_KEY,
     type BakedEntityLight,
     type OutlineNodeParams,
 } from './toonNodes';
@@ -140,6 +142,15 @@ function rebuildOne(
         return next;
     }
 
+    // World3D double-sided cloth requests real scene lighting rather than baked BattleMap sunlight.
+    if (material instanceof MeshToonMaterial && material.userData?.useLitClothNode === true) {
+        const next = litDoubleSidedClothNodeMaterial(material);
+        rebuilt.set(material, next);
+        material.dispose();
+        result.toons += 1;
+        return next;
+    }
+
     // A toon body compiles fine on the node path but needs lights it will not
     // get. Identified by the three class rather than by name: unlike
     // ShaderMaterial, MeshToonMaterial is unambiguous.
@@ -233,6 +244,39 @@ export function setEntityConditionTint(
                 colorNode.value.setHex(tintColor);
             }
             strengthNode.value = amount;
+            applied += 1;
+        }
+    });
+    return applied;
+}
+
+/**
+ * Drive the skin-only Poisoned vein overlay on baked toon materials that were
+ * built from a skin-tagged source material (agora-0519.53).
+ *
+ * Materials without the vein uniform (armor, gear, eyes, ink, blob shadow)
+ * are skipped, so the cue never leaks onto equipment. The caller supplies the
+ * shared recipe's strength from `skinVeins.ts` (0 clears it on expiry/death).
+ *
+ * @param root - The group returned by `assembleEntity`, already swapped.
+ * @param strength - 0 = off, 1 = full recipe strength.
+ * @returns How many skin materials the cue was applied to.
+ */
+export function setEntitySkinVeins(root: Object3D, strength: number): number {
+    const amount = Math.max(0, Math.min(1, strength));
+    let applied = 0;
+    const seen = new Set<Material>();
+    root.traverse((object) => {
+        if (!(object instanceof Mesh)) return;
+        const materials = Array.isArray(object.material) ? object.material : [object.material];
+        for (const material of materials) {
+            if (!material || seen.has(material)) continue;
+            seen.add(material);
+            const node = (material.userData as Record<string, unknown> | undefined)?.[
+                SKIN_VEIN_STRENGTH_UNIFORM_KEY
+            ] as { value?: number } | undefined;
+            if (!node || typeof node.value !== 'number') continue;
+            node.value = amount;
             applied += 1;
         }
     });

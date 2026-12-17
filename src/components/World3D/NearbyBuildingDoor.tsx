@@ -27,6 +27,7 @@ import {doorPartForState,siteDoorKey,siteOrientationFromQuad,worldOffsetToSiteLo
 import {groundSurfaceYM} from './terrain/groundSurfaceYM';
 import {GroundFurnishingContext} from './GroundFurnishingContext';
 import type {AvatarFootfall,FurnishingPick} from './groundFurnishingInteraction';
+import {beginWorld3DWork,endWorld3DWork} from '@/devtools/perf/world3dLivePerf';
 
 type Candidate={id:string;name:string;pick:FurnishingPick};
 export type NearbyBuildingDoorAction={id:string;name:string;open:boolean;users:readonly string[];activate:()=>void;reviewEntrance?:()=>void};
@@ -39,7 +40,7 @@ export function mountedBuildingDoors(ground:GroundWorld|null,loaded:LoadedChunk[
   return ground.buildings.flatMap(building=>{
     if(!mounted.has(building.id)||!/^wf-plot-\d+-\d+$/.test(building.id)||building.cornersM.length<4)return [];
     const orientation=siteOrientationFromQuad(building.cornersM);
-    const transform={groupX:building.xM,groupZ:building.zM,surfaceY:groundSurfaceYM(ground,building.xM,building.zM),...orientation};
+    const transform={groupX:building.xM,groupZ:building.zM,surfaceY:(building.waterfront?.baseY ?? groundSurfaceYM(ground,building.xM,building.zM)),...orientation};
     return building.parts.filter(part=>part.door&&part.w>0&&part.d>0&&part.h>0).map(part=>({
       id:siteDoorKey(building.id,part),name:building.name||'Building entrance',pick:{siteId:building.id,part,transform},
     }));
@@ -76,6 +77,8 @@ export function NearbyBuildingDoor({ground,loaded,readFootfall,enabled,onChange}
   const alive=useRef(true),last=useRef(''),elapsed=useRef(.1);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;onChange?.(null);};},[onChange]);
   useFrame((_,delta)=>{
+    const _doorT0=beginWorld3DWork();
+    try {
     elapsed.current+=delta;if(elapsed.current<.1)return;elapsed.current=0;
     const c=current.current;
     const doors=c.context?.doors?.read();
@@ -102,6 +105,9 @@ export function NearbyBuildingDoor({ground,loaded,readFootfall,enabled,onChange}
       const now=nearestBuildingDoor(live.candidates,live.readFootfall(),live.context.doors?.read().openDoors??CLOSED);
       if(now?.candidate.id===id)live.context.onReviewEntrance(now.candidate.pick);
     }:undefined});
+    } finally {
+      endWorld3DWork('gameplay: nearby probes',_doorT0);
+    }
   });
   return null;
 }

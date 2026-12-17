@@ -1715,7 +1715,16 @@
         "built": "2026-07-03"
       },
       "tier": "strategic",
-      "updated": "2026-07-03"
+      "updated": "2026-12-13",
+      "features": [
+        {
+          "title": "Watch one village through a century",
+          "status": "done",
+          "link": "docs/architecture/domains/town-map.md",
+          "status_note": "Living World demo at ?phase=livingworld&century=1. Seed 7777, 101 annual snapshots and 2,215 events reproduced twice. Browser replay, seeking, homes and resident history checked. Housing pressure remains open in GF-G128.",
+          "verified": "2026-12-13"
+        }
+      ]
     },
     {
       "id": "npc-lives",
@@ -5298,8 +5307,8 @@
         {
           "title": "W03 Town social and quests",
           "status": "active",
-          "link": "docs/superpowers/specs/2026-07-14-absorbed-game-systems-audit.md",
-          "status_note": "P1 (agora-95d9.1) is its core: NPC quest offers, quest generator, XP/level-up rewards. W04/W06/W05 queued next."
+          "link": "docs/architecture/domains/puzzles-quests-rituals.md",
+          "status_note": "Resident trouble dialogue already offers contextual help through OFFER_QUEST; the journal displays available and active quests, and the reducer grants authored rewards (gold/items/reputation/XP). Keep that route. Still needed: a normal source for the separate authored NPC quest-offer bridge, broader quest templates, and fresh normal-play proof of an NPC quest through reward/level-up (agora-95d9.1). W04/W06/W05 remain queued."
         },
         {
           "title": "W04 Combat and tactical play",
@@ -5310,14 +5319,14 @@
         {
           "title": "W05 Character mechanics and progression",
           "status": "specced",
-          "link": "docs/superpowers/specs/2026-07-14-absorbed-game-systems-audit.md",
-          "status_note": "Queued after W06 (L4-5 power spike + reaction-interrupt engine, agora-95d9.2)."
+          "link": "docs/architecture/domains/character-sheet.md",
+          "status_note": "Queued after W06 (agora-95d9.2). Class and spell-slot progression, Shield before damage, and a Counterspell casting interruption path already exist. Remaining: confirm class coverage and a normal level 3-to-5 journey with Extra Attack, a third-level spell, Shield and Counterspell. Source and fixture coverage are not natural-play proof."
         },
         {
           "title": "W06 Items economy and crafting",
           "status": "specced",
-          "link": "docs/superpowers/specs/2026-07-14-absorbed-game-systems-audit.md",
-          "status_note": "Queued after W04 (loot that matters, agora-95d9.4)."
+          "link": "docs/architecture/domains/items-trade-inventory.md",
+          "status_note": "Queued after W04 (agora-95d9.4). Combat loot already scales gold by enemy challenge; item drops still use monster tags and a generic roll. The level-appropriate encounter and quest reward tables and proof are not yet established."
         },
         {
           "title": "W07 Factions crime and faith",

@@ -1,9 +1,32 @@
 /** Exercise actual crossing, accepted-foot escape and geometry-checked yielding. */
-import {describe,it,expect} from 'vitest';
+import {describe,it,expect,vi} from 'vitest';
 import {clipActorStep,yieldActorStep,canActorTurn,actorCourtesySpace,actorSpaceOverlaps,type ActorBody,type ActorPoint} from '../actorPersonalSpace';
 const p=(xM:number,zM=0,yM=0):ActorPoint=>({xM,zM,yM});
 const body=(xM:number,zM=0,yM=0):ActorBody=>({...p(xM,zM,yM),radiusM:.3,heightM:1.8});
 describe('visible actor personal space',()=>{
+ it('avoids box construction for remote pairs while preserving exact swept and standing results',()=>{
+  const moving:ActorBody={...body(0),footprint:{minXM:-.2,maxXM:.2,minZM:-.2,maxZM:.2,yawRad:0}};
+  const remote=new Map(Array.from({length:48},(_,i)=>['far:'+i,{...moving,xM:-100-i,zM:100+i}] as const));
+  // Feet alone miss this asymmetric, rotated measured object. Its far-off
+  // center projects exactly onto the middle of the requested walk.
+  const obstacle:ActorBody={...body(2,5),marginM:.2,footprint:{minXM:4,maxXM:6,minZM:-.2,maxZM:.2,yawRad:Math.PI/2}};
+  const near=new Map([['obstacle',obstacle]]);
+  const end=p(4);
+  const known=clipActorStep(moving,end,'resident',moving,near);
+  expect(known.blocked).toBe(true);
+  expect(known.xM).toBeLessThan(2);
+  expect(actorSpaceOverlaps(p(2),'resident',moving,near)).toBe(true);
+  const computeAxis=vi.spyOn(Math,'cos');
+  try{
+   expect(clipActorStep(moving,end,'resident',moving,remote)).toEqual({...end,blocked:false});
+   expect(actorSpaceOverlaps(moving,'resident',moving,remote)).toBe(false);
+   expect(computeAxis.mock.calls.length).toBe(0);
+   const mixed=new Map([...remote,...near]);
+   expect(clipActorStep(moving,end,'resident',moving,mixed)).toEqual(known);
+   expect(actorSpaceOverlaps(p(2),'resident',moving,mixed)).toBe(true);
+   expect(computeAxis.mock.calls.length).toBe(4);
+  }finally{computeAxis.mockRestore();}
+ });
  it('cannot tunnel through a resident even when the requested end is clear',()=>{
   const r=clipActorStep(p(0),p(4),'player',body(0),new Map([['rosa',body(2)]]));
   expect(r.blocked).toBe(true);expect(r.xM).toBeGreaterThan(1.39);expect(r.xM).toBeLessThan(1.401);

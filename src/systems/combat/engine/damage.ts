@@ -28,6 +28,7 @@
 // @dependencies-end
 
 import { CombatCharacter } from '../../../types/combat';
+import { CombatEventClass } from '../../../types/combatMessages';
 import { generateId, calculateDamageWithDefense } from '../../../utils/combat';
 import { rollDice } from '../../../systems/dice/rollers';
 import { checkConcentration } from '../../../utils/character';
@@ -109,6 +110,9 @@ export function resolveDamage(
         id: generateId(),
         timestamp: Date.now(),
         type: 'damage',
+        // CMB-GAP-003: stamp the typed event class directly so the message adapter
+        // does not need to fall back to string-matching on the log sentence.
+        eventClass: isDeath ? CombatEventClass.KILL : CombatEventClass.DAMAGE,
         // CMB-GAP-002: defense tags are appended to the text so the legacy
         // (non-rich) log still renders "[Resisted: Fire (-50%)]" pills via
         // the existing tokenizer. The suffix is empty when no defense
@@ -163,6 +167,8 @@ export function resolveDamage(
             id: generateId(),
             timestamp: Date.now(),
             type: 'status',
+            // CMB-GAP-003: maintaining concentration is a successful resist; failing breaks the spell.
+            eventClass: check.success ? CombatEventClass.STATUS_RESIST : CombatEventClass.STATUS_EXPIRE,
             message: check.success
                 ? `${character.name} maintains concentration (${check.roll} vs DC ${check.dc})`
                 : `${character.name} fails concentration save (${check.roll} vs DC ${check.dc})`,

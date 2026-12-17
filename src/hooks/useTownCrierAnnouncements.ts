@@ -45,6 +45,7 @@ import { selectTownNews, townNewsContext } from '../systems/worldforge/townsim/t
 import { getBridgeAtlas } from '../systems/worldforge/bridge/legacySubmapBridge';
 import { getCanonicalTownPersonality } from '../systems/worldforge/town/canonicalTown';
 import type { TownLayoutRevision } from '../systems/worldforge/town/townLayoutRevision';
+import { isDocumentHidden } from './ambientTownThrottle';
 
 // ============================================================================
 // Constants
@@ -117,6 +118,7 @@ export const useTownCrierAnnouncements = (
 
   useEffect(() => {
     const proclaim = () => {
+      if (isDocumentHidden()) return;
       const state = gameStateRef.current;
       if (state.phase !== GamePhase.PLAYING || !(state.gameTime instanceof Date)
         || !Number.isFinite(state.gameTime.getTime()) || !Number.isSafeInteger(state.worldSeed)) return;

@@ -100,7 +100,7 @@ function endpointApproach(context:ResidentStreetMotionContext,street:Street) {
   if(building.cornersM.length<4)continue;
   const orientation=siteOrientationFromQuad(building.cornersM),c=Math.cos(orientation.rotationY),s=Math.sin(orientation.rotationY);
   const transform={groupX:building.xM,groupZ:building.zM,rotationY:orientation.rotationY,doorZSign:orientation.doorZSign,
-   surfaceY:groundSurfaceYM(context.ground,building.xM,building.zM)};
+   surfaceY:(building.waterfront?.baseY ?? groundSurfaceYM(context.ground,building.xM,building.zM))};
   for(const part of building.parts){
    if(!part.door||part.door.privateRoomId!==undefined)continue;
    const offset=sitePartLocalOffset(part,orientation.doorZSign),x=building.xM+offset.x*c+offset.z*s,z=building.zM-offset.x*s+offset.z*c;

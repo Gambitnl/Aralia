@@ -8,6 +8,30 @@ The battle map's tree fidelity (EzTree, MIT, seedable - survey confirmed still b
 ## Open
 - License verification on the grass repo before any code adoption.
 - LOD strategy: hero trees near, instanced impostors far.
+  - **Surveyed 2026-12-13; not adopted.** `SamG-Coder/ProcThreeTree` (TreeGen Studio,
+    MIT, Three.js) is the closest public match found for this item and for wind.
+    The reusable parts are its `src/impostor.js` (camera-relative far-plant
+    stand-ins), `src/lod.js`, `src/wind.js` and `src/skin-motion.js`. Its studio
+    render path (`createForest` / `assembleForest`, meshlets, buffers, the
+    path-traced preview) is NOT reusable here: it wants to own the whole forest
+    draw, while this world streams chunks and batches field-wide through
+    `VegetationTreeField.tsx`. The package is not published on npm, so any trial
+    vendors the source the way `vendor/ez-tree` already is. Tracked as GG-703.
+  - **Per-tree screen-height selector landed 2026-12-13.**
+    `src/systems/worldforge/vegetation/treeScreenLod.ts` ports the reference's
+    hysteresis walk (`selectTreeScreenLod`) and its threshold plan (near 58% of
+    viewport height scaled by `(tris / 100000)^0.22`, far 6%, 8% band). Only one
+    mesh level exists, so the only switch that does anything is the floor: below
+    1.5% of viewport height a tree is not drawn. `VegetationTreeField` rebuilds
+    the mask when the camera crosses a 64 m square, and `treeDrawGroups` turns it
+    into explicit index lists, so the main pass and the river mirror both drop
+    those instances. Reduced meshes and impostors are still missing geometry:
+    raise `meshLevels` in the plan when one exists, and the intermediate
+    thresholds are already planned for it.
+    Evidence: 27 focused tests (`treeScreenLod` 20, `treeDrawGroups` 7) and a
+    scoped typecheck on the four touched files. NOT verified in a rendered
+    world: the `?phase=world3d&groundMode=1` harness answered 502 from its
+    backing service on 2026-12-13, so no frame was viewed.
 - Chunk-streaming integration (vegetation per chunk, deterministic per cell).
 
 ## Drift found 2026-07-27: the ez-tree decision above never shipped

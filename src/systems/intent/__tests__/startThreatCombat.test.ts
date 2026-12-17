@@ -1,7 +1,7 @@
 /**
  * startThreatCombat: the one path from a threat roster into a battle (C14,
  * agora-9ed9.14). Pins the location-authority rule: without a ready projection
- * of a real GroundWorld the encounter launches WITHOUT a map, never on made-up
+ * of a real GroundWorld the encounter stays in dialogue, never on made-up
  * terrain, and a ready projection is recorded into world history first.
  *
  * Exercises: src/systems/intent/startThreatCombat.ts
@@ -62,18 +62,18 @@ describe('startThreatCombat', () => {
       ...overrides,
     });
 
-  it('launches mapless, without projecting, when the threat has no battlefield source', async () => {
-    await run({ threat: threat(false) });
+  it('refuses before leaving dialogue if the threat has no battlefield source', async () => {
+    await expect(run({ threat: threat(false) })).rejects.toThrow(/no canonical battlefield source/i);
     expect(prepareOpeningEncounter).not.toHaveBeenCalled();
-    expect(startEncounter).toHaveBeenCalledWith(dispatch, { monsters: banditMonsters });
+    expect(startEncounter).not.toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
   });
 
-  it('launches mapless and records nothing when the projection is not ready', async () => {
-    prepareOpeningEncounter.mockResolvedValue({ status: 'rejected', detail: 'outside the world' });
-    await run();
+  it('refuses and records nothing when a mounted ground has no ready crop', async () => {
+    prepareOpeningEncounter.mockResolvedValue({ status: 'unavailable', detail: 'The tactical extractor is not ready.' });
+    await expect(run()).rejects.toThrow(/still preparing the battlefield/i);
     expect(prepareOpeningEncounter).toHaveBeenCalledWith({ source, enemies: threat().enemies });
-    expect(startEncounter).toHaveBeenCalledWith(dispatch, { monsters: banditMonsters });
+    expect(startEncounter).not.toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
   });
 
@@ -93,23 +93,22 @@ describe('startThreatCombat', () => {
     expect(dispatch.mock.invocationCallOrder[0]).toBeLessThan(startEncounter.mock.invocationCallOrder[0]);
   });
 
-  it('mounts the GroundWorld first when none is live, and still projects after a mount timeout', async () => {
+  it('does not project or leave dialogue after a GroundWorld mount timeout', async () => {
     session.mounted = false;
     session.awaitResult = false;
     const ensureGroundMounted = vi.fn();
-    prepareOpeningEncounter.mockResolvedValue({ status: 'no-provider' });
-    await run({ ensureGroundMounted });
+    await expect(run({ ensureGroundMounted })).rejects.toThrow(/still preparing the battlefield/i);
 
     expect(ensureGroundMounted).toHaveBeenCalledTimes(1);
     expect(session.awaitCalls).toEqual([GROUND_MOUNT_TIMEOUT_MS]);
-    expect(prepareOpeningEncounter).toHaveBeenCalledTimes(1);
-    expect(startEncounter).toHaveBeenCalledWith(dispatch, { monsters: banditMonsters });
+    expect(prepareOpeningEncounter).not.toHaveBeenCalled();
+    expect(startEncounter).not.toHaveBeenCalled();
   });
 
   it('does not wait for a mount when a GroundWorld is already live', async () => {
     const ensureGroundMounted = vi.fn();
-    prepareOpeningEncounter.mockResolvedValue({ status: 'rejected' });
-    await run({ ensureGroundMounted });
+    prepareOpeningEncounter.mockResolvedValue({ status: 'source-gap', detail: 'outside the world' });
+    await expect(run({ ensureGroundMounted })).rejects.toThrow(/outside the world/i);
     expect(ensureGroundMounted).not.toHaveBeenCalled();
     expect(session.awaitCalls).toEqual([]);
   });

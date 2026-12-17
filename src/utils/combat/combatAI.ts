@@ -34,6 +34,7 @@ import { selectRepeatedAttack } from './multiattackUtils';
 import { isAtLongRange, maxAttackRangeTiles } from './weaponRange';
 import { isRangedAttackAbility, rangedAttackPressure } from '../../systems/combat/rangedAttackPressure';
 import { hasLineOfSight } from '../spatial/lineOfSight';
+import { findPath } from '../spatial/pathfinding';
 import { TargetValidationUtils } from '../../systems/spells/targeting/TargetValidationUtils';
 import { logger } from '../core/logger';
 import {
@@ -105,6 +106,86 @@ const WEIGHTS = {
   SUMMON_PERSISTENT_BONUS: 10,
 };
 
+export type CombatAIWeights = typeof WEIGHTS;
+
+// ============================================================================
+// Allied Party Tactics Policy Layer (G31 / GG-214)
+// ============================================================================
+// Allows per-combatant or player-configured tactical policies to adjust the
+// AI's scoring weights without mutating the base WEIGHTS constant.
+// Absent or 'balanced' policy reproduces WEIGHTS bit-for-bit so all existing
+// combat behavior and tests remain unchanged.
+// ============================================================================
+export type AllyTacticsPreset = 'balanced' | 'aggressive' | 'defensive' | 'support' | 'conserve';
+
+export interface AllyTacticsPolicy {
+  /** Base preset to start from before applying explicit multiplier overrides. */
+  preset?: AllyTacticsPreset;
+  /** Multiplier for damage and kill-target scoring (default 1.0). */
+  aggression?: number;
+  /** Multiplier for healing and triage bonuses (default 1.0). */
+  healingPriority?: number;
+  /** Multiplier for protective buffs, peeling, and frontline interception (default 1.0). */
+  protectAllies?: number;
+  /** Multiplier for spell-slot overkill conservation penalty (>1 conserves slots harder, default 1.0). */
+  spellConservation?: number;
+}
+
+export const ALLY_TACTICS_PRESETS: Record<
+  AllyTacticsPreset,
+  Required<Omit<AllyTacticsPolicy, 'preset'>>
+> = {
+  balanced: { aggression: 1.0, healingPriority: 1.0, protectAllies: 1.0, spellConservation: 1.0 },
+  aggressive: { aggression: 1.5, healingPriority: 0.6, protectAllies: 0.7, spellConservation: 0.5 },
+  defensive: { aggression: 0.85, healingPriority: 1.35, protectAllies: 1.5, spellConservation: 1.2 },
+  support: { aggression: 0.65, healingPriority: 1.6, protectAllies: 1.6, spellConservation: 0.8 },
+  conserve: { aggression: 1.0, healingPriority: 1.0, protectAllies: 1.0, spellConservation: 2.5 },
+};
+
+/**
+ * Resolves a per-turn tactics preset or custom policy into a concrete weight table.
+ * Pure and deterministic: returns the base WEIGHTS reference when no override is set.
+ */
+export function resolveCombatAIWeights(
+  policy?: AllyTacticsPolicy | AllyTacticsPreset
+): CombatAIWeights {
+  if (!policy) return WEIGHTS;
+  const normalized: AllyTacticsPolicy = typeof policy === 'string' ? { preset: policy } : policy;
+  const presetKey: AllyTacticsPreset = normalized.preset ?? 'balanced';
+  const base = ALLY_TACTICS_PRESETS[presetKey] ?? ALLY_TACTICS_PRESETS.balanced;
+
+  const aggression = normalized.aggression ?? base.aggression;
+  const healingPriority = normalized.healingPriority ?? base.healingPriority;
+  const protectAllies = normalized.protectAllies ?? base.protectAllies;
+  const spellConservation = normalized.spellConservation ?? base.spellConservation;
+
+  if (
+    aggression === 1.0 &&
+    healingPriority === 1.0 &&
+    protectAllies === 1.0 &&
+    spellConservation === 1.0
+  ) {
+    return WEIGHTS;
+  }
+
+  return {
+    ...WEIGHTS,
+    KILL_TARGET: WEIGHTS.KILL_TARGET * aggression,
+    DAMAGE: WEIGHTS.DAMAGE * aggression,
+    FOCUS_FIRE_BONUS: WEIGHTS.FOCUS_FIRE_BONUS * aggression,
+    AOE_MULTI_TARGET: WEIGHTS.AOE_MULTI_TARGET * aggression,
+    HEAL: WEIGHTS.HEAL * healingPriority,
+    TRIAGE_REVIVE_DOWNED: WEIGHTS.TRIAGE_REVIVE_DOWNED * healingPriority,
+    TRIAGE_CRITICAL_HEAL: WEIGHTS.TRIAGE_CRITICAL_HEAL * healingPriority,
+    TRIAGE_WOUNDED_HEAL: WEIGHTS.TRIAGE_WOUNDED_HEAL * healingPriority,
+    BUFF_PROTECT_CARRY: WEIGHTS.BUFF_PROTECT_CARRY * protectAllies,
+    EARLY_COMBAT_BUFF_BONUS: WEIGHTS.EARLY_COMBAT_BUFF_BONUS * protectAllies,
+    INTERCEPT_MELEE_THREAT_BONUS: WEIGHTS.INTERCEPT_MELEE_THREAT_BONUS * protectAllies,
+    PEEL_THREAT_BONUS: WEIGHTS.PEEL_THREAT_BONUS * protectAllies,
+    SPELL_SLOT_OVERKILL_PENALTY: WEIGHTS.SPELL_SLOT_OVERKILL_PENALTY * spellConservation,
+  };
+}
+
 // ============================================================================
 // Witness-Driven Encounter Stance (agora-f58b)
 // ============================================================================
@@ -136,6 +217,8 @@ export interface CombatTurnOptions {
   stance?: EncounterStanceInput;
   /** Live tactical lights keep nearby pressure consistent with spell/weapon execution. */
   activeLightSources?: import('../../types/combat').LightSource[];
+  /** Optional per-combatant tactics policy or preset (G31 / GG-214). */
+  tactics?: AllyTacticsPolicy | AllyTacticsPreset;
 }
 
 /**
@@ -305,7 +388,8 @@ export function evaluateSpellSlotBudget(
   caster: CombatCharacter,
   target: CombatCharacter | null,
   ability: Ability,
-  impactedEnemiesCount: number = 1
+  impactedEnemiesCount: number = 1,
+  weights: CombatAIWeights = WEIGHTS
 ): number {
   const slotLevel = ability.cost?.spellSlotLevel ?? ability.spell?.level ?? 0;
   // Cantrips (level 0) or non-spell actions don't spend spell slots
@@ -332,7 +416,7 @@ export function evaluateSpellSlotBudget(
 
     if (hasLowLevelOption) {
       // Overkill penalty scales with slot level: wasting level 3 on 4 HP foe is penalized heavily
-      return WEIGHTS.SPELL_SLOT_OVERKILL_PENALTY * (slotLevel - 1);
+      return weights.SPELL_SLOT_OVERKILL_PENALTY * (slotLevel - 1);
     }
   }
 
@@ -526,6 +610,10 @@ export function evaluateCombatTurn(
   // be told to hold spell slots or guard the back line. Tracked as GG-214.
   // A former pointer to a roadmap doc that no longer exists was removed here (GG-205).
 
+  // G31 / GG-214: resolve per-combatant tactics policy into the scoring weight table.
+  // Absent or 'balanced' returns the base WEIGHTS constant directly.
+  const weights = resolveCombatAIWeights(options.tactics);
+
   if (hasCommandSkipTurnDirective(character)) {
     // Halt and Grovel are magical control instructions, not tactical options.
     // Obey it before scoring attacks, movement, retreats, or support spells.
@@ -683,7 +771,7 @@ export function evaluateCombatTurn(
 
     // Identify targets based on ability type
     if (ability.targeting === 'self') {
-      const score = evaluateSelfAbility(character, ability);
+      const score = evaluateSelfAbility(character, ability, weights);
       possiblePlans.push({
         actionType: 'ability',
         abilityId: ability.id,
@@ -696,13 +784,13 @@ export function evaluateCombatTurn(
       // Filter by creature-type constraint (e.g. Hold Person: Humanoid only)
       const validTargets = allEnemies.filter(enemy => matchesAbilityCreatureTypes(enemy, ability.validCreatureTypes));
       for (const target of validTargets) {
-        const plan = evaluateAttackPlan(character, target, ability, mapData, reachableTiles, activeEnemies, allAllies, options.activeLightSources);
+        const plan = evaluateAttackPlan(character, target, ability, mapData, reachableTiles, activeEnemies, allAllies, options.activeLightSources, weights);
         if (plan) possiblePlans.push(plan);
       }
     } else if (ability.targeting === 'single_ally') {
       const validTargets = allAllies.filter(ally => matchesAbilityCreatureTypes(ally, ability.validCreatureTypes));
       for (const target of validTargets) {
-        const plan = evaluateSupportPlan(character, target, ability, mapData, reachableTiles);
+        const plan = evaluateSupportPlan(character, target, ability, mapData, reachableTiles, weights);
         if (plan) possiblePlans.push(plan);
       }
     } else if (ability.targeting === 'area' || resolveAreaDefinition(ability)) {
@@ -716,7 +804,8 @@ export function evaluateCombatTurn(
         mapData,
         reachableTiles,
         turnAoECache,
-        castPositionCache
+        castPositionCache,
+        weights
       );
       if (plan) possiblePlans.push(plan);
     }
@@ -729,13 +818,13 @@ export function evaluateCombatTurn(
   const safeRetreat =
     encounterStance?.stance === 'fight_to_death'
       ? null
-      : evaluateRetreatPlan(character, activeEnemies, mapData, reachableTiles);
+      : evaluateRetreatPlan(character, activeEnemies, mapData, reachableTiles, weights);
   if (safeRetreat) {
     possiblePlans.push(safeRetreat);
   }
 
   // Evaluate frontline interception to protect vulnerable backliners.
-  const interceptPlan = evaluateInterceptionPlan(character, activeAllies, activeEnemies, mapData, reachableTiles);
+  const interceptPlan = evaluateInterceptionPlan(character, activeAllies, activeEnemies, mapData, reachableTiles, weights);
   if (interceptPlan) {
     possiblePlans.push(interceptPlan);
   }
@@ -1035,7 +1124,11 @@ function canAffordIdeally(character: CombatCharacter, ability: Ability): boolean
  * - Self-preservation (healing when critical) is heavily weighted.
  * - Protective buffs (Mage Armor, Shield of Faith) are prioritized early for carriers.
  */
-function evaluateSelfAbility(caster: CombatCharacter, ability: Ability): number {
+function evaluateSelfAbility(
+  caster: CombatCharacter,
+  ability: Ability,
+  weights: CombatAIWeights = WEIGHTS
+): number {
   let score = 0;
   // If low health and ability heals, prioritize emergency survival
   const isHeal = ability.effects.some(e => e.type === 'heal');
@@ -1044,12 +1137,12 @@ function evaluateSelfAbility(caster: CombatCharacter, ability: Ability): number 
     const healAmount = ability.effects.find(e => e.type === 'heal')?.value || 0;
     // Only heal if we are missing health, score based on efficiency
     if (missingHP > 0) {
-      score += Math.min(missingHP, healAmount) * WEIGHTS.HEAL;
+      score += Math.min(missingHP, healAmount) * weights.HEAL;
       // Critical triage rescue bonus when falling below 30% HP
       if (caster.currentHP < caster.maxHP * 0.3) {
-        score += WEIGHTS.TRIAGE_CRITICAL_HEAL;
+        score += weights.TRIAGE_CRITICAL_HEAL;
       } else if (caster.currentHP < caster.maxHP * 0.5) {
-        score += WEIGHTS.TRIAGE_WOUNDED_HEAL;
+        score += weights.TRIAGE_WOUNDED_HEAL;
       }
     }
   }
@@ -1066,10 +1159,10 @@ function evaluateSelfAbility(caster: CombatCharacter, ability: Ability): number 
     }
     let buffScore = 12;
     if (isPartyCarry(caster)) {
-      buffScore += WEIGHTS.BUFF_PROTECT_CARRY;
+      buffScore += weights.BUFF_PROTECT_CARRY;
     }
     if (isAlliedCombatant(caster)) {
-      buffScore += WEIGHTS.EARLY_COMBAT_BUFF_BONUS;
+      buffScore += weights.EARLY_COMBAT_BUFF_BONUS;
     }
     score += buffScore;
   }
@@ -1097,7 +1190,8 @@ function evaluateAttackPlan(
   reachableTiles: Map<string, ReachableTilePlan>,
   activeEnemies: CombatCharacter[],
   allAllies: CombatCharacter[] = [],
-  activeLightSources: import('../../types/combat').LightSource[] = []
+  activeLightSources: import('../../types/combat').LightSource[] = [],
+  weights: CombatAIWeights = WEIGHTS
 ): AIPlan | null {
   // Score the same authored weapon that production will execute at this range.
   // Aggregate ingestion damage is a planning hint, never a synthetic attack.
@@ -1124,17 +1218,17 @@ function evaluateAttackPlan(
     // Keep the authored attack; nearby enemy pressure lowers its expected
     // value so a monster can prefer its real melee option while threatened.
     const pressured = isRangedAttackAbility(ability) && rangedAttackPressure({characters: [caster, ...activeEnemies, ...allAllies], mapData, activeLightSources}, caster, ability);
-    damageScore = damage * WEIGHTS.DAMAGE * (pressured ? 0.5 : 1);
+    damageScore = damage * weights.DAMAGE * (pressured ? 0.5 : 1);
     score += damageScore;
 
     // Kill potential
     if (target.currentHP <= damage && target.currentHP > 0) {
-      score += WEIGHTS.KILL_TARGET;
+      score += weights.KILL_TARGET;
     }
 
     // Focus fire bonus (lower HP % is better target)
     if (target.currentHP > 0) {
-      score += (1 - target.currentHP / target.maxHP) * WEIGHTS.FOCUS_FIRE_BONUS;
+      score += (1 - target.currentHP / target.maxHP) * weights.FOCUS_FIRE_BONUS;
     }
   }
 
@@ -1157,12 +1251,12 @@ function evaluateAttackPlan(
       getDistance(ally.position, target.position) <= 1.5
     );
     if (threatenedAlly) {
-      score += WEIGHTS.PEEL_THREAT_BONUS;
+      score += weights.PEEL_THREAT_BONUS;
     }
   }
 
   // Spell slot budgeting: avoid expending high-level slots on trivial foes when low-level options suffice
-  score += evaluateSpellSlotBudget(caster, target, ability, 1);
+  score += evaluateSpellSlotBudget(caster, target, ability, 1, weights);
 
   // Distance bonus when already in range (saves actions)
   score += (ability.range - dist) * 0.1;
@@ -1190,7 +1284,7 @@ function evaluateAttackPlan(
         abilityId: ability.id,
         targetPosition: target.position,
         targetCharacterIds: [target.id],
-        score: score - damageScore * (1 - WEIGHTS.LONG_RANGE_DAMAGE_FACTOR),
+        score: score - damageScore * (1 - weights.LONG_RANGE_DAMAGE_FACTOR),
         description: `Attack ${target.name} with ${ability.name} at long range (Disadvantage)`,
       }
     : null;
@@ -1205,7 +1299,7 @@ function evaluateAttackPlan(
       targetPosition: moveTile.coordinates,
       movementPath: movePlan?.path,
       movementCost: movePlan?.cost ?? moveTile.movementCost,
-      score: score + WEIGHTS.DISTANCE_PENALTY * (movePlan?.cost ?? moveTile.movementCost),
+      score: score + weights.DISTANCE_PENALTY * (movePlan?.cost ?? moveTile.movementCost),
       description: `Reposition to cast ${ability.name} on ${target.name}`,
     };
   }
@@ -1232,7 +1326,8 @@ function evaluateSupportPlan(
   target: CombatCharacter,
   ability: Ability,
   mapData: BattleMapData,
-  reachableTiles: Map<string, ReachableTilePlan>
+  reachableTiles: Map<string, ReachableTilePlan>,
+  weights: CombatAIWeights = WEIGHTS
 ): AIPlan | null {
   const dist = getDistance(caster.position, target.position);
   const moveRange = caster.actionEconomy.movement.total - caster.actionEconomy.movement.used;
@@ -1246,16 +1341,16 @@ function evaluateSupportPlan(
 
     // Triage Level 1: Reviving downed allies (0 HP with death saves) is supreme priority
     if (target.currentHP === 0 && target.deathSaves) {
-      score += WEIGHTS.TRIAGE_REVIVE_DOWNED; // 180 points: top priority
+      score += weights.TRIAGE_REVIVE_DOWNED; // 180 points: top priority
     } else if (missingHP > 0) {
-      score += Math.min(missingHP, healAmount) * WEIGHTS.HEAL;
+      score += Math.min(missingHP, healAmount) * weights.HEAL;
 
       // Triage Level 2: Critically wounded allies (<30% HP) need immediate rescue
       if (target.currentHP < target.maxHP * 0.3) {
-        score += WEIGHTS.TRIAGE_CRITICAL_HEAL; // 65 points: outscores standard cantrip attacks
+        score += weights.TRIAGE_CRITICAL_HEAL; // 65 points: outscores standard cantrip attacks
       } else if (target.currentHP < target.maxHP * 0.5) {
         // Triage Level 3: Moderately wounded allies (<50% HP)
-        score += WEIGHTS.TRIAGE_WOUNDED_HEAL; // 25 points
+        score += weights.TRIAGE_WOUNDED_HEAL; // 25 points
       }
     }
   }
@@ -1278,12 +1373,12 @@ function evaluateSupportPlan(
 
     // Bonus for protective buffs on party carries
     if (isPartyCarry(target)) {
-      buffScore += WEIGHTS.BUFF_PROTECT_CARRY;
+      buffScore += weights.BUFF_PROTECT_CARRY;
     }
 
     // Bonus for early combat application
     if (isAlliedCombatant(caster)) {
-      buffScore += WEIGHTS.EARLY_COMBAT_BUFF_BONUS;
+      buffScore += weights.EARLY_COMBAT_BUFF_BONUS;
     }
 
     score += buffScore;
@@ -1315,7 +1410,7 @@ function evaluateSupportPlan(
       targetPosition: moveTile.coordinates,
       movementPath: movePlan?.path,
       movementCost: movePlan?.cost ?? moveTile.movementCost,
-      score: score + WEIGHTS.DISTANCE_PENALTY * (movePlan?.cost ?? moveTile.movementCost),
+      score: score + weights.DISTANCE_PENALTY * (movePlan?.cost ?? moveTile.movementCost),
       description: `Advance to support ${target.name} with ${ability.name}`,
     };
   }
@@ -1350,7 +1445,8 @@ function evaluateAoEPlan(
   /** Cross-ability tile cache: keyed by (shape, size, cx, cy, castTileId). Passed from decideTurn. */
   sharedAoECache?: Map<string, Position[]>,
   /** Cross-ability cast-position cache: keyed by (range, cx, cy). Passed from decideTurn. */
-  sharedCastPosCache?: Map<string, BattleMapTile | null>
+  sharedCastPosCache?: Map<string, BattleMapTile | null>,
+  weights: CombatAIWeights = WEIGHTS
 ): AIPlan | null {
   const area = resolveAreaDefinition(ability);
   if (!area) return null;
@@ -1490,71 +1586,71 @@ function evaluateAoEPlan(
     if (damageEffect) {
       const dmgValue = damageEffect.value || 0;
       impactedActiveEnemies.forEach(enemy => {
-        score += dmgValue * WEIGHTS.DAMAGE;
-        if (enemy.currentHP <= dmgValue) score += WEIGHTS.KILL_TARGET;
-        score += (1 - enemy.currentHP / enemy.maxHP) * WEIGHTS.FOCUS_FIRE_BONUS;
+        score += dmgValue * weights.DAMAGE;
+        if (enemy.currentHP <= dmgValue) score += weights.KILL_TARGET;
+        score += (1 - enemy.currentHP / enemy.maxHP) * weights.FOCUS_FIRE_BONUS;
       });
 
       // Downed enemies hit adds minimal value if active threats exist
       impactedDownedEnemies.forEach(enemy => {
         if (activeEnemies.length > 0) {
-          score += dmgValue * WEIGHTS.DAMAGE * 0.1;
+          score += dmgValue * weights.DAMAGE * 0.1;
         } else {
-          score += dmgValue * WEIGHTS.DAMAGE;
+          score += dmgValue * weights.DAMAGE;
         }
       });
 
       if (impactedActiveEnemies.length > 1) {
-        score += (impactedActiveEnemies.length - 1) * WEIGHTS.AOE_MULTI_TARGET;
+        score += (impactedActiveEnemies.length - 1) * weights.AOE_MULTI_TARGET;
       }
 
       // Spell slot budgeting for AoE: rewards hitting 2+ enemies, penalizes overkill on single weak enemy
-      score += evaluateSpellSlotBudget(caster, null, ability, impactedActiveEnemies.length);
+      score += evaluateSpellSlotBudget(caster, null, ability, impactedActiveEnemies.length, weights);
 
       // Penalize friendly fire ONLY IF the ability does damage.
-      score += impactedActiveAllies.length * WEIGHTS.FRIENDLY_FIRE_PENALTY;
-      score += impactedDownedAllies.length * WEIGHTS.FRIENDLY_FIRE_PENALTY * 2.0; // Double penalty for hitting dying allies
+      score += impactedActiveAllies.length * weights.FRIENDLY_FIRE_PENALTY;
+      score += impactedDownedAllies.length * weights.FRIENDLY_FIRE_PENALTY * 2.0; // Double penalty for hitting dying allies
     }
 
     if (healEffect) {
       const healValue = healEffect.value || 0;
       healableActiveAllies.forEach(ally => {
         const missing = ally.maxHP - ally.currentHP;
-        score += Math.min(missing, healValue) * WEIGHTS.HEAL;
+        score += Math.min(missing, healValue) * weights.HEAL;
         if (ally.currentHP < ally.maxHP * 0.3) {
-          score += WEIGHTS.TRIAGE_CRITICAL_HEAL;
+          score += weights.TRIAGE_CRITICAL_HEAL;
         } else if (ally.currentHP < ally.maxHP * 0.5) {
-          score += WEIGHTS.TRIAGE_WOUNDED_HEAL;
+          score += weights.TRIAGE_WOUNDED_HEAL;
         }
       });
 
       // Massively boost score for healing downed allies (reviving them)
       healableDownedAllies.forEach(() => {
-        score += WEIGHTS.TRIAGE_REVIVE_DOWNED;
+        score += weights.TRIAGE_REVIVE_DOWNED;
       });
 
       const totalHealed = healableActiveAllies.length + healableDownedAllies.length;
       if (totalHealed > 1) {
-        score += (totalHealed - 1) * (WEIGHTS.AOE_MULTI_TARGET / 2);
+        score += (totalHealed - 1) * (weights.AOE_MULTI_TARGET / 2);
       }
 
       // Add a penalty for healing enemies if the spell has a healing component.
       const healedActiveEnemies = impactedActiveEnemies.filter(e => e.currentHP < e.maxHP);
       const healedDownedEnemies = impactedDownedEnemies;
       const totalHealedEnemies = healedActiveEnemies.length + healedDownedEnemies.length;
-      score += totalHealedEnemies * WEIGHTS.FRIENDLY_FIRE_PENALTY * 1.5;
+      score += totalHealedEnemies * weights.FRIENDLY_FIRE_PENALTY * 1.5;
     }
 
     // Prefer keeping some standoff distance when setting up the cast.
     const closestEnemy = getNearestEnemy({ ...caster, position: castTile.coordinates }, activeEnemies);
     if (closestEnemy) {
       const spacing = getDistance(castTile.coordinates, closestEnemy.position);
-      score += spacing * WEIGHTS.POSITIONING_BONUS;
+      score += spacing * weights.POSITIONING_BONUS;
     }
 
     // Movement tax keeps far repositioning from eclipsing immediate casts.
     const movementCost = reachableTiles.get(castTile.id)?.cost || 0;
-    score += WEIGHTS.DISTANCE_PENALTY * movementCost;
+    score += weights.DISTANCE_PENALTY * movementCost;
 
     if (!bestPlan || score > bestPlan.score) {
       const activeEnemiesCount = impactedActiveEnemies.length;
@@ -1673,6 +1769,36 @@ function planMovement(
       bestPath = path;
     }
   });
+
+  // When no reachable tile is closer in a straight line, follow an actual
+  // walkable route to the target (the same findPath router player movement
+  // uses). A concave obstacle such as a wall corner or building forces a
+  // detour that initially increases straight-line distance; without this the
+  // enemy walked into the corner and ended its turn every round forever.
+  // Only tiles already in searchTiles are selectable, so occupancy, protected
+  // tiles, terrain cost and the movement budget stay authoritative.
+  const closestTile = bestTile as BattleMapTile | null;
+  if (!closestTile || closestTile.id === startTile.id) {
+    const goalTile = mapData.tiles.get(`${targetPos.x}-${targetPos.y}`);
+    if (goalTile) {
+      const route = findPath(
+        startTile,
+        goalTile,
+        mapData,
+        {},
+        1,
+        resolveCombatantTerrainMovementPolicy(character),
+      );
+      for (const step of route) {
+        const plan = searchTiles.get(step.id);
+        if (plan) {
+          bestTile = plan.tile;
+          bestCost = plan.cost;
+          bestPath = plan.path;
+        }
+      }
+    }
+  }
 
   // If no reachable tile improves position, do not issue a move.
   if (!bestTile) {
@@ -1828,7 +1954,8 @@ function evaluateRetreatPlan(
   caster: CombatCharacter,
   enemies: CombatCharacter[],
   mapData: BattleMapData,
-  reachableTiles: Map<string, ReachableTilePlan>
+  reachableTiles: Map<string, ReachableTilePlan>,
+  weights: CombatAIWeights = WEIGHTS
 ): AIPlan | null {
   const healthPct = caster.currentHP / caster.maxHP;
   if (healthPct > 0.35) return null; // Only retreat when actually threatened.
@@ -1843,7 +1970,7 @@ function evaluateRetreatPlan(
   reachableTiles.forEach((plan) => {
     const { tile } = plan;
     const distance = getDistance(tile.coordinates, closestEnemy.position);
-    const safetyScore = distance * WEIGHTS.SAFETY_DISTANCE;
+    const safetyScore = distance * weights.SAFETY_DISTANCE;
     if (safetyScore > bestScore) {
       bestScore = safetyScore;
       safestTile = tile;
@@ -1858,7 +1985,7 @@ function evaluateRetreatPlan(
       targetPosition: retreatTile.coordinates,
       movementPath: safestPlan?.path,
       movementCost: safestPlan?.cost,
-      score: bestScore + WEIGHTS.SELF_PRESERVATION,
+      score: bestScore + weights.SELF_PRESERVATION,
       description: `Retreat to safety from ${closestEnemy.name}`,
     };
   }
@@ -1914,7 +2041,8 @@ export function evaluateInterceptionPlan(
   activeAllies: CombatCharacter[],
   activeEnemies: CombatCharacter[],
   mapData: BattleMapData,
-  reachableTiles: Map<string, ReachableTilePlan>
+  reachableTiles: Map<string, ReachableTilePlan>,
+  weights: CombatAIWeights = WEIGHTS
 ): AIPlan | null {
   if (!isAlliedCombatant(character) || !isTankOrFrontliner(character)) {
     return null;
@@ -1950,7 +2078,7 @@ export function evaluateInterceptionPlan(
         if (distToAlly >= 1 && distToEnemy < directDist && distToAlly < directDist) {
           const perpDist = getPerpendicularDistanceToLine(tile.coordinates, vulnerableAlly.position, meleeEnemy.position);
           if (perpDist <= 1.5) {
-            let score = WEIGHTS.INTERCEPT_MELEE_THREAT_BONUS - (perpDist * 8) + WEIGHTS.DISTANCE_PENALTY * cost;
+            let score = weights.INTERCEPT_MELEE_THREAT_BONUS - (perpDist * 8) + weights.DISTANCE_PENALTY * cost;
             // Closer to the threat is better for a tank to absorb attention
             if (distToEnemy <= 2) score += 8;
 

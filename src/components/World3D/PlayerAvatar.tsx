@@ -46,10 +46,13 @@ import { generateEntityBlueprint } from '@/systems/entities3d/generateEntityBlue
 import { recipeFromCharacter } from '@/systems/entities3d/recipeFromCharacter';
 import { heightM } from '@/systems/entities3d/types';
 import { assembleEntity, gameGarmentOptions } from '@/systems/entities3d/three/assembleEntity';
+import { useWildkinEntityHandle } from '@/components/entities3d/useWildkinEntityHandle';
+import { beginWorld3DWork, endWorld3DWork } from '@/devtools/perf/world3dLivePerf';
 import { isWebGpuWorldEnabled } from './webgpuWorldFlag';
 import { adaptWorldEntityForWebGpu } from './worldEntityGpu';
 import type { LocomotionState } from '@/systems/entities3d/three/gaits';
 import type { EntityRecipe } from '@/systems/entities3d/types';
+import type { WorldMotionBricksStatus } from '@/systems/entities3d/character/motionBricks/worldLocomotionDriver';
 import { SceneCastNameplate } from './SceneCastNameplate';
 import GroundCarriedTorch from './GroundCarriedTorch';
 
@@ -105,6 +108,12 @@ interface PlayerAvatarProps {
   walkingSurfaces?: GroundWalkSurfaces;
   /** Same Scene-local Shift intent used by keyboard movement. */
   movementIntent?: GroundMovementIntent;
+  /** Optional per-figure cloth solver override (GG-694). Omitted keeps default GPU cloth. */
+  clothEngine?: import('@/systems/entities3d/three/assembleEntity').ClothEngine;
+  /** Optional RPG action/emote gesture overlay driven by gameplay or World3D preview controls. */
+  activeGesture?: LocomotionState['gesture'];
+  /** Pause or idle-throttle avatar rig/cloth updates when a modal/conversation owns play. */
+  paused?: boolean;
 }
 
 const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
@@ -118,7 +127,7 @@ const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
   openDoors,
   walkingSurfaces,
   movementIntent,
-  recipe, actorId, trackCamera = true, routeTarget, onTalk, actorNotice,
+  recipe, actorId, trackCamera = true, routeTarget, onTalk, actorNotice, clothEngine, activeGesture, paused = false,
 }) => {
   const blueprint = useMemo(
     () => (character ? generateEntityBlueprint(recipe ?? recipeFromCharacter(character)) : null),
@@ -131,21 +140,80 @@ const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
   // while leaving enough frame budget for terrain, buildings, and townsfolk.
   // Skinned by default (skeleton pivot flip 2026-08-18): 2 draw calls per
   // figure instead of ~60, smooth one-piece look on bipeds.
-  const handle = useMemo(
+  const adaptWildkinMaterials = useMemo(
+    () => (isWebGpuWorldEnabled() ? adaptWorldEntityForWebGpu : undefined),
+    [],
+  );
+  const fallbackHandle = useMemo(
     () => {
       if (!blueprint) return null;
       const webGpu = isWebGpuWorldEnabled();
       const assembled = assembleEntity(blueprint, {
         resolutionScale: 0.7,
         fieldUpdateHz: 10,
-        ...gameGarmentOptions(blueprint, { nearLod: true, webGpu }),
+        ...gameGarmentOptions(blueprint, { nearLod: true, webGpu, ...(clothEngine ? { clothEngine } : {}) }),
       });
       // ADR 0009 step 2: the WebGPU world rebuilds the GLSL toon materials.
       if (webGpu) adaptWorldEntityForWebGpu(assembled.group);
       return assembled;
     },
-    [blueprint],
+    [blueprint, clothEngine],
   );
+  useEffect(() => {
+    fallbackHandle?.retain();
+    return () => fallbackHandle?.release();
+  }, [fallbackHandle]);
+
+  // Enable live MotionBricks streaming and real NeDO WebGPU cape cloth only for the local player figure (`!actorId`)
+  // so party companions and crowds never add per-frame solver overhead.
+  const {
+    handle,
+    isWildkin,
+    wildkinId,
+    classId: wildkinClassId,
+  } = useWildkinEntityHandle({
+    blueprint,
+    fallbackHandle,
+    adaptMaterials: adaptWildkinMaterials,
+    nearLod: true,
+    enableMotionBricks: !actorId,
+    enableLiveCloth: !actorId,
+    clothEngine,
+  });
+
+  // Expose live Wildkin inspection telemetry on `window` for player avatar verification.
+  const wildkinStateRef = useRef({ isWildkin, wildkinId, classId: wildkinClassId, label: blueprint?.label ?? null });
+  wildkinStateRef.current = { isWildkin, wildkinId, classId: wildkinClassId, label: blueprint?.label ?? null };
+
+  useEffect(() => {
+    if (actorId || typeof window === 'undefined') return;
+    const win = window as Window & {
+      __wf3dPlayerModel?: {
+        isWildkin: boolean;
+        renderedWildkin?: boolean;
+        renderedFrames?: number;
+        wildkinId: string | null;
+        classId: string | null;
+        label: string | null;
+        motionBricks?: WorldMotionBricksStatus | null;
+        nedoCloth?: unknown;
+      };
+    };
+    win.__wf3dPlayerModel = {
+      isWildkin,
+      renderedWildkin: false,
+      renderedFrames: 0,
+      wildkinId,
+      classId: wildkinClassId,
+      label: blueprint?.label ?? null,
+      motionBricks: null,
+      nedoCloth: null,
+    };
+    return () => {
+      if (!actorId) delete win.__wf3dPlayerModel;
+    };
+  }, [actorId, isWildkin, wildkinId, wildkinClassId, blueprint?.label]);
+
   // Read standing anatomy from this character's actual assembled model.
   // Gait bob does not rewrite its standing clearance, and a missing mouth
   // remains unknown rather than borrowing a collision proxy's height.
@@ -163,10 +231,6 @@ const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
     }
     return { mouthHeightM, standingHeightM: standingBodyHeight(handle?.group), terrainPolicy: resolveTerrainMovementPolicyFromTraits(character?.race?.traits) };
   }, [handle, character?.race]);
-  useEffect(() => {
-    handle?.retain();
-    return () => handle?.release();
-  }, [handle]);
 
   const personalSpace=React.useContext(ActorPersonalSpaceContext);
   const bodyKey=actorId ? 'companion:'+actorId : 'player';
@@ -182,6 +246,19 @@ const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
     heading: new THREE.Vector3(0, 0, 1),
     speed: 0,
   });
+  const liveGestureRef = useRef<LocomotionState['gesture']>(activeGesture);
+  useEffect(() => {
+    liveGestureRef.current = activeGesture;
+  }, [activeGesture]);
+  useEffect(() => {
+    if (actorId) return;
+    const onGestureEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ gesture?: LocomotionState['gesture'] }>).detail;
+      liveGestureRef.current = detail?.gesture;
+    };
+    window.addEventListener('aralia:world3d-player-gesture', onGestureEvent);
+    return () => window.removeEventListener('aralia:world3d-player-gesture', onGestureEvent);
+  }, [actorId]);
   // Restore only an explicitly recorded finite heading on mount. Subsequent
   // destination props cannot rewind the moving body; old saves keep yaw0.
   const yawRef = useRef(groundPos?.yawRad!==undefined&&Number.isFinite(groundPos.yawRad)?groundPos.yawRad:0);
@@ -215,6 +292,8 @@ const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
   // teleporting the body before its first animation frame.
   const spawn = useRef({ ground, x: sceneOrigin.x, z: sceneOrigin.z,
     position: [sx, targetSurfaceY, sz] as [number, number, number] });
+  const avatarUpdateAccumRef = useRef(0);
+  const avatarPrimedHandleRef = useRef<unknown>(null);
   if (spawn.current.ground !== ground || spawn.current.x !== sceneOrigin.x || spawn.current.z !== sceneOrigin.z) {
     spawn.current = { ground, x: sceneOrigin.x, z: sceneOrigin.z, position: [sx, targetSurfaceY, sz] };
   }
@@ -225,6 +304,8 @@ const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
   // how fast the body really moves, heading = which way, so strides match the
   // glide and the figure turns into its direction of travel.
   useFrame((state, delta) => {
+    const _avatarT0 = beginWorld3DWork();
+    try {
     const g = groupRef.current;
     if (!g || !ground || !handle) return;
     // Assembly may still carry a narrower bind pose. Prime horizontal space
@@ -382,10 +463,53 @@ const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
     }
     handle.group.rotation.y = yawRef.current;
     if(personalBody)personalBody.footprint={...personalBody.footprint,yawRad:yawRef.current};
-    handle.update(state.clock.elapsedTime, delta, l);
+    // Trigger RPG pose overlay from active prop/event or automatic wading-swim stroke.
+    l.gesture = liveGestureRef.current ?? (motion.water.mode === 'wading' && rawSpeed > 0.05 ? 'swim_tread' : undefined);
+    // Throttle avatar rig/cloth evaluation while paused behind modals (~6 Hz) or standing idle (~20 Hz).
+    // Wait for the smoothed speed to settle too, so the stop walk->idle cross-fade still updates every frame.
+    const throttleInterval = paused ? 0.16 : (rawSpeed <= 0.05 && l.speed <= 0.05 && !l.gesture ? 0.05 : 0);
+    if (throttleInterval > 0 && avatarPrimedHandleRef.current === handle) {
+      avatarUpdateAccumRef.current += delta;
+      if (avatarUpdateAccumRef.current >= throttleInterval) {
+        handle.update(state.clock.elapsedTime, avatarUpdateAccumRef.current, l);
+        avatarUpdateAccumRef.current = 0;
+      }
+    } else {
+      handle.update(state.clock.elapsedTime, delta + avatarUpdateAccumRef.current, l);
+      avatarUpdateAccumRef.current = 0;
+      avatarPrimedHandleRef.current = handle;
+    }
+    if (!actorId && typeof window !== 'undefined') {
+      const win = window as Window & {
+        __wf3dPlayerModel?: {
+          isWildkin: boolean;
+          renderedWildkin?: boolean;
+          renderedFrames?: number;
+          wildkinId: string | null;
+          classId: string | null;
+          label: string | null;
+          motionBricks?: WorldMotionBricksStatus | null;
+          nedoCloth?: unknown;
+        };
+      };
+      if (win.__wf3dPlayerModel) {
+        win.__wf3dPlayerModel.renderedWildkin = Boolean(wildkinStateRef.current.isWildkin);
+        win.__wf3dPlayerModel.renderedFrames = (win.__wf3dPlayerModel.renderedFrames ?? 0) + 1;
+        win.__wf3dPlayerModel.motionBricks =
+          (handle.group.userData?.motionBricksStatus as WorldMotionBricksStatus | undefined) ?? null;
+        win.__wf3dPlayerModel.nedoCloth =
+          handle.group.userData?.nedoClothTelemetry ?? null;
+      }
+    }
     personalRadiusSample.current+=Number.isFinite(delta)?Math.max(0,delta):0;
     if(personalBody&&personalRadiusSample.current>=.5){
-      const measured=standingBodyFootprint(handle.group);
+      const _boundsT0 = beginWorld3DWork();
+      let measured: ReturnType<typeof standingBodyFootprint>;
+      try {
+        measured=standingBodyFootprint(handle.group);
+      } finally {
+        endWorld3DWork('gameplay: player bounds', _boundsT0);
+      }
       if(measured){
         const old=personalBody.footprint;
         // Keep the moving pose's full sweep while striding. Once the visible
@@ -409,6 +533,9 @@ const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
     // A wall cannot leave the saved position on its far side. Report the
     // stopped body, so the parent cancels this blocked movement request.
     if(motion.blocked&&distance>1e-7)onMovementBlocked?.({xM:curXM,zM:curZM,yM:g.position.y,yawRad:yawRef.current});
+    } finally {
+      endWorld3DWork('gameplay: player avatar', _avatarT0);
+    }
   // Report real feet before keyboard camera follow (-0.5) and visibility (0).
   }, -0.75);
 

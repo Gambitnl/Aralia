@@ -20,7 +20,7 @@
  */
 import { CraftingRecipe } from './alchemyRecipes';
 import { Item, PlayerCharacter } from '../../types';
-import { checkRecipeCraftability, RecipeCraftability } from './craftingEngine';
+import { checkRecipeCraftability, getCraftingOutputUnavailableMessage, RecipeCraftability } from './craftingEngine';
 import { rollDice } from '../dice/rollers';
 import type { CraftingBenchAction } from '../../state/actionTypes';
 import { rollAbilityCheck } from '../../utils/character/checkUtils';
@@ -140,6 +140,19 @@ export function attemptBatchCraft(
     config: BatchCraftingConfig = DEFAULT_BATCH_CONFIG,
     crafter?: PlayerCharacter
 ): BatchCraftResult {
+    const outputUnavailableMessage = getCraftingOutputUnavailableMessage(recipe);
+    if (outputUnavailableMessage) {
+        return {
+            quantity: 0,
+            results: [],
+            totalSuccess: 0,
+            totalFailed: 0,
+            totalXpGained: 0,
+            totalTimeSpent: 0,
+            summary: outputUnavailableMessage
+        };
+    }
+
     const effectiveDC = recipe.craftingDC + (config.dcIncreasePerItem * (quantity - 1));
     const results: SingleCraftResult[] = [];
     let totalSuccess = 0;
@@ -227,6 +240,12 @@ export function generateBatchCraftActions(
     result: BatchCraftResult
 ): CraftingBenchAction[] {
     const actions: CraftingBenchAction[] = [];
+
+    // Fail-safe: never charge materials, gold or time when the recipe output
+    // cannot be resolved to a grantable catalog item.
+    if (getCraftingOutputUnavailableMessage(recipe)) {
+        return actions;
+    }
 
     // Remove ingredients for ALL attempted crafts (even failures)
     for (const ing of recipe.ingredients) {

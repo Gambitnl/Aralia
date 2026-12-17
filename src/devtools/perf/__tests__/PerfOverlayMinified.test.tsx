@@ -31,6 +31,49 @@ const panel = () => screen.getByTestId('perf-panel');
 const miniButton = () => screen.getByRole('button', { name: /minify performance monitor|show the full performance monitor/i });
 
 describe('performance monitor minified state', () => {
+  it.each(['pill', 'hidden'])('shows a non-blocking setup alert, with explicit Alt+P opt-in, from %s', (preference) => {
+    localStorage.setItem('aralia.perfHud', preference);
+    const session=acquirePerfSession('minified-test','Test Surface'),base=session.snapshot();
+    vi.spyOn(session,'snapshot').mockReturnValue({...base,live:true,frame:{...base.frame,samples:20,fps:20,meanMs:50,p95Ms:50,worstMs:50}});
+    const view=render(<PerfOverlayView keepSetupControlsClear />);
+    expect(screen.queryByTestId('perf-panel')).toBeNull();
+    const alert=screen.getByRole('region',{name:'Compact performance diagnosis'});
+    expect(alert).toHaveStyle({pointerEvents:'none'});
+    expect(alert).toHaveTextContent('FPS');
+    fireEvent.keyDown(window,{key:'p',altKey:true});
+    expect(panel()).toBeTruthy();
+    expect(screen.queryByRole('region',{name:'Compact performance diagnosis'})).toBeNull();
+    fireEvent.click(screen.getByTitle('Collapse (Alt+P)'));
+    expect(screen.queryByTestId('perf-panel')).toBeNull();
+    expect(screen.queryByRole('region',{name:'Compact performance diagnosis'})).toBeNull();
+    view.rerender(<PerfOverlayView />);
+    expect(screen.queryByTestId('perf-panel')).toBeNull();
+  });
+
+  it('compacts an automatically expanded gameplay report when a conversation opens, preserving the manual report', () => {
+    localStorage.setItem('aralia.perfHud', 'pill');
+    const session = acquirePerfSession('minified-test', 'Test Surface'), base = session.snapshot();
+    vi.spyOn(session, 'snapshot').mockReturnValue({...base, live:true, frame:{...base.frame, samples:20, fps:20, meanMs:50, p95Ms:50, worstMs:50}});
+    const view = render(<PerfOverlayView />);
+    expect(panel()).toBeTruthy();
+    view.rerender(<PerfOverlayView keepSetupControlsClear />);
+    expect(screen.queryByTestId('perf-panel')).toBeNull();
+    expect(screen.getByRole('region', {name:'Compact performance diagnosis'})).toHaveStyle({pointerEvents:'none', top:'10px'});
+    fireEvent.keyDown(window, {key:'p', altKey:true});
+    expect(panel()).toBeTruthy();
+    expect(within(panel()).getByTitle('Copy the live reading and the diagnosis as text')).toBeTruthy();
+  });
+
+  it('restores the full automatic report when setup ends without writing a preference', () => {
+    localStorage.setItem('aralia.perfHud', 'pill');
+    const session=acquirePerfSession('minified-test','Test Surface'),base=session.snapshot();
+    vi.spyOn(session,'snapshot').mockReturnValue({...base,live:true,frame:{...base.frame,samples:20,fps:20,meanMs:50,p95Ms:50,worstMs:50}});
+    const view=render(<PerfOverlayView keepSetupControlsClear />);
+    expect(screen.queryByTestId('perf-panel')).toBeNull();
+    view.rerender(<PerfOverlayView />);
+    expect(panel()).toBeTruthy();
+    expect(localStorage.getItem('aralia.perfHud')).toBe('pill');
+  });
   it('exposes the bounded cost comparison in compact mode and keeps restoration visible during bypass', async () => {
     vi.useFakeTimers(); localStorage.setItem(PANEL_SIZE_KEY, 'minified');
     render(<PerfOverlayView />);

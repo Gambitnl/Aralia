@@ -590,6 +590,13 @@ export async function handleTalk({
       return;
     }
 
+    // Do not record a meeting if we cannot open this conversation.
+    const memory = gameState.npcMemory[npc.id];
+    if (!memory) {
+      addMessage(`Error: Could not retrieve memory for ${npc.name}.`, "system");
+      return;
+    }
+
     // Add NPC to met list on first successful interaction
     if (!hasDirectPlayerMeeting(gameState.npcMemory?.[npc.id]?.knownFacts)) {
       buildActionMemoryDispatches({
@@ -601,13 +608,6 @@ export async function handleTalk({
       }).forEach(memoryAction => dispatch(memoryAction));
     }
     if (!gameState.metNpcIds.includes(npc.id)) dispatch({ type: 'ADD_MET_NPC', payload: { npcId: npc.id } });
-
-    // 1. Retrieve NPC memory from gameState
-    const memory = gameState.npcMemory[npc.id];
-    if (!memory) {
-      addMessage(`Error: Could not retrieve memory for ${npc.name}.`, "system");
-      return;
-    }
 
     // NPC lives (2026-11-02): the NPC's stance toward the player comes from its
     // disposition, the talk it heard about the player, a crime the player is
@@ -768,6 +768,10 @@ export async function handleTalk({
 
     dispatch({ type: 'UPDATE_NPC_INTERACTION_TIMESTAMP', payload: { npcId: generated.id, timestamp: gameState.gameTime.getTime() } });
     dispatch({ type: 'START_DIALOGUE_SESSION', payload: { npcId: generated.id, contactStatus: hadDirectMeeting ? 'returning' : 'first-meeting' } });
+
+    // Match the static NPC branch (quest-log G3): if a generated/town NPC talk action
+    // carries a minimal quest offer, accept the source-backed quest after opening dialogue.
+    acceptDialogueQuestOffer(getDialogueQuestOffer(action), gameState, dispatch);
   } else {
     addMessage(`There is no one named ${targetId} to talk to here.`, 'system');
     dispatch({ type: 'RESET_NPC_INTERACTION_CONTEXT' });

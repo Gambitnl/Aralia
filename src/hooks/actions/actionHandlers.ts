@@ -110,6 +110,19 @@ import {
 // Shared handler type: a pure function of action + injected context.
 export type ActionHandler = (action: Action) => Promise<void> | void;
 
+// ============================================================================
+// Shared Pre-Execution Action Validator Layer (action-system-refactor G4)
+// ============================================================================
+// Optional pre-execution validators let the action orchestrator reject invalid
+// player actions consistently before handler side effects run. Any action type
+// without a registered validator runs its handler directly as before.
+// ============================================================================
+export type ActionValidationResult =
+  | { valid: true }
+  | { valid: false; message: string; notificationType?: 'warning' | 'error' | 'info' };
+
+export type ActionValidator = (action: Action) => ActionValidationResult | Promise<ActionValidationResult>;
+
 // Context is injected by useGameActions to keep this module decoupled from hooks.
 export interface ActionHandlerContext {
   gameState: GameState;
@@ -660,4 +673,106 @@ export function buildActionHandlers({
   };
 
   return handlers;
+}
+
+// ============================================================================
+// Action Validator Registry (action-system-refactor G4)
+// ============================================================================
+// Builds an optional map of pre-execution validators keyed by ActionType.
+// useGameActions checks this registry before invoking the matching handler so
+// shared preconditions (attunement cap, empty broadsheets, malformed merchant
+// transactions) are enforced in one place rather than duplicated per handler.
+// ============================================================================
+export function buildActionValidators({
+  gameState,
+}: Pick<ActionHandlerContext, 'gameState'>): Partial<Record<ActionType, ActionValidator>> {
+  return {
+    // Reject attunement before mutating state if the character is already at the 3-item cap.
+    ATTUNE_ITEM: (action) => {
+      const payload = action.payload as { characterId?: string; itemId?: string } | undefined;
+      const char = payload?.characterId
+        ? gameState.party.find(c => c.id === payload.characterId)
+        : undefined;
+      if (!char) return { valid: true };
+
+      const equippedAttuned = Object.values(char.equippedItems).filter(
+        i => i && i.requiresAttunement && i.isAttuned && i.attunedCharacterId === char.id
+      ).length;
+      const invAttuned = gameState.inventory.filter(
+        i => i && i.requiresAttunement && i.isAttuned && i.attunedCharacterId === char.id
+      ).length;
+      const otherEquipped = gameState.party.reduce(
+        (acc, m) =>
+          m.id === char.id
+            ? acc
+            : acc + Object.values(m.equippedItems).filter(
+                i => i && i.requiresAttunement && i.isAttuned && i.attunedCharacterId === char.id
+              ).length,
+        0
+      );
+
+      if (equippedAttuned + invAttuned + otherEquipped >= 3) {
+        return {
+          valid: false,
+          message: `${char.name} is already attuned to the maximum of 3 items.`,
+        };
+      }
+      return { valid: true };
+    },
+
+    // Reject taking a broadsheet when the current town has no printable news yet.
+    TAKE_BROADSHEET: () => {
+      const town = resolveTownForLocation({
+        ground: gameState,
+        cellId: gameState.playerCell?.cellId ?? null,
+        currentLocationId: gameState.currentLocationId,
+        worldSeed: gameState.worldSeed,
+        townSim: gameState.townSim,
+        gameTime: gameState.gameTime,
+      });
+      if (!town) return { valid: true };
+      const day = gameState.gameTime instanceof Date ? getGameDay(gameState.gameTime) : 0;
+      const news = selectTownNews(town, day, { max: 24 });
+      if (news.length === 0) {
+        return {
+          valid: false,
+          message: 'There are no broadsheets worth taking — no news to report.',
+        };
+      }
+      return { valid: true };
+    },
+
+    // Preflight merchant buy payloads for structurally invalid inputs (missing item or
+    // negative cost). Price-multiplier and shop-ledger settlement stay inside handleMerchantAction.
+    BUY_ITEM: (action) => {
+      const payload = action.payload as {
+        item?: Item;
+        cost?: number;
+        transaction?: { buy?: { item?: Item; cost?: number } };
+      } | undefined;
+      const buy = payload?.transaction?.buy ?? (payload?.item || payload?.cost !== undefined ? payload : undefined);
+      if (!buy) return { valid: true };
+      if (!buy.item) return { valid: false, message: 'No item specified for purchase.' };
+      if (typeof buy.cost !== 'number' || !Number.isFinite(buy.cost) || buy.cost < 0) {
+        return { valid: false, message: 'Invalid purchase cost.' };
+      }
+      return { valid: true };
+    },
+
+    // Preflight merchant sell payloads using the shared validateMerchantTransaction helper.
+    SELL_ITEM: (action) => {
+      const payload = action.payload as {
+        itemId?: string;
+        value?: number;
+        transaction?: { sell?: { itemId?: string; value?: number } };
+      } | undefined;
+      const sell = payload?.transaction?.sell ?? (payload?.itemId || payload?.value !== undefined ? payload : undefined);
+      if (!sell) return { valid: true };
+      const result = validateMerchantTransaction('sell', sell, gameState);
+      if (!result.valid) {
+        return { valid: false, message: result.error || 'Sale failed.' };
+      }
+      return { valid: true };
+    },
+  };
 }

@@ -39,6 +39,10 @@
  */
 import type { CombatCharacter } from '../../../types/combat';
 import { resolveDominantCondition } from '../../../utils/visuals/conditionPalette';
+import {
+  skinVeinAppearanceFor,
+  type SkinVeinAppearance,
+} from '../../../systems/entities3d/three/skinVeins';
 
 /**
  * A repeating swing applied to `tintStrength`, for conditions that must read as
@@ -78,6 +82,8 @@ export interface ActorBodyShading {
   desaturate: number;
   /** Per-frame swing for `tintStrength`, or null for a steady tint. */
   flicker: ActorTintFlicker | null;
+  /** Exposed-skin vein recipe for the dominant condition, or null for none. */
+  skinVeins: SkinVeinAppearance | null;
 }
 
 /**
@@ -97,6 +103,7 @@ const BASE: ActorBodyShading = {
   tintStrength: 0,
   desaturate: 0,
   flicker: null,
+  skinVeins: null,
 };
 
 /**
@@ -112,6 +119,7 @@ const DEFEATED: ActorBodyShading = {
   tintStrength: 0.42,
   desaturate: 0.72,
   flicker: null,
+  skinVeins: null,
 };
 
 /**
@@ -172,7 +180,9 @@ const FLICKERING_KEY = 'ignited';
 export function resolveActorBodyShading(character: CombatCharacter): ActorBodyShading {
   if (character.currentHP <= 0) return DEFEATED;
   const dominant = resolveDominantCondition(statusNames(character));
-  if (dominant === null || dominant.tintColor === null) return BASE;
+  if (dominant === null) return BASE;
+  const skinVeins = skinVeinAppearanceFor(dominant.key);
+  if (dominant.tintColor === null) return skinVeins ? { ...BASE, skinVeins } : BASE;
   return {
     ...BASE,
     tintColor: dominant.tintColor,
@@ -182,6 +192,7 @@ export function resolveActorBodyShading(character: CombatCharacter): ActorBodySh
       dominant.key === FLICKERING_KEY
         ? { ...BURNING_FLICKER, phase: flickerPhase(character.id) }
         : null,
+    skinVeins,
   };
 }
 

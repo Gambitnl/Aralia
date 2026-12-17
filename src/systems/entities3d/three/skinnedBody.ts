@@ -81,6 +81,7 @@ import type { PartAnchors } from '../types';
 import { buildSmoothBipedGeometry } from './smoothBipedGeometry';
 import type { PartChoice } from './partVariants';
 import { outlineMaterial, toonMaterial } from './toon';
+import { markSkinMaterial } from './skinVeins';
 
 export interface SkinnedBodyOptions {
   colorHex: string;
@@ -409,7 +410,11 @@ export function createSkinnedBiped(frame: Frame, options: SkinnedBodyOptions): S
   built.root.updateMatrixWorld(true);
   const skeleton = new Skeleton(built.bones);
 
-  const fillMaterial = toonMaterial(options.colorHex);
+  const fillMaterial = markSkinMaterial(toonMaterial(options.colorHex), {
+    // The smooth biped bakes trouser/boot/tunic value tints into the same
+    // skinned fill mesh; veins must skip those clothing zones.
+    vertexGate: options.weights === 'smooth' && geometry.hasAttribute('color'),
+  });
   // round 13 (humanoid-anatomy): the smooth loft carries greyscale value
   // tints (trousers/boots/belt band) in its color attribute — multiplicative
   // over the skin tone, so the material color stays the entity's skin hex.
@@ -638,7 +643,7 @@ export function createSkinnedSpecies(gait: SpeciesGait, frame: Frame, options: S
   built.root.updateMatrixWorld(true);
   const skeleton = new Skeleton(built.bones);
 
-  const fillMaterial = toonMaterial(options.colorHex);
+  const fillMaterial = markSkinMaterial(toonMaterial(options.colorHex));
   if (options.opacity !== undefined && options.opacity < 1) {
     fillMaterial.transparent = true;
     fillMaterial.opacity = options.opacity;
@@ -724,7 +729,7 @@ export function createSkinnedPlan(frame: Frame, spec: import('../types').PlanSpe
   built.root.updateMatrixWorld(true);
   const skeleton = new Skeleton(built.bones);
 
-  const fillMaterial = toonMaterial(countershade ? '#ffffff' : options.colorHex);
+  const fillMaterial = markSkinMaterial(toonMaterial(countershade ? '#ffffff' : options.colorHex));
   if (countershade) fillMaterial.vertexColors = true;
   if (options.opacity !== undefined && options.opacity < 1) {
     fillMaterial.transparent = true;
@@ -851,7 +856,7 @@ export function createSkinnedChains(
   built.root.updateMatrixWorld(true);
   const skeleton = new Skeleton(built.bones);
 
-  const fillMaterial = toonMaterial(options.colorHex);
+  const fillMaterial = markSkinMaterial(toonMaterial(options.colorHex));
   if (options.opacity !== undefined && options.opacity < 1) {
     fillMaterial.transparent = true;
     fillMaterial.opacity = options.opacity;
@@ -1045,7 +1050,7 @@ export function createSkinnedFromRig(frame: Frame, rig: SkinnedMesh, options: Pi
   geometry.scale(s, s, s);
   for (const b of bones) b.position.multiplyScalar(s);
 
-  const fillMaterial = toonMaterial(options.colorHex);
+  const fillMaterial = markSkinMaterial(toonMaterial(options.colorHex));
   const inkMaterial = outlineMaterial(options.colorHex, options.outlineThickness, 1, false);
   const root = new Group();
   root.name = 'skinnedBody';

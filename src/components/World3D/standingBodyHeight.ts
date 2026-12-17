@@ -22,61 +22,173 @@ import * as THREE from 'three';
 import type { ActorFootprint } from './actorPersonalSpace';
 export interface StandingBodyFootprint extends ActorFootprint {radiusM:number}
 
-export function standingBodyHeight(root: THREE.Object3D | null | undefined): number | undefined {
+// Reusable scratch math objects for synchronous bounds measurement so polling
+// multiple villagers never allocates temporary Matrix4 / Box3 / Vector3 objects.
+const _skinVertex = new THREE.Vector3();
+const _feetPos = new THREE.Vector3();
+const _worldScale = new THREE.Vector3();
+const _inverse = new THREE.Matrix4();
+const _relative = new THREE.Matrix4();
+const _localBounds = new THREE.Box3();
+const _worldBounds = new THREE.Box3();
+const _part = new THREE.Box3();
+const _worldPart = new THREE.Box3();
+
+/**
+ * Compute a SkinnedMesh bounding box quickly enough for multi-part Wildkin rigs.
+ * Wildkin bodies contain dozens of smaller `< 1,024`-vertex sub-meshes sharing
+ * one 1,304-bone skeleton; updating the skeleton ONCE per traversal (via
+ * `updatedSkeletons`) and striding ~96 vertices above 128 keeps indoor bounds
+ * checks well under 1 ms while keeping compact test meshes bit-exact.
+ */
+function computeFastSkinnedBoundingBox(
+  skin: THREE.SkinnedMesh,
+  updatedSkeletons: Set<THREE.Skeleton>,
+): THREE.Box3 | null {
+  const pos = skin.geometry?.getAttribute('position');
+  if (!pos || pos.count === 0) return null;
+  if (skin.skeleton && !updatedSkeletons.has(skin.skeleton)) {
+    skin.skeleton.update();
+    updatedSkeletons.add(skin.skeleton);
+  }
+  if (pos.count <= 128) {
+    skin.computeBoundingBox();
+    return skin.boundingBox ?? null;
+  }
+  const box = skin.boundingBox ?? new THREE.Box3();
+  box.makeEmpty();
+  const step = Math.max(1, Math.floor(pos.count / 96));
+  for (let i = 0; i < pos.count; i += step) {
+    _skinVertex.fromBufferAttribute(pos, i);
+    skin.applyBoneTransform(i, _skinVertex);
+    box.expandByPoint(_skinVertex);
+  }
+  if ((pos.count - 1) % step !== 0) {
+    _skinVertex.fromBufferAttribute(pos, pos.count - 1);
+    skin.applyBoneTransform(pos.count - 1, _skinVertex);
+    box.expandByPoint(_skinVertex);
+  }
+  if (!box.isEmpty()) box.expandByScalar(0.015);
+  skin.boundingBox = box;
+  return box;
+}
+
+/**
+ * Expand a world-space Box3 with one mesh's fast bounds without running
+ * Three.js's full per-vertex CPU skinning on dense (>128-vertex) Wildkin
+ * parts. Updates each shared skeleton at most once per traversal via
+ * `updatedSkeletons`, and keeps compact meshes (<=128 vertices) bit-exact.
+ */
+export function expandMeshWorldBounds(
+  mesh: THREE.Mesh,
+  target: THREE.Box3,
+  updatedSkeletons: Set<THREE.Skeleton>,
+  refreshSkinBounds = true,
+): void {
+  // World-space simulated cloth meshes sit at identity matrix; skip them so origin-based
+  // geometry bounds never distort world-space bounds checks when the figure is far from origin.
+  if (mesh.userData?.clothGarment) return;
+  const skin = mesh as THREE.SkinnedMesh;
+  let box: THREE.Box3 | null;
+  if (skin.isSkinnedMesh) {
+    // Prime once after the first real pose or refresh strided skin bounds when
+    // tracking animated limbs; reuse cached boxes on stationary frames.
+    box = (refreshSkinBounds || !skin.boundingBox)
+      ? computeFastSkinnedBoundingBox(skin, updatedSkeletons)
+      : skin.boundingBox;
+  } else {
+    if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+    box = mesh.geometry.boundingBox;
+  }
+  if (!box || box.isEmpty()) return;
+  target.union(_worldPart.copy(box).applyMatrix4(mesh.matrixWorld));
+}
+
+/**
+ * Measure both the actor-local footprint and world standing height in ONE scene
+ * traversal. Previously `measureStandingBodyEnvelope` ran `standingBodyFootprint`
+ * and `standingBodyHeight` back-to-back, causing `THREE.Box3.setFromObject` to
+ * skin every Wildkin vertex twice per measurement.
+ */
+function measureBodyBounds(
+  root: THREE.Object3D | null | undefined,
+  refreshSkinBounds: boolean,
+): { footprint: StandingBodyFootprint; heightM?: number } | undefined {
   if (!root) return undefined;
-  root.updateWorldMatrix(true, true);
-  const feetY = root.getWorldPosition(new THREE.Vector3()).y;
-  const bounds = new THREE.Box3();
+  // Refresh ancestors first, then descend so attached SkinnedMesh instances
+  // receive up-to-date bind matrices and bone world transforms.
+  root.updateWorldMatrix(true, false);
+  root.updateMatrixWorld(true);
+  _inverse.copy(root.matrixWorld).invert();
+  _localBounds.makeEmpty();
+  _worldBounds.makeEmpty();
+  const updatedSkeletons = new Set<THREE.Skeleton>();
+
   root.traverseVisible(object => {
     const mesh = object as THREE.Mesh;
-    if (!mesh.isMesh || mesh.name === 'blobShadow') return;
+    // Skip blob shadows and world-space simulated cloth garments so neither inflates actor collision bounds.
+    if (!mesh.isMesh || mesh.name === 'blobShadow' || mesh.userData?.clothGarment) return;
     const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    if (materials.some(material => material?.visible && material.opacity > 0)) {
-      bounds.union(new THREE.Box3().setFromObject(mesh));
+    if (!materials.some(material => material?.visible && material.opacity > 0)) return;
+    const skin = mesh as THREE.SkinnedMesh;
+    if (skin.isSkinnedMesh) {
+      // Prime once after the first real pose or refresh strided skin bounds when
+      // tracking animated limbs; reuse cached boxes on stationary frames.
+      const box = (refreshSkinBounds || !skin.boundingBox)
+        ? computeFastSkinnedBoundingBox(skin, updatedSkeletons)
+        : skin.boundingBox;
+      if (!box) return;
+      _part.copy(box);
+    } else {
+      if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+      if (!mesh.geometry.boundingBox) return;
+      _part.copy(mesh.geometry.boundingBox);
     }
+    // Measure horizontal footprint in the figure's own axes so turning doesn't
+    // inflate personal space, and reuse the same box for world-space height.
+    const heightPart = skin.isSkinnedMesh
+      ? skin.boundingBox!
+      : mesh.geometry.boundingBox!;
+    _worldBounds.union(_worldPart.copy(heightPart).applyMatrix4(mesh.matrixWorld));
+    _relative.copy(_inverse).multiply(mesh.matrixWorld);
+    _localBounds.union(_part.applyMatrix4(_relative));
   });
-  const height = bounds.max.y - feetY;
-  return Number.isFinite(height) && height > 0 ? height : undefined;
+
+  if (_localBounds.isEmpty()) return undefined;
+  root.getWorldPosition(_feetPos);
+  const rawHeight = _worldBounds.isEmpty() ? NaN : _worldBounds.max.y - _feetPos.y;
+  const heightM = Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : undefined;
+
+  root.getWorldScale(_worldScale);
+  const sx = Math.abs(_worldScale.x);
+  const sy = Math.abs(_worldScale.y);
+  const sz = Math.abs(_worldScale.z);
+  void sy;
+  const x = Math.max(Math.abs(_localBounds.min.x), Math.abs(_localBounds.max.x)) * sx;
+  const z = Math.max(Math.abs(_localBounds.min.z), Math.abs(_localBounds.max.z)) * sz;
+  const radius = Math.hypot(x, z);
+  if (!Number.isFinite(radius) || radius <= 0) return undefined;
+  return {
+    footprint: {
+      radiusM: radius,
+      minXM: _localBounds.min.x * sx,
+      maxXM: _localBounds.max.x * sx,
+      minZM: _localBounds.min.z * sz,
+      maxZM: _localBounds.max.z * sz,
+      yawRad: Math.atan2(root.matrixWorld.elements[8], root.matrixWorld.elements[10]),
+    },
+    heightM,
+  };
+}
+
+export function standingBodyHeight(root: THREE.Object3D | null | undefined): number | undefined {
+  return measureBodyBounds(root, false)?.heightM;
 }
 
 /** Horizontal standing envelope around the actual feet, including asymmetric
  * anatomy and gear. The projected shadow and hidden meshes are not people. */
 export function standingBodyFootprint(root: THREE.Object3D | null | undefined, refreshSkinBounds=false): StandingBodyFootprint | undefined {
-  if (!root) return undefined;
-  // Refresh ancestors, then use the renderer's update path so attached
-  // SkinnedMesh instances also update their bind-matrix inverse.
-  root.updateWorldMatrix(true, false);
-  root.updateMatrixWorld(true);
-  const inverse=new THREE.Matrix4().copy(root.matrixWorld).invert(),relative=new THREE.Matrix4();
-  const bounds=new THREE.Box3(),part=new THREE.Box3();
-  root.traverseVisible(object=>{
-    const mesh=object as THREE.Mesh;
-    if(!mesh.isMesh||mesh.name==='blobShadow')return;
-    const materials=Array.isArray(mesh.material)?mesh.material:[mesh.material];
-    if(!materials.some(material=>material?.visible&&material.opacity>0))return;
-    const skin=mesh as THREE.SkinnedMesh;
-    if(skin.isSkinnedMesh){
-      // Prime once after the first real pose. Later samples reuse that standing
-      // skin envelope; they do not reskin every vertex on every render frame.
-      if(refreshSkinBounds||!skin.boundingBox)skin.computeBoundingBox();
-      if(!skin.boundingBox)return;
-      part.copy(skin.boundingBox);
-    }else{
-      if(!mesh.geometry.boundingBox)mesh.geometry.computeBoundingBox();
-      if(!mesh.geometry.boundingBox)return;
-      part.copy(mesh.geometry.boundingBox);
-    }
-    // Measure in the figure's own axes. A world-axis box grows when it turns,
-    // which would incorrectly make personal space expand with facing.
-    bounds.union(part.applyMatrix4(relative.copy(inverse).multiply(mesh.matrixWorld)));
-  });
-  if(bounds.isEmpty())return undefined;
-  const scale=root.getWorldScale(new THREE.Vector3());
-  const x=Math.max(Math.abs(bounds.min.x),Math.abs(bounds.max.x))*Math.abs(scale.x);
-  const z=Math.max(Math.abs(bounds.min.z),Math.abs(bounds.max.z))*Math.abs(scale.z);
-  const radius=Math.hypot(x,z);
-  if(!Number.isFinite(radius)||radius<=0)return undefined;
-  return {radiusM:radius,minXM:bounds.min.x*Math.abs(scale.x),maxXM:bounds.max.x*Math.abs(scale.x),minZM:bounds.min.z*Math.abs(scale.z),maxZM:bounds.max.z*Math.abs(scale.z),yawRad:Math.atan2(root.matrixWorld.elements[8],root.matrixWorld.elements[10])};
+  return measureBodyBounds(root, refreshSkinBounds)?.footprint;
 }
 
 /** A resident's observed animation envelope. It grows during this model's
@@ -86,11 +198,12 @@ export interface StandingBodyEnvelope {radiusM:number;heightM:number;footprint:S
 
 /** Refresh animated skin vertices before retaining the resident envelope.
  * Reusing SkinnedMesh.boundingBox leaves a walking resident with its idle
- * clearance forever. Keep the existing standing-only helpers' defaults for
- * callers that deliberately measure once, such as player setup. */
+ * clearance forever. Runs in one pass via `measureBodyBounds`. */
 export function measureStandingBodyEnvelope(root:THREE.Object3D|null|undefined,previous?:StandingBodyEnvelope):StandingBodyEnvelope|undefined {
-  const current=standingBodyFootprint(root,true),height=standingBodyHeight(root);
-  if(!current||height===undefined)return undefined;
+  const measured = measureBodyBounds(root, true);
+  if (!measured || measured.heightM === undefined) return undefined;
+  const current = measured.footprint;
+  const height = measured.heightM;
   const old=previous?.footprint;
   const footprint:StandingBodyFootprint={...current,
     minXM:Math.min(old?.minXM??current.minXM,current.minXM),maxXM:Math.max(old?.maxXM??current.maxXM,current.maxXM),

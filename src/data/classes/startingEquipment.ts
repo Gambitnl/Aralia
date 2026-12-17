@@ -32,6 +32,9 @@ export const CLASS_STARTING_EQUIPMENT: Record<string, ClassStartingEquipment> = 
   barbarian: {
     items: [
       { id: 'greataxe', equip: true },
+      { id: 'leather_belt', equip: true },
+      { id: 'soft_boots', equip: true },
+      { id: 'travelers_cloak', equip: true },
       { id: 'handaxe', quantity: 4 },
       { id: 'explorers_pack' },
     ],
@@ -41,6 +44,9 @@ export const CLASS_STARTING_EQUIPMENT: Record<string, ClassStartingEquipment> = 
     items: [
       { id: 'leather_armor', equip: true },
       { id: 'rapier', equip: true },
+      { id: 'leather_belt', equip: true },
+      { id: 'soft_boots', equip: true },
+      { id: 'travelers_cloak', equip: true },
       { id: 'dagger', quantity: 2 },
       { id: 'musical_instrument' },
       { id: 'entertainers_pack' },
@@ -52,6 +58,8 @@ export const CLASS_STARTING_EQUIPMENT: Record<string, ClassStartingEquipment> = 
       { id: 'chain_shirt', equip: true },
       { id: 'shield_std', equip: true },
       { id: 'mace', equip: true },
+      { id: 'leather_belt', equip: true },
+      { id: 'studded_boots', equip: true },
       { id: 'holy_symbol' },
       { id: 'priests_pack' },
     ],
@@ -62,6 +70,9 @@ export const CLASS_STARTING_EQUIPMENT: Record<string, ClassStartingEquipment> = 
       { id: 'leather_armor', equip: true },
       { id: 'shield_std', equip: true },
       { id: 'sickle', equip: true },
+      { id: 'leather_belt', equip: true },
+      { id: 'soft_boots', equip: true },
+      { id: 'travelers_cloak', equip: true },
       { id: 'quarterstaff' },
       { id: 'druidic_focus' },
       { id: 'herbalism_kit' },
@@ -73,6 +84,9 @@ export const CLASS_STARTING_EQUIPMENT: Record<string, ClassStartingEquipment> = 
     items: [
       { id: 'chain_mail', equip: true },
       { id: 'greatsword', equip: true },
+      { id: 'leather_belt', equip: true },
+      { id: 'steel_boots', equip: true },
+      { id: 'travelers_cloak', equip: true },
       { id: 'flail' },
       { id: 'javelin', quantity: 8 },
       { id: 'dungeoneers_pack' },
@@ -83,6 +97,8 @@ export const CLASS_STARTING_EQUIPMENT: Record<string, ClassStartingEquipment> = 
     // No armor — Unarmored Defense (10 + Dex + Wis).
     items: [
       { id: 'spear', equip: true },
+      { id: 'leather_belt', equip: true },
+      { id: 'soft_boots', equip: true },
       { id: 'dagger', quantity: 5 },
       { id: 'explorers_pack' },
     ],
@@ -93,6 +109,9 @@ export const CLASS_STARTING_EQUIPMENT: Record<string, ClassStartingEquipment> = 
       { id: 'chain_mail', equip: true },
       { id: 'shield_std', equip: true },
       { id: 'longsword', equip: true },
+      { id: 'leather_belt', equip: true },
+      { id: 'steel_boots', equip: true },
+      { id: 'travelers_cloak', equip: true },
       { id: 'javelin', quantity: 6 },
       { id: 'holy_symbol' },
       { id: 'priests_pack' },
@@ -103,6 +122,9 @@ export const CLASS_STARTING_EQUIPMENT: Record<string, ClassStartingEquipment> = 
     items: [
       { id: 'studded_leather_armor', equip: true },
       { id: 'scimitar', equip: true },
+      { id: 'leather_belt', equip: true },
+      { id: 'studded_boots', equip: true },
+      { id: 'travelers_cloak', equip: true },
       { id: 'shortsword' },
       { id: 'longbow' },
       { id: 'arrows', quantity: 20 },
@@ -114,6 +136,9 @@ export const CLASS_STARTING_EQUIPMENT: Record<string, ClassStartingEquipment> = 
     items: [
       { id: 'leather_armor', equip: true },
       { id: 'shortsword', equip: true },
+      { id: 'leather_belt', equip: true },
+      { id: 'soft_boots', equip: true },
+      { id: 'travelers_cloak', equip: true },
       { id: 'shortbow' },
       { id: 'arrows', quantity: 20 },
       { id: 'dagger', quantity: 2 },
@@ -126,6 +151,9 @@ export const CLASS_STARTING_EQUIPMENT: Record<string, ClassStartingEquipment> = 
     // No armor — sorcerers gain none from their class.
     items: [
       { id: 'spear', equip: true },
+      { id: 'leather_belt', equip: true },
+      { id: 'soft_boots', equip: true },
+      { id: 'travelers_cloak', equip: true },
       { id: 'dagger', quantity: 2 },
       { id: 'arcane_focus' },
       { id: 'dungeoneers_pack' },
@@ -136,6 +164,9 @@ export const CLASS_STARTING_EQUIPMENT: Record<string, ClassStartingEquipment> = 
     items: [
       { id: 'leather_armor', equip: true },
       { id: 'sickle', equip: true },
+      { id: 'leather_belt', equip: true },
+      { id: 'soft_boots', equip: true },
+      { id: 'travelers_cloak', equip: true },
       { id: 'dagger', quantity: 2 },
       { id: 'arcane_focus' },
       { id: 'scholars_pack' },
@@ -146,6 +177,9 @@ export const CLASS_STARTING_EQUIPMENT: Record<string, ClassStartingEquipment> = 
     // No armor — wizards gain none from their class.
     items: [
       { id: 'quarterstaff', equip: true },
+      { id: 'leather_belt', equip: true },
+      { id: 'soft_boots', equip: true },
+      { id: 'travelers_cloak', equip: true },
       { id: 'dagger' },
       { id: 'arcane_focus' },
       { id: 'spellbook' },
@@ -157,6 +191,9 @@ export const CLASS_STARTING_EQUIPMENT: Record<string, ClassStartingEquipment> = 
     items: [
       { id: 'leather_armor', equip: true },
       { id: 'light_crossbow', equip: true },
+      { id: 'leather_belt', equip: true },
+      { id: 'studded_boots', equip: true },
+      { id: 'travelers_cloak', equip: true },
       { id: 'crossbow_bolts', quantity: 20 },
       { id: 'dagger' },
       { id: 'thieves-tools' },

@@ -72,7 +72,7 @@ export function playerCameraFrame(
   // Keep room framing bounded; a large or stale separation falls back to the
   // ordinary player frame instead of turning a camera command into remote follow.
   const includeParty = !!sightline && party.length > 0 && farthest <= 12;
-  const findFrame = (frameParty: boolean): CameraFrameRequest | null => {
+  const findFrame = (frameParty: boolean, sightline?: PlayerCameraSightline): CameraFrameRequest | null => {
     if (frameParty && party.some(member => cameraBodyFocusHeight(member.heightM) === null)) return null;
     // A mixed-height party needs each person's own torso ray and enough eye
     // height for the tallest measured member, still checked against real walls.
@@ -132,5 +132,6 @@ export function playerCameraFrame(
     }
     return null;
   };
-  return (includeParty ? findFrame(true) : null) ?? findFrame(false);
+  const solve = (query?: PlayerCameraSightline) => (includeParty ? findFrame(true, query) : null) ?? findFrame(false, query);
+  return sightline?.withSynchronousSolve ? sightline.withSynchronousSolve(solve) : solve(sightline);
 }

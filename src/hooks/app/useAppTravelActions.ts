@@ -228,8 +228,9 @@ export function useAppTravelActions(
             && !pc.conditions?.includes('exhaustion')
             ? { ...pc, conditions: [...(pc.conditions ?? []), 'exhaustion'] } : pc);
           const worn = outcome.failedNames.join(", ");
+          const singleFailure = outcome.failedNames.length === 1;
           addMessage(
-            `After ${duration} of travel${restQualifier}, the forced march takes its toll — ${worn} fail a DC ${check.saveDC} Constitution save and grow exhausted.`,
+            `After ${duration} of travel${restQualifier}, the forced march takes its toll — ${worn} ${singleFailure ? "fails" : "fail"} a DC ${check.saveDC} Constitution save and ${singleFailure ? "grows" : "grow"} exhausted.`,
             "system",
           );
         }

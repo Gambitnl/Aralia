@@ -5,10 +5,10 @@
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 29/10/2026, 18:54:40
- * Dependents: components/World3D/hooks/useWorld3DDiscovery.ts, components/World3D/publicSeatRest.tsx
+ * Last Sync: 14/12/2026, 00:52:13
+ * Dependents: components/World3D/hooks/useWorld3DDiscovery.ts, components/World3D/publicSeatRest.tsx, components/World3D/residentStreetAccess.ts, components/World3D/templeDedication.tsx
  * Imports: 11 files
  *
  * MULTI-AGENT SAFETY:
@@ -55,7 +55,7 @@ export function publicBuildingDiscovery(ground: GroundWorld, body: AvatarFootfal
     const local = worldOffsetToSiteLocal(body.xM - building.xM, body.zM - building.zM, orientation.rotationY);
     const radius = Math.max(...building.cornersM.map(corner => Math.hypot(corner.x - building.xM, corner.z - building.zM)));
     if (Math.hypot(local.lx, local.lz) > radius) continue;
-    const padY = groundSurfaceYM(ground, building.xM, building.zM);
+    const padY = (building.waterfront?.baseY ?? groundSurfaceYM(ground, building.xM, building.zM));
     // A floor tag must belong to a visible structural slab directly under the
     // feet. A roof, furnishing, terrain under the house or tactical wall is not
     // evidence of entering. Keep the same transform as rendering and walking.

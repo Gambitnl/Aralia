@@ -1,0 +1,346 @@
+<!doctype html><meta charset="utf-8" /><title>Red Dragonborn · Wildkin</title>
+<style>
+  * {
+    box-sizing: border-box;
+  }
+  body {
+    margin: 0;
+    color: #ddd5c5;
+    background: #13171c;
+    font: 14px system-ui;
+  }
+  main {
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+  }
+  header,
+  footer,
+  nav {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  header,
+  footer {
+    padding: 15px 20px;
+    justify-content: space-between;
+  }
+  h1 {
+    font: 26px Georgia;
+    margin: 0;
+    color: #ffe7c0;
+  }
+  small {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 2px;
+    color: #dcaa77;
+  }
+  section {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    background: radial-gradient(
+      ellipse at 50% 42%,
+      #59606b 0%,
+      #323c49 45%,
+      #202834 83%,
+      #1b222a
+    );
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: grab;
+  }
+  canvas:active {
+    cursor: grabbing;
+  }
+  nav {
+    gap: 4px;
+  }
+  button,
+  a {
+    font: inherit;
+    text-decoration: none;
+    background: #242a33;
+    color: #d4d7de;
+    border: 1px solid #414954;
+    padding: 7px 12px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+  button[aria-pressed="true"] {
+    color: #ffebc5;
+    background: #513a2a;
+    border-color: #bc8b5a;
+  }
+  a:hover,
+  button:hover {
+    border-color: #e3c18d;
+  }
+  footer {
+    font-size: 13px;
+    color: #b1bfcc;
+  }
+  #state {
+    position: absolute;
+    bottom: 14px;
+    left: 20px;
+    pointer-events: none;
+    color: #ccd4dc;
+  }
+  header div {
+    display: grid;
+    gap: 4px;
+  }
+  #error {white-space:pre-wrap;overflow-wrap:anywhere;max-width:80%;
+    position: absolute;
+    top: 10%;
+    left: 10%;
+  }
+</style>
+<main>
+  <header>
+    <div>
+      <small>Wildkin &nbsp; / &nbsp; One-piece study 02</small>
+      <h1>Red Dragonborn</h1>
+    </div>
+    <nav id="model"><button>Original</button><button>One piece</button></nav>
+    <nav id="kit"><button>Fighter</button><button>Monk</button><button>Rogue</button></nav>
+    <nav id="crop"><button>Portrait</button><button>Full body</button></nav>
+    <nav id="motion">
+      <button>Idle</button><button>Walk</button><button>Run</button>
+    </nav>
+  </header>
+  <section>
+    <canvas></canvas>
+    <div id="state">Loading the fighter…</div>
+    <pre id="error"></pre>
+  </section>
+  <footer>
+    <span>Drag to rotate · Scroll to zoom</span>
+    <nav>
+      <button id="turn">Turntable</button><button id="pause">Pause</button
+      ><button id="reset">Reset view</button>
+    </nav>
+    <nav id="proof" hidden style="display: none">
+      <a href="compare.png" target="_blank">Blender heads ↗</a
+      ><a href="body.png" target="_blank">Full figures ↗</a>
+    </nav>
+  </footer>
+</main>
+<script type="module">
+  import * as T from "three";
+  import { generateEntityBlueprint } from "/Aralia/src/systems/entities3d/generateEntityBlueprint.ts";
+  import { assembleWildkinGameEntity } from "/Aralia/src/systems/entities3d/character/wildkinGameBridge.ts";
+  import { defaultStylesForRace } from "/Aralia/src/systems/entities3d/appearance.ts";
+  const el = (id) => document.getElementById(id);
+  async function run() {
+    const canvas = document.querySelector("canvas"),
+      renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(1.7, devicePixelRatio));
+    const scene = new T.Scene(),
+      camera = new T.OrthographicCamera(-1, 1, 1, -1, 0.01, 30);
+    scene.add(new T.HemisphereLight(0xfff4e3, 0xa0adcd, 1.35));
+    for (const [x, y, z, s, c] of [
+      [3, 4, 4, 2.1, 0xffeed9],
+      [-3, 1, 1, 0.95, 0xb7d2ff],
+      [-1, 2, -3, 3.8, 0xffce95],
+    ]) {
+      const l = new T.DirectionalLight(c, s);
+      l.position.set(x, y, z);
+      scene.add(l);
+    }
+    // The exported mesh has one index per vertex. Remap its joints by name
+    // because GLTFLoader normalizes punctuation and exporters can reorder them.
+    const response = await fetch("./body.bin");
+    if (!response.ok) throw Error("Build the continuous body first.");
+    const raw = await response.arrayBuffer();
+    const length = new DataView(raw).getUint32(0, true);
+    const { names, count, triangles } = JSON.parse(
+      new TextDecoder().decode(new Uint8Array(raw, 4, length)),
+    );
+    let offset = 4 + length;
+    function take(type, n) {
+      const a = new type(raw, offset, n);
+      offset += a.byteLength;
+      return a;
+    }
+    const position = take(Float32Array, count * 3);
+    const color = take(Float32Array, count * 3);
+    const joints = take(Uint16Array, count * 4);
+    const weights = take(Float32Array, count * 4);
+    const index = take(Uint32Array, triangles * 3);
+    if (offset !== raw.byteLength) throw Error("Unexpected body data.");
+    const wardrobe = ["fighter", "monk", "rogue"];
+    const actors = new Map();
+    const material = new T.MeshStandardMaterial({vertexColors:true, roughness:0.59});
+    async function fit(classId) {
+      const raceId = "red_dragonborn";
+      const b = generateEntityBlueprint({
+        raceId, seed:"race-check",kind:"humanoid",classId,
+        appearance:{...defaultStylesForRace(raceId),sex:"male"},
+      });
+      const actor = await assembleWildkinGameEntity(b, {nearLod:false});
+      const original = actor.group.getObjectByName("Wildkin_male_3817");
+      if (!original?.isSkinnedMesh) throw Error("Missing fitted male skin");
+      const bones = original.skeleton.bones;
+      const ids = names.map(name => bones.findIndex(bone =>
+        bone.name === T.PropertyBinding.sanitizeNodeName(name)));
+      if (ids.includes(-1) || new Set(ids).size !== names.length)
+        throw Error("Fitted skeleton mismatch: " + names.filter((_,i)=>ids[i]<0));
+      const g = new T.BufferGeometry();
+      g.setAttribute("position",new T.BufferAttribute(position,3));
+      g.setAttribute("color",new T.BufferAttribute(color,3));
+      g.setAttribute("skinIndex",new T.BufferAttribute(joints.map(i=>ids[i]),4));
+      g.setAttribute("skinWeight",new T.BufferAttribute(weights,4));
+      g.setIndex(new T.BufferAttribute(index,1));
+      g.computeVertexNormals();
+      const skin = new T.SkinnedMesh(g,material);
+      skin.name = "Dragonborn";
+      skin.position.copy(original.position);
+      skin.quaternion.copy(original.quaternion);
+      skin.scale.copy(original.scale);
+      skin.bind(original.skeleton, original.bindMatrix);
+      skin.frustumCulled = false;
+      original.parent.add(skin);
+      // Garments are children of the original mesh. Keep its transform live
+      // and suppress only the old skin draw, never the whole hierarchy.
+      const hidden = new T.MeshBasicMaterial({visible:false});
+      const old = [];
+      actor.group.traverse(o=>{if(o.name.startsWith("wildkin:race:"))old.push(o)});
+      return {actor,old,skin,original,hidden,sourceMaterial:original.material};
+    }
+    let model=1,crop=1,motion=0,turn=false,paused=false,angle=0.66,tilt=0.085,zoom=1;
+    let active, kit=0, request=0;
+    function show(i) {
+      model=i;
+      active.old.forEach(o=>o.visible=!i);
+      active.original.material=i?active.hidden:active.sourceMaterial;
+      active.skin.visible=!!i;
+    }
+    async function dress(i) {
+      const stamp=++request;
+      if(!actors.has(i)) actors.set(i,fit(wardrobe[i]));
+      const next=await actors.get(i);
+      if(stamp!==request)return;
+      if(active)scene.remove(active.actor.group);
+      active=next;
+      kit=i;
+      scene.add(active.actor.group);
+      show(model);
+      active.actor.update(0,0,{speed:motion*2});
+      canvas.dataset.kit=wardrobe[i];
+    }
+    await dress(0);
+    // Let the local Blender comparison sample exactly the same posed actor.
+    if(new URLSearchParams(location.search).has("capture")){
+      window.study = { get active(){return active;}, show, dress, T,
+        pose(speed,step){
+          paused=true;
+          for(let i=0;i<14;i++)active.actor.update(i*.04,.04,{speed});
+          active.actor.setGaitPhase(step);
+          active.actor.group.updateMatrixWorld(true);
+          active.skin.skeleton.update();
+        }};
+    }
+    if ((await fetch("body.png",{method:"HEAD"})).headers.get("content-type")?.startsWith("image/png"))el("proof").style.display="flex";
+    function setMode(id, defaultIndex, fn) {
+      const list = Array.from(el(id).children);
+      list.forEach(
+        (button, i) =>
+          (button.onclick = () => {
+            list.forEach((o, j) => o.setAttribute("aria-pressed", j === i));
+            fn(i);
+          }),
+      );
+      list[defaultIndex].click();
+    }
+    setMode("model",1,show);
+    setMode("kit",0,(i)=>dress(i).catch(e=>el("error").textContent=e.stack));
+    setMode("crop", 1, (i) => {
+      crop = i;
+      zoom = 1;
+    });
+    setMode("motion", 0, (i) => (motion = i));
+    el("turn").onclick = () =>
+      el("turn").setAttribute("aria-pressed", (turn = !turn));
+    el("pause").onclick = () =>
+      (el("pause").textContent = (paused = !paused) ? "Resume" : "Pause");
+    el("reset").onclick = () => {
+      angle = 0.66;
+      tilt = 0.085;
+      zoom = 1;
+      turn = false;
+      el("turn").setAttribute("aria-pressed", false);
+    };
+    canvas.onpointerdown = (e) => {
+      canvas.setPointerCapture(e.pointerId);
+      turn = false;
+      el("turn").setAttribute("aria-pressed", false);
+    };
+    canvas.onpointermove = (e) => {
+      if (canvas.hasPointerCapture(e.pointerId)) {
+        angle -= e.movementX * 0.01;
+        tilt = T.MathUtils.clamp(tilt + e.movementY * 0.007, -1.36, 1.36);
+      }
+    };
+    canvas.onwheel = (e) => {
+      e.preventDefault();
+      zoom = T.MathUtils.clamp(zoom * Math.exp(-e.deltaY * 0.0012), 0.6, 2.8);
+    };
+    new ResizeObserver(() =>
+      renderer.setSize(canvas.clientWidth, canvas.clientHeight, false),
+    ).observe(canvas);
+    // Only the study page swaps meshes. The live race registry and saves are untouched.
+    let time = 0,
+      last = performance.now();
+    function render(now) {
+      const dt = Math.min(0.05, (now - last) * 0.001);
+      last = now;
+      if (!paused) {
+        time += dt;
+        active.actor.update(time, dt, { speed: motion * 2 });
+      }
+      if (turn && !paused) angle += dt * 0.48;
+      const ratio = canvas.clientWidth / canvas.clientHeight,
+        span =
+          Math.max(crop ? 1.13 : 0.37, (crop ? 0.69 : 0.41) / ratio) / zoom;
+      const y = crop ? 0.98 : 1.662,
+        z = crop ? -0.08 : 0.085;
+      Object.assign(camera, {
+        top: span,
+        bottom: -span,
+        left: -span * ratio,
+        right: span * ratio,
+      });
+      camera.position.set(
+        4 * Math.sin(angle) * Math.cos(tilt),
+        y + 4 * Math.sin(tilt),
+        z + 4 * Math.cos(angle) * Math.cos(tilt),
+      );
+      camera.lookAt(0, y, z);
+      camera.updateProjectionMatrix();
+      renderer.render(scene, camera);
+      el("state").textContent =
+        wardrobe[kit].toUpperCase() + "  /  " +
+        (model ? "One piece" : "Original") +
+        "  ·  " +
+        renderer.info.render.triangles.toLocaleString() +
+        " triangles  ·  " +
+        renderer.info.render.calls +
+        " draws";
+      requestAnimationFrame(render);
+    }
+    render(last);
+  }
+  run().catch((e) => {
+    el("error").textContent = e.stack;
+    console.error(e);
+  });
+</script>

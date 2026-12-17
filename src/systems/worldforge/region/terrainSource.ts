@@ -8,9 +8,9 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 04/11/2026, 21:37:49
- * Dependents: components/World3D/worldGenCore.ts, components/Worldforge/AtlasDemo.tsx, hooks/app/useAppAtlasRuntime.ts, services/saveLoad/loadHistoricalTownSource.ts, services/saveLoad/saveLoadCore.ts, systems/worldforge/artifacts.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/legacySubmapBridge.ts, systems/worldforge/leaf3d/atlasGroundRestore.ts, systems/worldforge/town/historicalTownLoadContract.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts, systems/worldforge/travel/localGroundJourney.ts, types/state.ts
- * Imports: 2 files
+ * Last Sync: 14/12/2026, 00:29:06
+ * Dependents: components/World3D/World3DDemo.tsx, components/World3D/World3DScene.tsx, components/World3D/worldGenCore.ts, components/Worldforge/AtlasDemo.tsx, components/Worldforge/surveyBrowsingState.ts, hooks/app/useAppAtlasRuntime.ts, services/saveLoad/loadHistoricalTownSource.ts, services/saveLoad/saveLoadCore.ts, systems/world3d/freshExcavationWorld.ts, systems/world3d/freshHouseholdWorld.ts, systems/worldforge/artifacts.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/legacySubmapBridge.ts, systems/worldforge/leaf3d/atlasGroundRestore.ts, systems/worldforge/leaf3d/atlasSurveyArtifacts.ts, systems/worldforge/local/spatialFeatureSource.ts, systems/worldforge/town/historicalTownLoadContract.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts, systems/worldforge/townsim/residentPhysicalState.ts, systems/worldforge/travel/localGroundJourney.ts, types/state.ts
+ * Imports: 3 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -22,15 +22,11 @@
 import {generateRegion,type GenerateRegionOptions} from './generateRegion';
 import {generateRegion as generateRegionV1} from './generateRegionV1';
 
-export const CURRENT_TERRAIN_REVISION = 2 as const;
-// Sources 1/2 retain their established height-node foundations. Sources 3/4
-// pair those regional generators with the retained cell-center foundation mask.
-// A historical combination still needs independent admission or explicit choice.
-export const TERRAIN_SOURCE_REVISIONS = [1,CURRENT_TERRAIN_REVISION,3,4] as const;
-export type TerrainSourceRevision = typeof TERRAIN_SOURCE_REVISIONS[number];
+import { CURRENT_TERRAIN_REVISION, TERRAIN_SOURCE_REVISIONS, type TerrainSourceRevision } from './terrainRevisions';
+export { CURRENT_TERRAIN_REVISION, TERRAIN_SOURCE_REVISIONS, type TerrainSourceRevision };
 
 export function requireTerrainSourceRevision(value:unknown):TerrainSourceRevision {
-  if(value===1||value===CURRENT_TERRAIN_REVISION||value===3||value===4)return value;
+  for (const revision of TERRAIN_SOURCE_REVISIONS) if (revision === value) return revision;
   throw Error('This world uses an unsupported terrain source revision.');
 }
 
@@ -54,8 +50,8 @@ export function generateRegionFromSource(
   const source=requireTerrainSourceRevision(revision);
   const region=source===1||source===3
     ? generateRegionV1(atlas,cell,seed,options)
-    : generateRegion(atlas,cell,seed,options);
+    : generateRegion(atlas,cell,seed,{...options, legacyTownGrading: source === 2 || source === 4});
   // Existing artifacts retain their exact shape. New historical profiles carry
   // additive provenance through the normal worker, Atlas and rest build paths.
-  return source===3||source===4?{...region,terrainSourceRevision:source}:region;
+  return source>=3?{...region,terrainSourceRevision:source}:region;
 }

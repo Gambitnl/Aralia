@@ -59,10 +59,14 @@ export interface FootingMeshRequest {
 
 /** A whole admitted batch is published together, so paving and land never adopt
  * different requested windows. Source arrays are read only throughout. */
-export function buildFootingMeshes(request: FootingMeshRequest, heightAt: TerrainFootingDetail['heightAt']): FootingMeshOutput[] {
+export function buildFootingMeshes(
+  request: FootingMeshRequest, heightAt: TerrainFootingDetail['heightAt'],
+  { omitUnchanged = false }: { omitUnchanged?: boolean } = {},
+): FootingMeshOutput[] {
   const terrainDetails = request.terrainDetails.map(d => ({ ...d, heightAt }));
   const roadDetails = request.roadDetails.map(d => ({ ...d, heightAt }));
-  return request.chunks.map(chunk => {
+  const outputs: FootingMeshOutput[] = [];
+  for (const chunk of request.chunks) {
     const at = { x: chunk.cx * WORLD3D_CONFIG.CHUNK_WORLD_SIZE, z: chunk.cy * WORLD3D_CONFIG.CHUNK_WORLD_SIZE };
     let roads = chunk.roads ? [chunk.roads] : [];
     let roadVerges = chunk.roadVerges;
@@ -70,8 +74,14 @@ export function buildFootingMeshes(request: FootingMeshRequest, heightAt: Terrai
       roads = roads.flatMap(part => refineRoadMeshesForFooting(part, at, detail));
       if (roadVerges && request.refineVerges) roadVerges = refineRoadMeshForFooting(roadVerges, at, detail);
     }
-    return { key: chunk.key, terrain: refineTerrainForDetails(chunk.terrain, at, terrainDetails), roads, roadVerges };
-  });
+    const terrain = refineTerrainForDetails(chunk.terrain, at, terrainDetails);
+    // Only the canonical builders can establish that every array was retained.
+    // The renderer already uses its original chunk when no replacement arrives.
+    const roadsUnchanged = chunk.roads ? roads.length === 1 && roads[0] === chunk.roads : roads.length === 0;
+    if (omitUnchanged && terrain === chunk.terrain && roadsUnchanged && roadVerges === chunk.roadVerges) continue;
+    outputs.push({ key: chunk.key, terrain, roads, roadVerges });
+  }
+  return outputs;
 }
 
 /** Only worker-owned result buffers may be transferred. Deduplicate arrays that

@@ -28,7 +28,8 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Vector3, type Object3D } from 'three';
 import type { EntityBlueprint } from '@/systems/entities3d/types';
-import { assembleEntity, gameBodyOptions, type BodyTech } from '@/systems/entities3d/three/assembleEntity';
+import { assembleEntity, gameGarmentOptions, type BodyTech } from '@/systems/entities3d/three/assembleEntity';
+import { useWildkinEntityHandle } from '@/components/entities3d/useWildkinEntityHandle';
 import type { LocomotionState } from '@/systems/entities3d/three/gaits';
 import type { AnimationState } from './models';
 import { combatOverlayPose } from './entityOverlays';
@@ -46,6 +47,9 @@ interface EntityModelProps {
   /** G7 shared contract: sustained control-option pose (grovel/halt/…), eased
    * on per frame and eased back off when the directive expires. Null = base. */
   controlPose?: ControlPose | null;
+  /** Hold the living body's current pose while Frozen (agora-f821.4).
+   * Death still wins: `animState === 'death'` runs the normal fall. */
+  holdPose?: boolean;
   /**
    * Render-backend hook: called ONCE with the freshly assembled root, before
    * it is mounted, so a caller can rebuild materials the backend cannot draw.
@@ -65,19 +69,28 @@ interface EntityModelProps {
   /** Local anatomy override: water can use the existing continuous tube path.
    * Omitted keeps every existing combat/town actor on its current defaults. */
   bodyTech?: BodyTech;
+  /** Optional per-actor simulated cloth solver override (GG-694). When omitted,
+   * battle actors keep their lightweight gameBodyOptions default with no cloth sim. */
+  clothEngine?: import('../../../../systems/entities3d/three/assembleEntity').ClothEngine;
 }
 
-export const EntityModel: React.FC<EntityModelProps> = ({ blueprint, animState, animTimeRef, controlPose = null, adaptMaterials, bodyTech }) => {
+export const EntityModel: React.FC<EntityModelProps> = ({ blueprint, animState, animTimeRef, controlPose = null, holdPose = false, adaptMaterials, bodyTech, clothEngine }) => {
   // Tactical camera distance affords chunkier fields, and stationary tokens
   // don't need 60 Hz body rebuilds — a whole encounter must stay cheap.
   // Skinned by default (skeleton pivot flip 2026-08-18): a whole encounter of
   // actors at 2 draw calls per body instead of ~60 each.
-  const handle = useMemo(
+  const fallbackHandle = useMemo(
     () => {
+      // Enable live WebGL2 cloth on combat characters wearing cloaks, robes, hoods, tabards, or skirts.
+      const garmentOrBodyOptions = gameGarmentOptions(blueprint, {
+        nearLod: true,
+        webGpu: Boolean(adaptMaterials),
+        ...(clothEngine ? { clothEngine } : {}),
+      });
       const assembled = assembleEntity(blueprint, {
         resolutionScale: 0.7,
         fieldUpdateHz: 10,
-        ...gameBodyOptions(blueprint),
+        ...garmentOrBodyOptions,
         ...(bodyTech ? {bodyTech} : {}),
       });
       // Backend adaptation happens here, not in an effect: the group is handed
@@ -86,12 +99,20 @@ export const EntityModel: React.FC<EntityModelProps> = ({ blueprint, animState, 
       adaptMaterials?.(assembled.group);
       return assembled;
     },
-    [blueprint, adaptMaterials, bodyTech],
+    [blueprint, adaptMaterials, bodyTech, clothEngine],
   );
   useEffect(() => {
-    handle.retain();
-    return () => handle.release();
-  }, [handle]);
+    fallbackHandle.retain();
+    return () => fallbackHandle.release();
+  }, [fallbackHandle]);
+
+  const { handle: wildkinHandle } = useWildkinEntityHandle({
+    blueprint,
+    fallbackHandle,
+    adaptMaterials,
+    enabled: bodyTech !== 'segments',
+  });
+  const handle = wildkinHandle ?? fallbackHandle;
 
   const loco = useRef<LocomotionState>({
     position: new Vector3(),
@@ -110,6 +131,10 @@ export const EntityModel: React.FC<EntityModelProps> = ({ blueprint, animState, 
   }, [animState]);
 
   useFrame((state, delta) => {
+    // Frozen hold (agora-f821.4): keep the last living body frame — no
+    // breathing, gait, or action overlay — until the condition exits. Death
+    // still takes precedence because `animState === 'death'` runs normally.
+    if (holdPose && animState !== 'death') return;
     const pose = combatOverlayPose(animState, animTimeRef.current);
     // Death overrides any standing directive — a corpse does not grovel.
     const control = easeActorPose(
@@ -124,6 +149,14 @@ export const EntityModel: React.FC<EntityModelProps> = ({ blueprint, animState, 
       return; // corpse is down — keep the last body frame, skip field rebuilds
     }
     if (!settledRef.current) {
+      // Map BattleMap combat states onto Engine #6 / BipedDriver RPG poses while preserving lunge/recoil pitch.
+      loco.current.speed = animState === 'walk' ? 1.4 : 0;
+      loco.current.gesture =
+        animState === 'cast_spell' ? 'spell_cast' :
+        animState === 'attack_ranged' ? 'bow_shoot' :
+        animState === 'hit_react' ? 'shield_block' :
+        animState === 'attack_melee' ? 'dodge_evade' :
+        undefined;
       handle.update(state.clock.elapsedTime, delta, loco.current);
     }
   });

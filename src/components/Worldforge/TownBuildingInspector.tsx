@@ -30,7 +30,7 @@ import { townBuildingVisit } from './townBuildingVisit';
 import { guestBedsForVisit, guestBedsWithStairAccess, guestBedStairIssue, guestBedDescription, lodgingKeeperOnDuty, LODGING_COST_PER_MEMBER_GP } from '../../systems/gameplay/lodging';
 import type { LodgingReservation } from '../../types/rest';
 import { formatGameDateTime } from '../../utils/core/timeUtils';
-import { getGameDay } from '../../utils/core';
+import { formatGameTime, getGameDay } from '../../utils/core';
 import { householdResidentAliveAt, householdResidentLifeStatusAt, type TownLifeState } from '../../systems/worldforge/roster/agentLife';
 import { householdMemberIdentity } from '../../systems/worldforge/town/householdBrief';
 import { attendanceForVisit } from '../../systems/economy/businessAttendance';
@@ -106,6 +106,10 @@ export default function TownBuildingInspector({ worldSeed, burgId, plotId, hour,
   // closing time. Relatives are still not replacement staff, and the buttons
   // retain the same attendance and life-status checks above.
   const keeperAttendance = visit ? attendanceForVisit(visit, currentHour, life, day) : undefined;
+  const shopClock = visit?.isBusiness && gameTime instanceof Date && Number.isFinite(gameTime.getTime())
+    ? formatGameTime(gameTime, {hour: '2-digit', minute: '2-digit', hour12: false}) : null;
+  const postedTradingHours = keeperAttendance && /[0-9]{2}:[0-9]{2}/.test(keeperAttendance.hours)
+    ? keeperAttendance.hours : null;
   const retiredFromTrade = head?.occupation === 'retired' || head?.occupation.startsWith('retired ');
   const keeperUnavailableReason = `${keeperAlive && retiredFromTrade ? 'The proprietor is retired from this trade. ' : ''}${keeperAttendance?.reason ?? 'No keeper is on duty here.'}`;
   const floor = visit?.plan.floors.find((candidate) => candidate.level === level) ?? visit?.plan.floors[0];
@@ -166,6 +170,12 @@ export default function TownBuildingInspector({ worldSeed, burgId, plotId, hour,
             const station = visit.occupancy?.stationsByHour[currentHour]?.find((entry) => entry.memberIndex === index);
             return <li key={`${member.role}:${index}`}><strong>{member.name}</strong> · {words(member.role)} · {member.age} years{member.occupation ? ` · ${member.occupation}` : ''}{memberStatus(index) === 'deceased' ? ' · deceased' : memberStatus(index) === 'not-born' ? ' · not present' : memberStatus(index) === 'unresolved' ? ' · identity unverified' : station ? ` · ${station.where === 'out' ? 'away from this building' : words(station.activity)}` : ''}</li>;
           })}</ul>}
+        </section>}
+        {visit.isBusiness && keeperAttendance && <section aria-label="Trading schedule" className="mb-4 space-y-1 text-sm text-slate-300">
+          {shopClock && <p>Town time: {shopClock}</p>}
+          {postedTradingHours && <p>Posted hours: {postedTradingHours}</p>}
+          {keeperAttendance.open && <p>The keeper is scheduled to serve now. The schedule does not confirm they are present.</p>}
+          {!keeperAttendance.open && <p>{postedTradingHours ? 'Outside posted trading hours.' : keeperAttendance.hours}</p>}
         </section>}
         {visit.isBusiness && onKeeperAction && <div className="mb-4 flex flex-wrap gap-2">
           <Button variant="action" size="sm" disabled={!keeperOnDuty} onClick={() => { if (keeperOnDuty) onKeeperAction('talk'); }}>Talk to keeper</Button>

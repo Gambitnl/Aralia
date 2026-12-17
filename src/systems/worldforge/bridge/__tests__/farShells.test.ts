@@ -12,7 +12,7 @@
  * over the street ribbons they covered, which made the road network look broken.
  */
 import { describe, it, expect } from 'vitest';
-import { buildRegionShell, type FarShellGrid } from '../farShells';
+import { buildHorizonShell, buildRegionShell, horizonDrawingGrid, type FarShellGrid } from '../farShells';
 import type { LocalArtifact, RegionArtifact } from '../../artifacts';
 
 const FEET_TO_METERS = 0.3048;
@@ -48,6 +48,17 @@ function makeLocal(x: number, y: number, sideFt: number): LocalArtifact {
     features: [],
   } as unknown as LocalArtifact;
 }
+
+it('keeps coarse horizon faces out of the region that already draws a river valley',()=>{
+  const region=makeRegion(10100), local=makeLocal(4000,4000,2000);
+  const grid=buildHorizonShell({gridH:new Float32Array(16).fill(45),cellsX:4,cellsY:4,graphWidth:4,graphHeight:4,feetPerPixel:3000},region,local,0,5000);
+  const drawing = horizonDrawingGrid({
+    horizon: grid, region: buildRegionShell(region, local, 0, 5000, new Float32Array(400 * 400), 400, 400),
+  });
+  expect(grid.holeM).toBeNull();
+  expect(drawing?.holeM).toEqual({minX:-4000*FEET_TO_METERS,minZ:-4000*FEET_TO_METERS,
+    maxX:expect.closeTo(6000*FEET_TO_METERS,8),maxZ:expect.closeTo(6000*FEET_TO_METERS,8)});
+});
 
 /** Every sample position of a grid, in window-relative metres. */
 function samplePoints(g: FarShellGrid): Array<{ x: number; z: number; col: number; row: number }> {

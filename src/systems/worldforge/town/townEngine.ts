@@ -21,8 +21,8 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 09/11/2026, 01:39:23
- * Dependents: components/DesignPreview/steps/PreviewTown3D.tsx, components/DesignPreview/steps/Town3DScene.tsx, components/DesignPreview/steps/townMesh.ts, components/MapPane.tsx, components/Worldforge/TownPlanView.tsx, devtools/buildingIdentityLab/buildingIdentityLabModel.ts, systems/worldforge/bridge/buildingOccupancy.ts, systems/worldforge/town/architectureDistricts.ts, systems/worldforge/town/buildingEnsembles.ts, systems/worldforge/town/canonicalTown.ts, systems/worldforge/town/cultureStructures.ts, systems/worldforge/town/demoTownPlan.ts, systems/worldforge/town/householdBrief.ts, systems/worldforge/town/householdDistrictSites.ts, systems/worldforge/town/laneVillage.ts, systems/worldforge/town/observedTownSource.ts, systems/worldforge/town/population.ts, systems/worldforge/town/ruralHomesteadArtifacts.ts, systems/worldforge/town/ruralHomesteads.ts, systems/worldforge/town/stripFields.ts, systems/worldforge/town/townDiagnostics.ts, systems/worldforge/town/townLots.ts, systems/worldforge/town/townPlanAdapter.ts, systems/worldforge/town/townSuburbs.ts, systems/worldforge/town/voronoiTownAdapter.ts
+ * Last Sync: 13/12/2026, 14:00:09
+ * Dependents: components/DesignPreview/steps/PreviewTown3D.tsx, components/DesignPreview/steps/Town3DScene.tsx, components/DesignPreview/steps/townMesh.ts, components/MapPane.tsx, components/Worldforge/TownPlanView.tsx, devtools/buildingIdentityLab/buildingIdentityLabModel.ts, systems/worldforge/bridge/buildingOccupancy.ts, systems/worldforge/town/architectureDistricts.ts, systems/worldforge/town/bankConnection.ts, systems/worldforge/town/buildingEnsembles.ts, systems/worldforge/town/canonicalTown.ts, systems/worldforge/town/cultureStructures.ts, systems/worldforge/town/demoTownPlan.ts, systems/worldforge/town/householdBrief.ts, systems/worldforge/town/householdDistrictSites.ts, systems/worldforge/town/laneVillage.ts, systems/worldforge/town/observedTownSource.ts, systems/worldforge/town/population.ts, systems/worldforge/town/ruralHomesteadArtifacts.ts, systems/worldforge/town/ruralHomesteads.ts, systems/worldforge/town/stripFields.ts, systems/worldforge/town/townDiagnostics.ts, systems/worldforge/town/townLots.ts, systems/worldforge/town/townPlanAdapter.ts, systems/worldforge/town/townSuburbs.ts, systems/worldforge/town/voronoiTownAdapter.ts
  * Imports: 17 files
  *
  * MULTI-AGENT SAFETY:
@@ -165,6 +165,8 @@ export interface CivicStructure {
   kind: CivicKind;
   /** Footprint polygon of the civic space/building (graph coords). */
   polygon: Pt[];
+  /** A new street crossing must join both bank heights at its landings. */
+  bankConnection?: true;
   /** Index of the ward this civic structure occupies. */
   wardIndex: number;
 }
@@ -974,7 +976,7 @@ function squareAt(c: Pt, size: number): Pt[] {
  * decks that reach SEAWARD over the water from the shore (TG5) so a quay reads as
  * a pier on the water rather than a shed on land.
  */
-function pierQuad(base: Pt, dir: Pt, length: number, width: number): Pt[] {
+export function pierQuad(base: Pt, dir: Pt, length: number, width: number): Pt[] {
   const dl = Math.hypot(dir[0], dir[1]) || 1;
   const dx = dir[0] / dl, dy = dir[1] / dl;
   const px = -dy, py = dx; // perpendicular (deck half-width)
@@ -1017,7 +1019,7 @@ function segmentsCross(p1: Pt, p2: Pt, p3: Pt, p4: Pt): boolean {
  * edge-only intersections that the vertex-only test misses (two rects clipping
  * corners without a vertex inside the other).
  */
-function polygonsIntersect(a: Pt[], b: Pt[]): boolean {
+export function polygonsIntersect(a: Pt[], b: Pt[]): boolean {
   // Bounding-box reject first. Same answer (disjoint boxes cannot touch),
   // but deep lots and suburbs tripled the plot count, and the carve and
   // suburb passes test every lot against every corridor piece.
@@ -1143,7 +1145,7 @@ export function findWaterGates(ring: Pt[], water: Pt[][]): Pt[] {
 }
 
 /** Intersection point of segments p1p2 and p3p4, or null if they don't cross. */
-function segIntersectPoint(p1: Pt, p2: Pt, p3: Pt, p4: Pt): Pt | null {
+export function segIntersectPoint(p1: Pt, p2: Pt, p3: Pt, p4: Pt): Pt | null {
   const d1x = p2[0] - p1[0], d1y = p2[1] - p1[1];
   const d2x = p4[0] - p3[0], d2y = p4[1] - p3[1];
   const denom = d1x * d2y - d1y * d2x;

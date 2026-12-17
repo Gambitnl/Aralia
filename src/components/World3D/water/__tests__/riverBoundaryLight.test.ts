@@ -95,6 +95,35 @@ describe('cliff boundary radiance',()=>{
     await Promise.resolve();await Promise.resolve();for(let i=0;i<100&&workers.length<2;i++)cache.step(2);
     workers[1].port.onmessage?.({data:reply()} as MessageEvent);expect(cache.receipt().ready).toBe(true);expect(cache.receipt().revision).toBe(2);expect(cache.version).toBe(1);cache.dispose();
   });
+  it('releases the worker on transfer failure and ignores a retired callback after success',async()=>{
+    let port!:BoundaryWorkerPort, terminated=0, fail=true;
+    setRiverBoundaryWorkerFactory(()=>port={
+      onmessage:null,onerror:null,terminate:()=>{terminated++;},
+      postMessage:()=>{if(fail)throw new Error('transfer failed');},
+    });
+    const cache=new RiverBoundaryWorkerCache(), mesh=plane(), sun=new Vector3(0,1,0);
+    const start=async(revision:number)=>{
+      cache.configure([mesh],revision,bounds,sun);
+      await Promise.resolve();
+      for(let i=0;i<100&&!port?.onmessage;i++)cache.step(2);
+    };
+    try{
+      await start(1);
+      expect(cache.receipt().error).toContain('transfer failed');
+      expect(terminated).toBe(1);
+      expect(port.onmessage).toBeNull();
+
+      fail=false;await start(2);
+      const old=port.onmessage!;
+      const data={horizon:new Uint16Array(1),zenith:new Uint16Array(1),sun:new Uint16Array(1)};
+      old({data} as MessageEvent);
+      old({data} as MessageEvent);
+      expect(cache.receipt().ready).toBe(true);
+      expect(cache.version).toBe(1);
+      expect(terminated).toBe(2);
+      expect(port.onmessage).toBeNull();
+    } finally {cache.dispose();mesh.geometry.dispose();}
+  });
   it('bakes the actual cliff geometry incrementally and reports bounded work',async()=>{
     const course=defaultRiverCourse(),crest=course.at(WATERFALL.crestS);
     const geometry=buildWaterfallCliffGeometry({seed:20260928,shape:RIVER_SHAPE_DEFAULT,course});

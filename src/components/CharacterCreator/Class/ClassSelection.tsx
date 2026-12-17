@@ -35,24 +35,38 @@
  */
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
-import { Class as CharClass } from '../../../types';
+import { Class as CharClass, Race } from '../../../types';
 import { CreationStepLayout } from '../ui/CreationStepLayout';
 import { SplitPaneLayout } from '../../ui/SplitPaneLayout';
 import { ClassDetailPane } from './ClassDetailPane';
 import { SelectionListItem } from '../../ui/SelectionList';
 import { Button } from '../../ui/Button';
 import { ClassIcon } from '../../../utils/classIcons';
+import type { CharacterVisualConfig } from '../../../services/CharacterAssetService';
+import type { EntityAppearance } from '../../../systems/entities3d/types';
 
 interface ClassSelectionProps {
   classes: CharClass[];
   onClassSelect: (classId: string) => void;
   onBack: () => void;
+  /** Optional active race, appearance and visuals from the creator so the
+   * 3D class kit preview matches the hero's chosen species and body sex. */
+  selectedRace?: Race | null;
+  appearance?: EntityAppearance;
+  visuals?: CharacterVisualConfig;
+  onVisualsChange?: (visuals: Partial<CharacterVisualConfig>) => void;
+  onAppearanceChange?: (look: Partial<EntityAppearance>) => void;
 }
 
 const ClassSelection: React.FC<ClassSelectionProps> = ({
   classes,
   onClassSelect,
   onBack,
+  selectedRace = null,
+  appearance,
+  visuals,
+  onVisualsChange,
+  onAppearanceChange,
 }) => {
   const [selectedClassId, setSelectedClassId] = useState<string | null>(null);
 
@@ -106,7 +120,15 @@ const ClassSelection: React.FC<ClassSelectionProps> = ({
               transition={{ duration: 0.2 }}
               className="h-full"
             >
-              <ClassDetailPane charClass={selectedClass} onSelect={onClassSelect} />
+              <ClassDetailPane
+                charClass={selectedClass}
+                onSelect={onClassSelect}
+                selectedRace={selectedRace}
+                appearance={appearance}
+                visuals={visuals}
+                onVisualsChange={onVisualsChange}
+                onAppearanceChange={onAppearanceChange}
+              />
             </motion.div>
           ) : (
             <div className="flex items-center justify-center h-full text-gray-500 italic">

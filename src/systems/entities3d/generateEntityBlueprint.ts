@@ -98,6 +98,7 @@ export function generateEntityBlueprint(recipe: EntityRecipe): EntityBlueprint {
     const eyeHex = look?.eyeHex !== undefined ? assertHexColor(look.eyeHex, 'eyeHex') : seededEye;
     const hairHex = look?.hairHex !== undefined && options && options.hairTones.length > 0 ? assertHexColor(look.hairHex, 'hairHex') : seededHair;
     const features = options ? applyAppearanceParts(profile.features, look, options, hairHex) : profile.features;
+    const hasNonEmptyLook = Boolean(look && Object.keys(look).length > 0);
     return {
       gait: profile.gait,
       frame,
@@ -112,6 +113,15 @@ export function generateEntityBlueprint(recipe: EntityRecipe): EntityBlueprint {
       },
       parts: [...features, ...(recipe.gearOverride ?? kit.gear)],
       label: `${race.name} ${cls.name}`,
+      characterMeta: {
+        raceId: recipe.raceId,
+        classId: recipe.classId,
+        seed: recipe.seed,
+        ...(look?.sex ? { sex: look.sex } : {}),
+        ...(recipe.equippedItems ? { equippedItems: recipe.equippedItems } : {}),
+        ...(hasNonEmptyLook ? { appearance: look } : {}),
+        ...(recipe.isCommoner ? { isCommoner: true } : {}),
+      },
     };
   }
 

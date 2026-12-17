@@ -41,6 +41,7 @@
 
 import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
+import { beginWorld3DWork, endWorld3DWork } from '@/devtools/perf/world3dLivePerf';
 import * as THREE from 'three';
 import { GROUND_FOG_FAR, GROUND_FOG_NEAR, type CanopyInterior } from './canopyInterior';
 import { isWebGpuWorldEnabled } from './webgpuWorldFlag';
@@ -252,8 +253,8 @@ export function sunFromTime(hours: number): SunState {
 export const DEFAULT_TIME_OF_DAY_H = 18.2;
 
 /** Half-extent (m) of the NEAR follow shadow frustum — walking-scale neighbourhood. */
-const SHADOW_HALF_M = 220;
-const SHADOW_MAP_SIZE = 2048;
+const SHADOW_HALF_M = 140;
+const SHADOW_MAP_SIZE = 1024;
 /**
  * Coarse SECOND cascade: a much larger frustum on a lower-res map so shadows
  * stay legible out to town-overview distance instead of ending at ~220 m. One
@@ -373,7 +374,12 @@ const GradientSky: React.FC<{
 
   // Follow the camera so the horizon stays at eye level as the player moves.
   useFrame(({ camera }) => {
-    meshRef.current?.position.copy(camera.position);
+    const _t0 = beginWorld3DWork();
+    try {
+      meshRef.current?.position.copy(camera.position);
+    } finally {
+      endWorld3DWork('gameplay: lighting', _t0);
+    }
   });
 
   useEffect(() => () => material.dispose(), [material]);
@@ -409,17 +415,35 @@ const World3DLighting: React.FC<{
   const lightRef = useRef<THREE.DirectionalLight>(null);
   const farLightRef = useRef<THREE.DirectionalLight>(null);
   const castShadows = viewProfile === 'ground';
+  const shadowFrameCounter = useRef(0);
+  const lastShadowSunDir = useRef<readonly [number, number, number] | null>(null);
+  const lastShadowCamPos = useRef<{ x: number; z: number } | null>(null);
 
   // R3F pierced `shadow-camera-*` props set the ortho bounds but do NOT call
   // updateProjectionMatrix(), so without this the shadow frustum silently stays
   // at the three.js default ±5 m — shadows exist in a 10 m patch and look absent.
   useEffect(() => {
     // `.shadow` is absent on the mocked light in the jsdom test environment.
-    lightRef.current?.shadow?.camera?.updateProjectionMatrix();
+    const primaryShadow = lightRef.current?.shadow;
+    primaryShadow?.camera?.updateProjectionMatrix();
     farLightRef.current?.shadow?.camera?.updateProjectionMatrix();
     // Both sun shadow cameras also draw the shadow-only layer (hidden roofs).
-    lightRef.current?.shadow?.camera?.layers.enable(SHADOW_ONLY_LAYER);
+    primaryShadow?.camera?.layers.enable(SHADOW_ONLY_LAYER);
     farLightRef.current?.shadow?.camera?.layers.enable(SHADOW_ONLY_LAYER);
+
+    // On WebGPU, render the primary 1024x1024 directional shadow map on an
+    // adaptive cadence (controlled inside useFrame) to cut shadow-pass cost
+    // while keeping shadows anchored against their last texel-snapped pose.
+    if (WEBGPU_WORLD && castShadows && primaryShadow) {
+      primaryShadow.autoUpdate = false;
+      primaryShadow.needsUpdate = true;
+      shadowFrameCounter.current = 0;
+      lastShadowSunDir.current = null;
+      lastShadowCamPos.current = null;
+    }
+    return () => {
+      if (primaryShadow) primaryShadow.autoUpdate = true;
+    };
   }, [castShadows]);
 
   // Follow the camera with the shadow frustum, snapped to shadow-map texels so
@@ -427,6 +451,8 @@ const World3DLighting: React.FC<{
   // single cascade). Without this a static frustum either misses the player or
   // has to span the whole streamed window at mush resolution.
   useFrame(({ camera }) => {
+    const _lightT0 = beginWorld3DWork();
+    try {
     if (!castShadows) return;
     const useFarShadow = shouldUseFarShadow(camera.position.y, shadowReferenceY);
 
@@ -476,9 +502,46 @@ const World3DLighting: React.FC<{
         tz + sun.direction[2] * SUN_DIST_M,
       );
     };
-    followFrustum(lightRef.current, SHADOW_HALF_M, SHADOW_MAP_SIZE);
+    if (WEBGPU_WORLD) {
+      shadowFrameCounter.current += 1;
+      const frame = shadowFrameCounter.current;
+      const prevDir = lastShadowSunDir.current;
+      const sunDirChanged =
+        !prevDir ||
+        Math.hypot(
+          sun.direction[0] - prevDir[0],
+          sun.direction[1] - prevDir[1],
+          sun.direction[2] - prevDir[2],
+        ) > 1e-4;
+      const prevCam = lastShadowCamPos.current;
+      const camDelta = prevCam
+        ? Math.hypot(camera.position.x - prevCam.x, camera.position.z - prevCam.z)
+        : Infinity;
+      // Update shadows right away on sun tilt or fast camera pans (>4.0 m),
+      // every 10th frame while walking, and every 48th frame while idle so
+      // shadow passes stay off the critical 60 FPS path.
+      const shouldRefreshShadow =
+        frame <= 3 ||
+        sunDirChanged ||
+        camDelta >= 4.0 ||
+        (camDelta >= 0.05 && frame % 10 === 0) ||
+        frame % 48 === 0;
+      if (shouldRefreshShadow) {
+        followFrustum(lightRef.current, SHADOW_HALF_M, SHADOW_MAP_SIZE);
+        lastShadowSunDir.current = [sun.direction[0], sun.direction[1], sun.direction[2]];
+        lastShadowCamPos.current = { x: camera.position.x, z: camera.position.z };
+        if (lightRef.current?.shadow) {
+          lightRef.current.shadow.needsUpdate = true;
+        }
+      }
+    } else {
+      followFrustum(lightRef.current, SHADOW_HALF_M, SHADOW_MAP_SIZE);
+    }
     if (useFarShadow) {
       followFrustum(farLightRef.current, FAR_SHADOW_HALF_M, FAR_SHADOW_MAP_SIZE);
+    }
+    } finally {
+      endWorld3DWork('gameplay: lighting', _lightT0);
     }
   });
 
@@ -495,10 +558,11 @@ const World3DLighting: React.FC<{
         sunDir={sun.direction}
       />
       {/* Cool sky / warm ground-bounce hemisphere fill. Canopy shade dims it
-          via `interior.lightMul`; intensity rides its own prop (not args) so
-          the damped per-frame value updates the light instead of rebuilding it. */}
+          via `interior.lightMul`. Fiber replaces objects when constructor args
+          change. Keep daylight on live props so the WebGPU light ID survives. */}
       <hemisphereLight
-        args={[sun.hemiSkyColor, sun.hemiGroundColor]}
+        color={sun.hemiSkyColor}
+        groundColor={sun.hemiGroundColor}
         intensity={sun.hemiIntensity * (interior?.lightMul ?? 1)}
       />
       {/* Warm sun key — NEAR cascade. Carries the majority of the key so the
@@ -563,14 +627,15 @@ const World3DLighting: React.FC<{
           meet the artifact-edge haze; continent keeps the km-scale falloff.
           Near distances stay generous so the midground never grays out. Under
           canopy (forests Task 11) the damped interior override pulls the
-          ground fog in further so the woods close around the player. */}
+          ground fog in further so the woods close around the player.
+          Fog requires an initial color. Keep it constant so even a one-shade
+          change reuses the scene's fog node and its cached material shaders. */}
       <fog
         attach="fog"
-        args={
-          viewProfile === 'ground'
-            ? [sun.fogColor, interior?.fogNear ?? GROUND_FOG_NEAR, interior?.fogFar ?? GROUND_FOG_FAR]
-            : [sun.fogColor, 1100, 5200]
-        }
+        args={[0xffffff]}
+        color={sun.fogColor}
+        near={viewProfile === 'ground' ? interior?.fogNear ?? GROUND_FOG_NEAR : 1100}
+        far={viewProfile === 'ground' ? interior?.fogFar ?? GROUND_FOG_FAR : 5200}
       />
     </>
   );

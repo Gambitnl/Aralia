@@ -13,13 +13,14 @@ import * as physicalStreet from '../residentStreetProgress';
 import * as routineDebugLog from '@/utils/debugLog';
 import {createResidentPlanningFrameBudget} from '../residentInteriorMotion';
 
-const inputs=vi.hoisted(()=>({targetZ:1,walkSpeedMps:1.2,cycleHz:2,geometries:null as any[]|null,shortGeometries:null as any[]|null,sourceRequest:null as any,nodes:null as any[]|null,frame:undefined as undefined|((state:any,delta:number)=>void)}));
+const bake=vi.hoisted(()=>({probe:false,normal:false,short:false,frames:0,run:vi.fn(),activity:vi.fn()}));
+const inputs=vi.hoisted(()=>({targetZ:1,walkSpeedMps:1.2,cycleHz:2,geometries:null as any[]|null,shortGeometries:null as any[]|null,sourceRequest:null as any,probeRetention:false,nodes:null as any[]|null,frame:undefined as undefined|((state:any,delta:number)=>void)}));
 vi.mock('@react-three/fiber',()=>({useFrame:(callback:any)=>{inputs.frame=callback;}}));
-vi.mock('@/systems/worldforge/bridge/groundAgentMotion',()=>({groundAgentScenePositions:()=>inputs.nodes??[{
+vi.mock('@/systems/worldforge/bridge/groundAgentMotion',()=>({groundAgentScenePositions:(_ground:unknown,_at:unknown,_bodies:unknown,options:{retainOccupant?:(burgId:number,id:number)=>boolean})=>(inputs.nodes??[{
   burgId:1,occupantId:1,name:'Resident',xM:20,zM:inputs.targetZ,surfaceY:0,
   gridX:20/WORLD3D_CONFIG.METERS_PER_CELL,gridY:inputs.targetZ/WORLD3D_CONFIG.METERS_PER_CELL,
-  outdoors:true,moving:true,activity:'walking'}],groundResidentStreetRequest:()=>inputs.sourceRequest??{kind:'absent'}}));
-vi.mock('../InteriorOccupants',()=>({collectResidentHandoffIndex:()=>new Map(),residentAncestryIndex:()=>new Map([['1:1','Human']]),
+  outdoors:true,moving:true,activity:'walking'}]).filter(node=>!inputs.probeRetention||node.outdoors||options.retainOccupant?.(node.burgId,node.occupantId)),groundResidentStreetRequest:()=>inputs.sourceRequest??{kind:'absent'}}));
+vi.mock('../InteriorOccupants',()=>({collectResidentHandoffIndex:()=>inputs.probeRetention?new Map([['1:1',{stableKey:'household:member',occupant:{}}]]):new Map(),residentAncestryIndex:()=>new Map([['1:1','Human']]),
   residentIdentityKey:()=> 'household:member',residentRenderKey:(b:number,p:number)=>b+':'+p,
   residentRenderOwnerAtClock:()=> 'street',residentRosterIndex:()=>new Map((inputs.nodes??[{burgId:1,occupantId:1}])
     .map(node=>[node.burgId+':'+node.occupantId,node.occupantId===1?'household:member':'household:member:'+node.occupantId]))}));
@@ -28,8 +29,8 @@ vi.mock('@/systems/entities3d/parts',()=>({registerAllParts:()=>{}}));
 vi.mock('@/systems/entities3d/recipeFromOccupant',async()=>{
   const {BoxGeometry}=await import('three');const geometry=new BoxGeometry(.4,1.8,.4);geometry.translate(0,.9,0);
   const geometries=Array.from({length:9},()=>geometry.clone());inputs.geometries=geometries;const arch={geometries,heightM:1.8};
-  return {CROWD_ACTIVITIES:[],stepCrowdActivityBake:()=>true,crowdArchetypeForGroup:()=>({...arch,walkSpeedMps:inputs.walkSpeedMps,cycleHz:inputs.cycleHz}),
-    peekCrowdActivityFrames:()=>new Map(),peekCrowdArchetype:(_group:string,speed?:number)=>({...arch,geometries:speed&&inputs.shortGeometries?inputs.shortGeometries:arch.geometries,walkSpeedMps:speed&&inputs.shortGeometries?speed:inputs.walkSpeedMps,cycleHz:inputs.cycleHz})};
+  return {CROWD_ACTIVITIES:[],stepCrowdActivityBake:()=>{if(!bake.probe)return true;bake.activity();return ++bake.frames>=2;},crowdArchetypeForGroup:(_group:string,speed?:number)=>{if(bake.probe){bake.run(speed?'short':'normal');if(speed)bake.short=true;else bake.normal=true;}return {...arch,walkSpeedMps:inputs.walkSpeedMps,cycleHz:inputs.cycleHz};},
+    peekCrowdActivityFrames:()=>bake.probe&&bake.frames<2?null:new Map(),peekCrowdArchetype:(_group:string,speed?:number)=>bake.probe&&!(speed?bake.short:bake.normal)?null:({...arch,geometries:speed&&inputs.shortGeometries?inputs.shortGeometries:arch.geometries,walkSpeedMps:speed&&inputs.shortGeometries?speed:inputs.walkSpeedMps,cycleHz:inputs.cycleHz})};
 });
 vi.mock('@/systems/entities3d/three/toon',()=>({toonGradient:()=>null,ENTITY_RENDER_MODE:'toon'}));
 vi.mock('@/systems/entities3d/anim/clipStore',()=>({loadHumanoidClips:async()=>new Map()}));
@@ -372,4 +373,67 @@ it('refuses a shorter stride whose real limbs would create a new contact from th
   expect(phases.length).toBeGreaterThan(0);expect(phases.some(p=>inputs.shortGeometries!.includes(p))).toBe(false);
   expect(space.size).toBe(1);
  }finally{view.unmount();target.mockRestore();draw.mockRestore();inputs.geometries!.splice(0,9,...originals);inputs.shortGeometries=null;}
+});
+
+
+it('reads street ownership once across both bracket samples, but movement re-reads accepted feet',()=>{
+  const observation={sourceIdentity:'bracket-owner',observedAt:'0351-01-01T08:00:00Z'};
+  const ledger=new ResidentPoseLedger(()=>observation),space=new Map(),g=ground();
+  g.rosters=[{burgId:1,occupants:[{id:1,householdMemberId:'b1:head'}]}] as never;
+  const initial={xM:20,yM:0,zM:1,yawRad:0};
+  const sourceKey='retained-corner';
+  ledger.accept('household:member',initial,{streetRoute:{sourceKey,nextWaypointIndex:1}});
+  inputs.probeRetention=true;
+  inputs.nodes=[{burgId:1,occupantId:1,name:'Resident',xM:20,zM:4,surfaceY:0,
+    gridX:20/WORLD3D_CONFIG.METERS_PER_CELL,gridY:4/WORLD3D_CONFIG.METERS_PER_CELL,
+    outdoors:false,moving:true,activity:'walking'}];
+  inputs.sourceRequest={kind:'ready',sourceKey,leg:{departed:true,fromPlotId:1,toPlotId:2,
+    route:[{xM:20,zM:1},{xM:20,zM:1.15},{xM:20.8,zM:1.15}]}};
+  const target=vi.spyOn(physicalStreet,'residentStreetTarget');
+  const view=render(<GroundFurnishingContext.Provider value={{residentLife:{readObservation:()=>observation}} as any}>
+    <ActorPersonalSpaceContext.Provider value={space}><ResidentPoseContext.Provider value={ledger}>
+      <GroundAgents ground={g} loaded={[]} sceneOrigin={{x:0,z:0}}/>
+    </ResidentPoseContext.Provider></ActorPersonalSpaceContext.Provider></GroundFurnishingContext.Provider>);
+  try{
+    frame(0);
+    const bracketAndMovementCount=target.mock.calls.length;
+    const first=ledger.readReceipt('household:member')!;
+    expect(first.pose.zM).toBeCloseTo(1.12,5);
+    expect(first.pose.yawRad).toBeCloseTo(0,5);
+    expect(first.streetRoute).toEqual({sourceKey,nextWaypointIndex:1});
+    target.mockClear();
+    frame(.1);
+    expect(target.mock.calls.some(([, , , ,pose,cursor])=>
+      pose.zM===first.pose.zM&&cursor?.nextWaypointIndex===1)).toBe(true);
+    const second=ledger.readReceipt('household:member')!;
+    expect(second.streetRoute).toEqual({sourceKey,nextWaypointIndex:2});
+    expect(second.pose.xM).toBeGreaterThan(first.pose.xM);
+    expect(second.pose.yawRad).not.toBe(first.pose.yawRad);
+    expect(space.get('resident:household:member')).toMatchObject({xM:second.pose.xM,zM:second.pose.zM});
+    expect(bracketAndMovementCount).toBe(2); // One in A/B preparation, one in physical movement.
+  }finally{view.unmount();target.mockRestore();inputs.nodes=null;inputs.sourceRequest=null;inputs.probeRetention=false;}
+});
+
+it('suspends both queued crowd bake kinds under scene coverage and resumes the same partial activity work',async()=>{
+ vi.useFakeTimers();
+ bake.probe=true;bake.normal=false;bake.short=false;bake.frames=0;bake.run.mockClear();bake.activity.mockClear();
+ const g=ground(), loaded:never[]=[], origin={x:0,z:0};
+ const tree=(suspendBakes:boolean)=><GroundAgents ground={g} loaded={loaded} sceneOrigin={origin} {...{suspendBakes}}/>;
+ const view=render(tree(false));
+ const tick=(ms:number)=>act(async()=>{await vi.advanceTimersByTimeAsync(ms);});
+ try{
+  await tick(31);
+  view.rerender(tree(true));
+  await tick(200);
+  expect(bake.run).not.toHaveBeenCalled();expect(bake.activity).not.toHaveBeenCalled();
+  view.rerender(tree(false));
+  await tick(42);
+  expect(bake.run.mock.calls).toEqual([['normal']]);expect(bake.activity).toHaveBeenCalledTimes(1);
+  view.rerender(tree(true));
+  await tick(200);
+  expect(bake.run).toHaveBeenCalledTimes(1);expect(bake.activity).toHaveBeenCalledTimes(1);
+  view.rerender(tree(false));
+  await tick(160);
+  expect(bake.run.mock.calls).toEqual([['normal'],['short']]);expect(bake.activity).toHaveBeenCalledTimes(2);
+ }finally{view.unmount();bake.probe=false;vi.useRealTimers();}
 });

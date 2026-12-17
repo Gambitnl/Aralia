@@ -3,7 +3,7 @@ import {ensurePlaySession,releasePlaySession,sessionSaveKey,currentPlaySession} 
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {createMockGameState,createMockPlayerCharacter} from '@/utils/core';
 import {GamePhase} from '@/types';
-import {saveGame,emergencySaveSync,refreshSaveSlotIndex} from '@/services/saveLoadService';
+import {saveGame,emergencySaveSync,refreshSaveSlotIndex,AUTO_SAVE_SLOT_KEY} from '@/services/saveLoadService';
 import {setIndexedDbAvailable} from '../saveLoadHelpers';
 import {registerResidentPhysicalCapture,captureResidentPhysicalGameState,inspectResidentPhysicalSource,type ResidentSourceInspection} from '../residentPhysicalCapture';
 import type {ResidentPhysicalBatch} from '@/systems/worldforge/townsim/residentPhysicalState';
@@ -29,6 +29,31 @@ afterEach(()=>{releasePlaySession();for(const stop of release.splice(0))stop();v
 const payload=(slot='capture')=>JSON.parse(localStorage.getItem('aralia_rpg_slot_'+slot)!);
 
 describe('normal resident capture at the save boundary',()=>{
+  it('keeps the previous rolling save if a historical-town state has no admitted party feet',async()=>{
+    const {state}=fixture();
+    const town=state.townSim[379];
+    const stateMissingFeet={...state,playerGroundPos:null,
+      townSim:{379:{...town,villagers:{1:{...town.villagers[1],householdMemberId:undefined}}}},
+      worldBusinesses:{shop:{burgId:379,locationId:'cell_4529'} as typeof state.worldBusinesses[string]}};
+    const options={isAutoSave:true,captureLiveResidents:true};
+    expect((await saveGame(state,AUTO_SAVE_SLOT_KEY,undefined,options)).success).toBe(true);
+    const key=sessionSaveKey('autosave');
+    const before=localStorage.getItem(key);
+    expect(before).not.toBeNull();
+    expect((await saveGame(stateMissingFeet,AUTO_SAVE_SLOT_KEY,undefined,options)).success).toBe(false);
+    expect(localStorage.getItem(key)).toBe(before);
+    const {handleSaveGame}=await import('@/hooks/actions/handleSystemAndUi');
+    const addMessage=vi.fn();
+    const previousSlot=currentPlaySession()!.continueSlotId;
+    await handleSaveGame({gameState:stateMissingFeet,dispatch:vi.fn(),addMessage});
+    expect(addMessage).toHaveBeenCalledExactlyOnceWith(
+      'The party position is waiting for the town ground. Your previous save was kept.', 'system');
+    expect(currentPlaySession()!.continueSlotId).toBe(previousSlot);
+    expect(localStorage.getItem(key)).toBe(before);
+    expect((await saveGame({...stateMissingFeet,playerGroundPos:state.playerGroundPos},
+      AUTO_SAVE_SLOT_KEY,undefined,options)).success).toBe(true);
+  });
+
   it('publishes validated evidence only for opted-in normal saving, before storage yields',async()=>{
     const {state,batch}=fixture(),retain=vi.fn();
     release.push(registerResidentPhysicalCapture({worldSeed:17,leaderId:state.party[0].id,readState:()=>state,
@@ -218,9 +243,20 @@ describe('normal resident capture at the save boundary',()=>{
     const {state,batch}=fixture(),capture=vi.fn(()=>({kind:'ready' as const,batches:[batch]}));
     release.push(registerResidentPhysicalCapture({worldSeed:17,leaderId:state.party[0].id,readState:()=>state,capture}));
     const {handleSaveGame}=await import('@/hooks/actions/handleSystemAndUi');
-    await handleSaveGame({gameState:state,dispatch:vi.fn(),addMessage:vi.fn()});
+    const addMessage=vi.fn();
+    await handleSaveGame({gameState:state,dispatch:vi.fn(),addMessage});
+    expect(addMessage).toHaveBeenCalledExactlyOnceWith('Game Saved!', 'system');
     expect(capture).toHaveBeenCalledTimes(1);
     const saved=JSON.parse(localStorage.getItem(currentPlaySession()!.continueSlotId!)!);
     expect(saved.state.townSim[379].residentPhysicalState.positions['b201:head'].xM).toBe(1);
+  });
+  it('keeps unrelated capture details out of the manual Adventure Log',async()=>{
+    const {state}=fixture();
+    release.push(registerResidentPhysicalCapture({worldSeed:17,leaderId:state.party[0].id,readState:()=>state,
+      capture:()=>({kind:'blocked',message:'Technical capture details must stay out of the Adventure Log.'})}));
+    const {handleSaveGame}=await import('@/hooks/actions/handleSystemAndUi');
+    const addMessage=vi.fn();
+    await handleSaveGame({gameState:state,dispatch:vi.fn(),addMessage});
+    expect(addMessage).toHaveBeenCalledExactlyOnceWith('Failed to save game. Check console or try again later.', 'system');
   });
 });

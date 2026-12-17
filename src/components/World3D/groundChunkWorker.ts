@@ -77,27 +77,34 @@ function handle(msg: MeshRequest): void {
 }
 
 function meshAndPost(world: GroundWorld, msg: LoadRequest): void {
-  const bundle = handleGroundChunkRequest(world, { cx: msg.cx, cy: msg.cy, resolution: msg.resolution,
-    ...(msg.treeSourceKey !== undefined ? { treeSourceKey: msg.treeSourceKey } : {}) });
+  try {
+    const bundle = handleGroundChunkRequest(world, { cx: msg.cx, cy: msg.cy, resolution: msg.resolution,
+      ...(msg.treeSourceKey !== undefined ? { treeSourceKey: msg.treeSourceKey } : {}) });
 
-  // Transfer all underlying array buffers so it's a zero-copy transfer to the main thread.
-  const transfer: Transferable[] = [
-    bundle.terrain.positions.buffer,
-    bundle.terrain.indices.buffer,
-    bundle.terrain.normals.buffer,
-    bundle.terrain.colors.buffer,
-  ];
-  if (bundle.terrain.skirts) {
-    for (const strip of Object.values(bundle.terrain.skirts)) {
-      transfer.push(strip.positions.buffer, strip.indices.buffer, strip.normals.buffer, strip.colors.buffer);
+    // Transfer all underlying array buffers so it's a zero-copy transfer to the main thread.
+    const transfer: Transferable[] = [
+      bundle.terrain.positions.buffer,
+      bundle.terrain.indices.buffer,
+      bundle.terrain.normals.buffer,
+      bundle.terrain.colors.buffer,
+    ];
+    if (bundle.terrain.skirts) {
+      for (const strip of Object.values(bundle.terrain.skirts)) {
+        transfer.push(strip.positions.buffer, strip.indices.buffer, strip.normals.buffer, strip.colors.buffer);
+      }
     }
+    if (bundle.water) transfer.push(bundle.water.positions.buffer, bundle.water.indices.buffer, bundle.water.normals.buffer);
+    if (bundle.roads) {
+      transfer.push(bundle.roads.positions.buffer, bundle.roads.indices.buffer, bundle.roads.normals.buffer);
+      if (bundle.roads.colors) transfer.push(bundle.roads.colors.buffer);
+    }
+    if (bundle.vegetation) transfer.push(bundle.vegetation.positions.buffer, bundle.vegetation.scales.buffer, bundle.vegetation.rotations.buffer);
+    if (bundle.bushes) transfer.push(bundle.bushes.positions.buffer, bundle.bushes.scales.buffer, bundle.bushes.rotations.buffer);
+    (self as unknown as Worker).postMessage({ id: msg.id, bundle }, transfer);
+  } catch (err) {
+    // Report per-chunk build failures back to the caller instead of crashing
+    // the shared worker thread and stranding sibling chunks in pending state.
+    const message = err instanceof Error ? err.message : String(err);
+    (self as unknown as Worker).postMessage({ id: msg.id, error: message });
   }
-  if (bundle.water) transfer.push(bundle.water.positions.buffer, bundle.water.indices.buffer, bundle.water.normals.buffer);
-  if (bundle.roads) {
-    transfer.push(bundle.roads.positions.buffer, bundle.roads.indices.buffer, bundle.roads.normals.buffer);
-    if (bundle.roads.colors) transfer.push(bundle.roads.colors.buffer);
-  }
-  if (bundle.vegetation) transfer.push(bundle.vegetation.positions.buffer, bundle.vegetation.scales.buffer, bundle.vegetation.rotations.buffer);
-  if (bundle.bushes) transfer.push(bundle.bushes.positions.buffer, bundle.bushes.scales.buffer, bundle.bushes.rotations.buffer);
-  (self as unknown as Worker).postMessage({ id: msg.id, bundle }, transfer);
 }

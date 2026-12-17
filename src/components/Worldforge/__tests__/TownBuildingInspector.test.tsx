@@ -5,6 +5,9 @@ import { describe, expect, it, vi } from 'vitest';
 import TownBuildingInspector from '../TownBuildingInspector';
 import { townBuildingChoices, townBuildingVisit } from '../townBuildingVisit';
 
+import { attendanceForVisit } from '../../../systems/economy/businessAttendance';
+import { getGameDay } from '../../../utils/core';
+
 const seed = 1793146029630;
 // GG-552 (2026-11-01): the town-look rules re-lay out every NEW town (Remy's
 // ruling q2, layout revision 2). These played towns keep the layout their save
@@ -168,3 +171,40 @@ describe('institutional roles in the current household view',()=>{
   expect(family).toHaveTextContent('innkeeper'); expect(family).toHaveTextContent('keeps the household'); // Re-pinned 2026-10-31 (GG-541): Fenna now keeps an inn. expect(action).not.toHaveBeenCalled(); expect(JSON.stringify(life)).toBe(before);
  },60000);
 });
+
+it('shows posted trading hours and current town time without claiming the keeper is present', () => {
+  const burgId = 10, plotId = 48;
+  const action = vi.fn();
+  const base = { worldSeed: seed, burgId, plotId, life: SAVED_LIFE, onClose: vi.fn(), onKeeperAction: action };
+  const time = new Date('0351-01-03T10:37:00.000Z');
+  const absentTime = new Date('0351-01-03T07:12:00.000Z');
+  const visit = townBuildingVisit(seed, burgId, plotId, undefined, undefined, SAVED);
+  const scheduled = attendanceForVisit(visit, 10, SAVED_LIFE, getGameDay(time));
+  const offDuty = attendanceForVisit(visit, 7, SAVED_LIFE, getGameDay(absentTime));
+  expect(scheduled.open).toBe(true);
+  expect(offDuty.open).toBe(false);
+  const { rerender } = render(<TownBuildingInspector {...base} hour={10} gameTime={time} />);
+  const hours = () => within(screen.getByRole('region', { name: 'Trading schedule' }));
+  expect(hours().getByText(/Town time: 10:37/)).toBeInTheDocument();
+  expect(hours().getByText(/Posted hours:/)).toHaveTextContent(scheduled.hours);
+  expect(hours().getByText(/scheduled to serve/i)).toHaveTextContent(/not confirm.*present/i);
+  expect(screen.getByRole('button', { name: 'Browse goods' })).toBeEnabled();
+  expect(action).not.toHaveBeenCalled();
+  rerender(<TownBuildingInspector {...base} hour={7} gameTime={absentTime} />);
+  expect(hours().getByText(/Town time: 07:12/)).toBeInTheDocument();
+  expect(hours().getByText(/Posted hours:/)).toHaveTextContent(offDuty.hours);
+  expect(hours().queryByText(/scheduled to serve/i)).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Browse goods' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Browse goods' }));
+  expect(action).not.toHaveBeenCalled();
+}, 60_000);
+
+it('does not show trading schedule or generated pathing metadata on a private home', () => {
+  const plot = townBuildingChoices(seed, 10).find((choice) =>
+    choice.role === 'house' && townBuildingVisit(seed, 10, choice.id).manifests.length > 0)!;
+  render(<TownBuildingInspector worldSeed={seed} burgId={10} plotId={plot.id} hour={10}
+    gameTime={new Date('0351-01-03T10:37:00.000Z')} onClose={vi.fn()} />);
+  expect(screen.queryByRole('region', { name: 'Trading schedule' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Browse goods' })).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Furnished floor plan').textContent).not.toMatch(/child:\d|servant:\d/);
+}, 60_000);

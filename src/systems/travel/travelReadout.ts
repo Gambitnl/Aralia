@@ -47,7 +47,7 @@ export function formatForcedMarchWarning(minutes: number): string | null {
   if (!Number.isFinite(minutes) || minutes <= 0) return null;
   const status = calculateForcedMarchStatus(minutes / 60);
   if (!status.isForcedMarch || status.constitutionSaveDC <= 0) return null;
-  return `Exhaustion risk: DC ${status.constitutionSaveDC} Constitution saves. A failed save slows later travel.`;
+  return `Exhaustion risk: After 8 hours, make a Constitution save for each additional completed hour of travel, up to DC ${status.constitutionSaveDC} on this route if starting rested. A failed save slows later travel.`;
 }
 
 /** Human distance: "0.4 mi", "19 mi". */

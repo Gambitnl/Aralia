@@ -31,7 +31,8 @@ Task `agora-9ed9.12` remains in progress. The source inventory found 17 literal 
 | `components/DesignPreview/steps/createLandVolumeClient.ts` | Migrated locally. Source and its nine-case fixture are ignored preview files. Cache identities, inline fallback, 12-second watchdog and retain/release behavior retained. |
 | `components/BattleMap/terrain/createArenaVolumeClient.ts` | Migrated. Snapshot ownership, callback order and original arena buffer transfer list retained; crashed worker now terminated. |
 | `systems/world3d/ocean/oceanBeach.ts`, `oceanMouth.ts`, `oceanSkip.ts` | Not migrated. Worker readiness, simulation epoch, transfer buffers and disposal require their own checks. |
-| `components/World3D/water/riverBoundaryWorkerCache.ts`, `waterfallTerrainComparisonView.ts` | Not migrated. |
+| `components/World3D/water/riverBoundaryWorkerCache.ts` | Migrated. Shared lifecycle releases the bake on completion, disposal, transfer failure, crash or decode failure. The lighting algorithm and transfer format are unchanged. |
+| `components/World3D/water/waterfallTerrainComparisonView.ts` | Not migrated. |
 | `components/Worldforge/responsiveAtlasPreparation.ts` | Migrated. One-shot helper keeps split replies, shared promise identity and canonical install; failures are evicted and workers released. |
 | `components/DesignPreview/steps/sidebyside/SideBySideTerrain.tsx` | Migrated locally. Still lazy on button press; request IDs, stale-response filter, spec and layout retained; shared cleanup and explicit retryable failures. |
 | `components/ThreeDModal/Experimental/DeformationManager.ts` | Migrated locally for lifecycle only. Existing worker is an incompatible placeholder; actual erosion remains unfinished. |

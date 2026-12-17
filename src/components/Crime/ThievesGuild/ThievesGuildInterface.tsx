@@ -1,6 +1,8 @@
 
 import React, { useState, useEffect } from 'react';
 import { useGameState } from '../../../state/GameContext';
+// Use the shared crime action creators so guild job and membership dispatches stay consistent with reducer contracts.
+import { acceptJob, abandonJob, completeJob, joinGuild } from '../../../state/actions/crimeActions';
 import { ThievesGuildSystem } from '../../../systems/crime/ThievesGuildSystem';
 import { GuildJob, GuildMembership, GuildService } from '../../../types/crime';
 import { LOCATIONS } from '../../../constants';
@@ -70,24 +72,17 @@ const ThievesGuildInterface: React.FC<{ onClose: () => void }> = ({ onClose }) =
     };
 
     const handleAcceptJob = (job: GuildJob) => {
-        dispatch({ type: 'ACCEPT_GUILD_JOB', payload: { job } });
+        // Dispatch through the typed crime action creator so payload shape stays in one place.
+        dispatch(acceptJob(job));
     };
 
     const handleCompleteJob = (job: GuildJob) => {
         // Logic to verify completion would go here. For now, simulate success.
-        dispatch({
-            type: 'COMPLETE_GUILD_JOB',
-            payload: {
-                jobId: job.id,
-                success: true,
-                rewardGold: job.rewardGold,
-                rewardRep: job.rewardReputation
-            }
-        });
+        dispatch(completeJob(job.id, true, job.rewardGold, job.rewardReputation));
     };
 
     const handleAbandonJob = (job: GuildJob) => {
-        dispatch({ type: 'ABANDON_GUILD_JOB', payload: { jobId: job.id } });
+        dispatch(abandonJob(job.id));
     };
 
     if (activeService) {
@@ -114,7 +109,7 @@ const ThievesGuildInterface: React.FC<{ onClose: () => void }> = ({ onClose }) =
                         </Button>
                         <Button
                             variant="primary"
-                            onClick={() => dispatch({ type: 'JOIN_GUILD', payload: { guildId: 'shadow_hands' } })}
+                            onClick={() => dispatch(joinGuild('shadow_hands'))}
                         >
                             Seek Membership
                         </Button>

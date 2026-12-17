@@ -23,10 +23,8 @@
  * solve, no warm-start file. The river's local axes are placed by a move and a
  * turn (`RiverWaterLayer.placement`, `yaw`): river-local coordinates stay near
  * zero, so the water's half-float levels keep their precision. The world's
- * terrain and static water DISCARD their fragments in the footprint
- * (`gpu/riverFootprintCut.ts`), and the river's bed mesh, whose heights are
- * the world's at the footprint edge, is the visible ground there: no lifted
- * plateau, no gap, no cliff.
+ * terrain carries both dry and wet shading on one surface. Static water
+ * gives way to live water in the footprint (`gpu/riverFootprintCut.ts`).
  *
  * HOW THE WATER PASS WORKS (both modes). `RiverWaterPassNode` is a texture
  * node with an update-before step, as three's own render-to-texture node.
@@ -36,9 +34,10 @@
  *    `hostCamera`);
  * 2. copies the scene pass's color and depth into its own target;
  * 3. draws the water scene over that copy with the river-local camera.
- * The chain then adds only the water's change to the shaded scene color:
- * `lit + (water - sceneColor)`. Away from the water this is `lit` exactly; on
- * the water the ambient occlusion of the ground under it stays in.
+ * In the world, the copy carries zero coverage and live fragments carry one.
+ * This keeps ambient occlusion on land. Subtracting the bright bed's occlusion
+ * from a darker reflection could drive RGB channels negative at the cut.
+ * The standalone test reach keeps its original diagnostic composition.
  *
  * WHAT IS NOT DONE (world mode):
  * - The bed has no rocks (the world has no rock data for its rivers) and one
@@ -57,9 +56,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 07/11/2026, 04:48:28
- * Dependents: components/World3D/World3DScene.tsx
- * Imports: 22 files
+ * Last Sync: 14/12/2026, 00:29:06
+ * Dependents: components/World3D/World3DScene.tsx, components/World3D/WorldDeveloperTools.tsx
+ * Imports: 25 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -69,16 +68,19 @@
 // @dependencies-end
 
 import * as THREE from 'three/webgpu';
-import { Fn, nodeObject, uv } from 'three/tsl';
+import { Fn, attribute, mix, nodeObject, positionWorld, uv, vec4 } from 'three/tsl';
+import { terrainSurfaceNoiseTint } from '../gpu/terrainSurfaceNoiseNode';
 import type { WorldGpuPostHandle } from '../gpu/worldGpuPost';
 import { getWorldGpuPost, onWorldGpuPost } from '../gpu/worldGpuPost';
-import { riverBedOutsideDiscard, setRiverFootprintCut } from '../gpu/riverFootprintCut';
+import { riverEndLevels, type RiverEnds } from '@/systems/world3d/river/riverWorldJoin';
+import { riverBedOutsideDiscard, setRiverFootprintCut, publishRiverEnds, riverEndShading } from '../gpu/riverFootprintCut';
 import { RiverMirror } from './riverMirrorCamera';
 import { buildMirrorMask, mirrorMaskHits } from './riverMirrorMask';
 import { RiverWaterLayer } from './riverWaterLayer';
 import { buildRiverWaterGeometry, riverWaterGeometryFrom } from './riverWaterMaterial';
-import type { RiverLiveClient, RiverLiveInit } from './riverLiveClient';
+import type { RiverLiveClient, RiverLiveInit, RiverLiveStatus } from './riverLiveClient';
 import type { RiverViewFlowSnapshot } from './riverReceivingRefiner';
+import { nextFloodGrid } from '@/systems/world3d/river/riverFloodGrid';
 import { RIVER_GRID, RIVER_RENDER_DOMAIN, RIVER_SHAPE_DEFAULT } from '@/systems/world3d/river/riverReach';
 import type { RiverReachData } from '@/systems/world3d/river/riverWorker';
 import {
@@ -151,6 +153,19 @@ export interface RiverWorldRiver extends RiverWorldSite {
   activate(): void;
   /** This reach's water with its frame and grid: the next reach's start. */
   exportWater(): Promise<RiverWorldCarry>;
+  readonly flood: {
+    grid: RiverWorldCarry['grid'];
+    nearEdge: boolean;
+    transferring: boolean;
+    edited: boolean;
+    error?: string;
+    requestExpansion?: () => void;
+    balance?: RiverLiveStatus['balance'];
+  };
+  holdWater(hold: boolean): void;
+  /** Release the old resources after the next composite has taken over. */
+  retireAfterSwap(): void;
+  editWater: RiverLiveClient['editWater'];
   /** The ground world the reach was built on. */
   readonly ground: WorldGroundForRiver['ground'];
 }
@@ -266,6 +281,7 @@ interface SiteCore {
   place(x: number, y: number, z: number, yaw?: number): void;
   stats: RiverWorldSiteStats;
   sw: { mirrorOn: boolean; mirrorAll: boolean; mirrorMaskOn: boolean };
+  pass: RiverWaterPassNode;
   composite: (lit: N, parts: { sceneColor: N }) => N;
   applySnapshot(s: RiverViewFlowSnapshot): void;
   /** Take a bed patch from the solver: the new ground into the reach data and the grid mesh. */
@@ -309,14 +325,13 @@ function buildCore(handle: WorldGpuPostHandle, page: RiverPageModule, data: Rive
   layer.scene.add(layer.water);
   layer.reflection.planeY = opts.waterLevel;
 
-  // The river's own bed, in the world scene. The world mode draws only the
-  // solver grid's mesh: outside the footprint the world's terrain is the ground.
+  // Only the standalone test site needs a separate ground mesh. The live
+  // world uses the streamed terrain, including its fine river corridor.
   const bank = createRiverBankMaterial(layer.flowTex, data.grid, layer.sharedOptics, layer.coarseLevel);
   const bed = new THREE.Group();
   bed.name = 'river-site-bed';
-  const grounds = page.buildGround(data);
-  grounds.forEach((g, k) => {
-    if (opts.gridOnly && k > 0) { g.dispose(); return; }
+  const grounds = opts.gridOnly ? [] : page.buildGround(data);
+  grounds.forEach((g) => {
     const mesh = new THREE.Mesh(g, bank);
     mesh.receiveShadow = true;
     bed.add(mesh);
@@ -345,6 +360,7 @@ function buildCore(handle: WorldGpuPostHandle, page: RiverPageModule, data: Rive
       groundEdits: { sent: 0, applied: 0, lastRttMs: null, lastVolumeChangeM3: null, error: null },
     },
     sw: { mirrorOn: true, mirrorAll: false, mirrorMaskOn: false },
+    pass: new RiverWaterPassNode(),
     composite: null as unknown as SiteCore['composite'],
     applySnapshot: null as unknown as SiteCore['applySnapshot'],
     applyBedPatch: null as unknown as SiteCore['applyBedPatch'],
@@ -353,6 +369,12 @@ function buildCore(handle: WorldGpuPostHandle, page: RiverPageModule, data: Rive
 
   // The passes the water layer's host supplies (the river page's own quads).
   const copyQ = page.createCopyPass();
+  if (opts.gridOnly) {
+    // The alpha channel is private to this intermediate target. Live water
+    // writes opaque fragments, so the existing depth test supplies coverage.
+    const copied: N = copyQ.material.fragmentNode;
+    copyQ.material.fragmentNode = vec4(copied.rgb, 0);
+  }
   const blitQ = page.createBlitPass();
   const quad = new THREE.QuadMesh(copyQ.material);
   const t0 = performance.now();
@@ -372,7 +394,7 @@ function buildCore(handle: WorldGpuPostHandle, page: RiverPageModule, data: Rive
   const worldVp = new THREE.Matrix4();
   const sphere = new THREE.Sphere();
   const sw = core.sw;
-  const passNode = new RiverWaterPassNode();
+  const passNode = core.pass;
   passNode.draw = (r, target) => {
     try {
       // New chunks stream in: tag what joins the mirror about once a second.
@@ -520,7 +542,9 @@ function buildCore(handle: WorldGpuPostHandle, page: RiverPageModule, data: Rive
     }
   };
   const water: N = nodeObject(passNode as unknown as THREE.Node);
-  core.composite = (lit: N, parts: { sceneColor: N }): N => lit.add(water.sub(parts.sceneColor));
+  core.composite = opts.gridOnly
+    ? (lit: N): N => mix(lit, water, water.a)
+    : (lit: N, parts: { sceneColor: N }): N => lit.add(water.sub(parts.sceneColor));
 
   // THE LIVE RIVER (slice 9): each picture updates the layer's flow textures,
   // its surface sampler and its water sheet, as the page's applyFlowSnapshot
@@ -602,6 +626,10 @@ function buildCore(handle: WorldGpuPostHandle, page: RiverPageModule, data: Rive
     for (const m of bed.children) (m as THREE.Mesh).geometry.dispose();
     bank.dispose();
     passNode.target.dispose();
+    layer.water.geometry.dispose();
+    layer.waterMat.material.dispose();
+    for (const texture of [...Object.values(layer.flowTex), ...Object.values(layer.flowPrev)]) texture.dispose();
+    layer.coarseLevel.texture.dispose();
     layer.reflection.dispose();
   };
   return core;
@@ -798,11 +826,10 @@ function lineIndexAtLocalX(frame: RiverWorldFrame, line: WorldRiverLine, x: numb
  * Throws when the line has no water data: the region tier sets it on every
  * river, so its absence is a fault to see, not a value to guess.
  */
-function worldReachWater(frame: RiverWorldFrame, line: WorldRiverLine, lines: readonly WorldRiverLine[], anchorLocalX: number) {
+function worldReachWater(frame: RiverWorldFrame, line: WorldRiverLine, lines: readonly WorldRiverLine[], anchorLocalX: number, g: RiverWorldCarry['grid']) {
   const widthAt = line.widthAtM;
   const slopeAt = line.slopeAt;
   if (!widthAt || !slopeAt) throw new Error(`[river] World river ${line.sourceId ?? '?'} carries no width and fall per point.`);
-  const g = RIVER_GRID;
   const gx0 = g.x0;
   const gx1 = g.x0 + g.nx * g.dx;
   const gz0 = g.z0;
@@ -882,7 +909,7 @@ function nearestWorldRiver(ground: WorldGroundForRiver['ground'], near: XZ) {
  */
 export async function mountRiverWorldRiver(
   handle: WorldGpuPostHandle,
-  opts: { seed?: number; near?: XZ; carry?: RiverWorldCarry; activate?: boolean } = {},
+  opts: { seed?: number; near?: XZ; carry?: RiverWorldCarry; expand?: boolean; activate?: boolean; worldPass?: RiverWaterPassNode } = {},
 ): Promise<RiverWorldRiver> {
   const page: RiverPageModule = await import('./riverReachScene');
   const { RiverLiveClient: Client } = await import('./riverLiveClient');
@@ -897,22 +924,34 @@ export async function mountRiverWorldRiver(
   const { line, fit } = chosen;
   // THE DATUM: a whole meter under the bed at the anchor, so river-local
   // heights are small and positive (the page's bed stands near 0 to 10 m).
-  const datum = Math.floor(groundSurfaceY(ground, fit.anchor.x, fit.anchor.z)) - 1;
-  const frame: RiverWorldFrame = { ...fit.frame, datum };
+  // Growth must keep the original axes even on a bend. A new fit to the
+  // nearest point could otherwise rotate the old water into unrelated cells.
+  const prior = opts.expand ? opts.carry : undefined;
+  const frame: RiverWorldFrame = prior?.frame ?? {
+    ...fit.frame, datum: Math.floor(groundSurfaceY(ground, fit.anchor.x, fit.anchor.z)) - 1,
+  };
+  const datum = frame.datum;
+  const G = prior ? nextFloodGrid(prior.grid) : RIVER_GRID;
+  if (!G) throw Error('The active flood has reached its terrain budget.');
+  const flood: RiverWorldRiver['flood'] = { grid: G, nearEdge: false, edited: false, transferring: false };
+  const domain = {
+    x0: Math.min(RIVER_RENDER_DOMAIN.x0, G.x0 - 8), x1: Math.max(RIVER_RENDER_DOMAIN.x1, G.x0 + G.nx * G.dx + 8),
+    z0: Math.min(RIVER_RENDER_DOMAIN.z0, G.z0 - 8), z1: Math.max(RIVER_RENDER_DOMAIN.z1, G.z0 + G.nz * G.dx + 8),
+  };
   // THE DRAWN TERRAIN over the render domain, as the lattice the chunks draw:
   // the vertex heights at multiples of the lattice step (streamedSurface.ts).
-  const lattice = buildWorldTerrainLattice(frame, RIVER_RENDER_DOMAIN, TERRAIN_LATTICE_M, (x, z) => groundSurfaceY(ground, x, z));
-  const course = riverLocalCourse(frame, line.points, RIVER_RENDER_DOMAIN.x0 - WORLD_COURSE_MARGIN_M, RIVER_RENDER_DOMAIN.x1 + WORLD_COURSE_MARGIN_M);
+  const lattice = buildWorldTerrainLattice(frame, domain, TERRAIN_LATTICE_M, (x, z) => groundSurfaceY(ground, x, z));
+  const course = riverLocalCourse(frame, line.points, domain.x0 - WORLD_COURSE_MARGIN_M, domain.x1 + WORLD_COURSE_MARGIN_M);
   // THE FINE GROUND (GG-533): the ground record's own grid (1.524 m) over the
   // same domain. Inside the corridor the bed is this grid, so the channel has
   // its carved shape, not the 8 m lattice's chain of diamond pools.
-  const fine = buildWorldFineGround(frame, RIVER_RENDER_DOMAIN, GROUND_METERS_PER_CELL, (x, z) => groundSurfaceY(ground, x, z));
+  const fine = buildWorldFineGround(frame, domain, GROUND_METERS_PER_CELL, (x, z) => groundSurfaceY(ground, x, z));
   // Edits made from here on reach the river through its solver (see THE LIVE
   // GROUND EDITS below); the fine ground above already holds every earlier one.
   const editsAtBuild = groundEditsThisSession().length;
   // THE REACH'S WATER (one water, 2026-10-30): the world river's own flow,
   // depth and width here, and the tributaries that join inside the box.
-  const water = worldReachWater(frame, line, worldRiverLines(ground), WORLD_ANCHOR_LOCAL[0]);
+  const water = worldReachWater(frame, line, worldRiverLines(ground), WORLD_ANCHOR_LOCAL[0], G);
   // The corridor covers the cut channel's banks too: they rise at repose for
   // one channel depth past the half width (`carveRiverChannelToGrade`), and
   // the fine ground must reach past them before it blends to the lattice.
@@ -922,7 +961,7 @@ export async function mountRiverWorldRiver(
   );
   const worldBed: RiverWorldBedInit = {
     frame, lattice, course, halfW: water.halfW, channelDepthM: water.depthM, manning: WORLD_BED_MANNING,
-    levelRangeX: [RIVER_GRID.x0, RIVER_GRID.x0 + RIVER_GRID.nx * RIVER_GRID.dx],
+    grid: G, levelRangeX: [G.x0, G.x0 + G.nx * G.dx],
     fine, corridor: { halfM: corridorHalfM, blendM: WORLD_BED_BLEND_M, rimM: WORLD_BED_RIM_M },
     dischargeM3S: water.inflowM3S, tributaries: water.tributaries,
   };
@@ -945,7 +984,6 @@ export async function mountRiverWorldRiver(
     let sumAbs = 0;
     let worstAt: [number, number] = [0, 0];
     const gaps: number[] = [];
-    const G = RIVER_GRID;
     for (let k = 0; k < 64; k += 1) {
       // A fixed lattice of sample points over the footprint (no randomness).
       const lx = G.x0 + ((k % 8) + 0.5) / 8 * G.nx * G.dx;
@@ -975,6 +1013,12 @@ export async function mountRiverWorldRiver(
   let designLevelAtAnchor = Number.NaN;
   let footprint: Parameters<typeof setRiverFootprintCut>[0] = null;
   let liveGrid: RiverWorldCarry['grid'] | null = null;
+  let ends:RiverEnds=[null,null];
+  const joinWater=(s:RiverViewFlowSnapshot)=>{
+    if(!liveGrid || !footprint)return;
+    ends=riverEndLevels(liveGrid,s.surface,datum,footprint);
+    publishRiverEnds(footprint,ends);
+  };
   const ready = new Promise<SiteCore>((resolve, reject) => {
     client = new Client({
       seed, edit: { shape: startShape, course: null }, speed: 'auto', viewportVisible: true, field: null, worldBed, carry: opts.carry,
@@ -994,32 +1038,47 @@ export async function mountRiverWorldRiver(
           // Hidden until `activate` (one water, step 1): a reach built ahead of
           // the player's move draws nothing while the shown reach still runs.
           c.bed.visible = false;
-          // THE CUT: the world's terrain and static water leave the footprint.
+          // Static water yields to the live layer. Only the terrain shading changes.
           // Only a corridor along the course swaps the world's ground for the
           // river's bed (agora-257c, 2026-10-28): the bed's river-page material
           // had covered the whole 350 x 140 m rectangle, town ground included.
           // Set at `activate`, with the water pass.
           footprint = ({
             origin: { x: c.placement.x, z: c.placement.z }, yaw: frame.yaw,
-            x0: d.grid.x0, z0: d.grid.z0, x1: d.grid.x0 + d.grid.nx * d.grid.dx, z1: d.grid.z0 + d.grid.nz * d.grid.dx,
+            x0: d.grid.x0 + d.grid.dx/2, z0: d.grid.z0, x1: d.grid.x0 + (d.grid.nx-.5) * d.grid.dx, z1: d.grid.z0 + d.grid.nz * d.grid.dx,
             corridor: { course, halfM: corridorHalfM, waterHalfM: water.halfW + 0.5 },
           });
-          // The bed draws only where the world's ground is cut: its twin discard.
-          const bedMaterials = new Set<THREE.Material>();
-          c.bed.traverse((o) => { if ((o as THREE.Mesh).isMesh) bedMaterials.add((o as THREE.Mesh).material as THREE.Material); });
-          for (const m of bedMaterials) {
-            const nm = m as THREE.MeshStandardNodeMaterial;
-            const base = nm.colorNode;
-            nm.colorNode = Fn(() => { riverBedOutsideDiscard(); return base; })();
-            nm.needsUpdate = true;
-          }
+          // The live camera and mesh share river-local coordinates. Only
+          // this world pass has a boundary with distant water.
+          const liveMaterial = c.layer.waterMat.material;
+          liveMaterial.fragmentNode = riverEndShading(liveMaterial.fragmentNode, true);
+          // Use the live soil and wetness shader on the world's own triangles.
+          // The solver's rotated grid supplies water data, never another bank.
+          const nm = c.bank as THREE.MeshStandardNodeMaterial;
+          const base = nm.colorNode;
+          nm.side = THREE.DoubleSide;
+          nm.colorNode = Fn(() => {
+            const weight = riverBedOutsideDiscard();
+            // The very same vertices supply the surrounding biome colour.
+            // Keep the wet gravel and stones strongest beside the channel.
+            const soil: N = attribute('color', 'vec3').mul(terrainSurfaceNoiseTint(positionWorld.xz));
+            return mix(soil, base as N, weight);
+          })();
+          nm.needsUpdate = true;
           core = c;
-          resolve(c);
+          if (c.stats.error) reject(new Error(c.stats.error));
+          else if (!prior || c.stats.pictures > 0) resolve(c);
         } catch (e) {
           reject(e instanceof Error ? e : new Error(String(e)));
         }
       },
-      onSnapshot: (s) => { if (core) core.applySnapshot(s); else pending.push(s); },
+      onSnapshot: (s) => {
+        if (!core) { pending.push(s); return; }
+        core.applySnapshot(s);
+        if (core.stats.error) { reject(new Error(core.stats.error)); return; }
+        joinWater(s);
+        if (prior) resolve(core);
+      },
       onPatch: (p, rtt) => {
         if (!core) return;
         core.applyBedPatch(p);
@@ -1027,20 +1086,34 @@ export async function mountRiverWorldRiver(
         g.applied += 1; g.lastRttMs = rtt; g.lastVolumeChangeM3 = p.volumeChange;
       },
       onStatus: (st) => {
+        flood.nearEdge = !!st.floodNearEdge;
+        flood.balance = st.balance;
         const into = core ? core.stats : status;
         into.volume = st.volume; into.qIn = st.qIn; into.qOut = st.qOut; into.inflowDry = st.inflowDry; into.healthy = st.healthy; into.restores = st.restores; into.simTime = st.simTime;
       },
-      onError: (m) => { if (core) core.stats.error = m; else reject(new Error(m)); },
+      onError: (m) => { if (core) core.stats.error = m; reject(new Error(m)); },
     });
   });
-  const c = await ready;
+  const c = await ready.catch(err => {
+    (client as RiverLiveClient | null)?.dispose();
+    (core as SiteCore | null)?.dispose(false);
+    throw err;
+  });
   let active = false;
   const activate = (): void => {
     if (active) return;
     active = true;
-    c.bed.visible = true;
-    handle.setComposite(c.composite);
-    setRiverFootprintCut(footprint);
+    // Keep the post-processing texture bound across changes of reach. The
+    // renderer only needs a new draw callback, not a new whole-world chain.
+    if (opts.worldPass) {
+      const first = !opts.worldPass.draw;
+      opts.worldPass.draw = c.pass.draw;
+      const water: N = nodeObject(opts.worldPass as unknown as THREE.Node);
+      c.composite = (lit: N) => mix(lit, water, water.a);
+      if (first) handle.setComposite(c.composite);
+    } else handle.setComposite(c.composite);
+    setRiverFootprintCut(footprint, c.bank);
+    publishRiverEnds(footprint,ends);
   };
   if (opts.activate !== false) activate();
   // THE LIVE GROUND EDITS (agora-257c, 2026-10-29, GG-533). A spell or a tool
@@ -1065,9 +1138,32 @@ export async function mountRiverWorldRiver(
   for (const e of groundEditsThisSession().slice(editsAtBuild)) takeGroundEdit(e);
   const offGroundEdit = onGroundEdit(takeGroundEdit);
   const refuse = (what: string) => (): never => { throw new Error(`[river] ${what} is a test-site call: the world mode is placed by the world's river line.`); };
+  const dispose = (replaced: boolean) => {
+    offGroundEdit();
+    (client as RiverLiveClient | null)?.dispose();
+    if (active && !replaced) setRiverFootprintCut(null);
+    c.dispose(active && !replaced);
+    active = false;
+  };
   const site: RiverWorldRiver = {
     mode: 'world', layer: c.layer, bed: c.bed, placement: c.placement, yaw: frame.yaw, ground,
-    activate,
+    activate, flood,
+    holdWater: hold => {
+      flood.transferring = hold;
+      (client as RiverLiveClient | null)?.setPaused(hold);
+    },
+    editWater: async edit => {
+      if (!client || !active || flood.transferring) throw Error('Wait for the live river to finish moving.');
+      const result = await (client as RiverLiveClient).editWater(edit);
+      flood.edited = true;
+      // A bulk lift reaches the outlet instantly. Start the handoff before
+      // the next smoothed picture or the first downstream loss.
+      if (result.nearEdge) {
+        flood.nearEdge = true;
+        flood.requestExpansion?.();
+      }
+      return result;
+    },
     exportWater: async () => {
       if (!client || !liveGrid) throw new Error('[river] The reach is not ready.');
       const w = await (client as RiverLiveClient).exportWater();
@@ -1094,7 +1190,8 @@ export async function mountRiverWorldRiver(
     get mirrorMaskOn() { return c.sw.mirrorMaskOn; },
     set mirrorMaskOn(v: boolean) { c.sw.mirrorMaskOn = v; },
     setWater: (on: boolean) => handle.setComposite(on ? c.composite : null),
-    dispose: () => { offGroundEdit(); (client as RiverLiveClient | null)?.dispose(); if (active) setRiverFootprintCut(null); c.dispose(active); },
+    dispose: () => dispose(false),
+    retireAfterSwap: () => dispose(true),
   };
   return site;
 }
@@ -1153,7 +1250,9 @@ function followWorldRiver(
   seed: number | undefined,
   show: (s: RiverWorldSite | { error: string }) => void,
 ): () => void {
+  const worldPass = new RiverWaterPassNode();
   let current: RiverWorldRiver | null = null;
+  let retriedStartup = false;
   let dead = false;
   const stats: RiverFollowStats = { moves: 0, last: null, error: null, moving: false, foot: null };
   (window as unknown as { __wf3dRiverFollow?: RiverFollowStats }).__wf3dRiverFollow = stats;
@@ -1161,26 +1260,54 @@ function followWorldRiver(
     const g = getWorldGround();
     const p = getWorldPlayer();
     stats.foot = p;
-    if (dead || stats.moving || !current || !g || !p || !followWanted(current, g.ground, p)) return;
+    if (dead || stats.moving || !current || !g) return;
+    const { flood, world } = current;
+    const sameGround = current.ground === g.ground;
+    const expand = sameGround && flood.nearEdge && !flood.error && !!nextFloodGrid(flood.grid);
+    if (!expand) {
+      if (!p || !followWanted(current, g.ground, p)) return;
+      // Walking into the receiving area must not rebuild a small cold reach
+      // over the moving front. Retain the live field until the foot leaves it.
+      if (sameGround && world && (flood.edited || flood.grid.dx > RIVER_GRID.dx)) {
+        const [x,z] = toRiverLocal(world.frame, p);
+        const {x0,z0,nx,nz,dx} = flood.grid;
+        if (x >= x0 && x < x0 + nx*dx && z >= z0 && z < z0 + nz*dx) return;
+      }
+    }
     stats.moving = true;
     const t0 = performance.now();
     try {
-      // The old reach's water; a failed read starts the next reach from the design level.
-      const carry = current.ground === g.ground ? await current.exportWater().catch(() => undefined) : undefined;
+      // Pause and export share the worker queue. Keep the last drawn water
+      // visible until the replacement has produced a real frame.
+      current.holdWater(true);
+      const carry = sameGround ? await current.exportWater() : undefined;
       if (dead) return;
-      // The foot that asked for the move: the reach builds there.
-      const next = await mountRiverWorldRiver(handle, { seed, near: p, carry, activate: false });
+      const next = await mountRiverWorldRiver(handle, {
+        seed, near: expand ? world!.anchor : p!, carry, expand, activate: false, worldPass,
+      });
+      next.flood.edited = sameGround && flood.edited;
+      next.flood.requestExpansion = check;
       if (dead) { next.dispose(); return; }
-      // One step: the old reach leaves the chain and the cut, the new one enters.
-      current.dispose();
+      // Change the shared bank material and postprocessing chain once.
+      // Publishing an empty cut here would rebuild every bank twice.
       next.activate();
+      current.retireAfterSwap();
       current = next;
+      retriedStartup = false;
       show(next);
       stats.moves += 1;
       stats.last = { ms: performance.now() - t0, carriedCells: next.world?.carriedCells ?? null, anchor: next.world!.anchor, riverId: next.world!.river.id };
       stats.error = null;
     } catch (e) {
       stats.error = e instanceof Error ? e.message : String(e);
+      if (!dead && current) {
+        current.holdWater(false);
+        // A module load can fail before the worker even starts. A single
+        // new worker may recover. Never retry a rejected mass balance.
+        if (expand && !retriedStartup && stats.error.includes('worker could not load')) {
+          retriedStartup = true;
+        } else if (expand) flood.error = stats.error;
+      }
       console.error('[river follow]', e);
     } finally {
       stats.moving = false;
@@ -1196,15 +1323,22 @@ function followWorldRiver(
   });
   const offGround = onWorldGround(() => { void check(); });
   const timer = setInterval(() => { void check(); }, FOLLOW_CHECK_MS);
-  mountRiverWorldRiver(handle, { seed, near: getWorldPlayer() ?? undefined })
+  mountRiverWorldRiver(handle, { seed, near: getWorldPlayer() ?? undefined, worldPass, activate: false })
     .then((site) => {
       if (dead) { site.dispose(); return; }
+      site.activate();
       current = site;
+      site.flood.requestExpansion = check;
       show(site);
       void check();
     })
     .catch((e) => { console.error('[river site]', e); show({ error: String(e) }); });
-  return () => { dead = true; offPlayer(); offGround(); clearInterval(timer); current?.dispose(); current = null; };
+  return () => {
+    dead = true; offPlayer(); offGround(); clearInterval(timer);
+    current?.dispose(); current = null;
+    worldPass.draw = null;
+    worldPass.target.dispose();
+  };
 }
 
 /**

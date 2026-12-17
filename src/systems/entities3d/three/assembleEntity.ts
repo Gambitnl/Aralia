@@ -79,6 +79,7 @@ import {
   ENTITY_RENDER_MODE,
   type EntityRenderMode,
 } from './toon';
+import { markSkinMaterial } from './skinVeins';
 
 export interface EntityHandle {
   readonly group: Group;
@@ -145,7 +146,10 @@ export interface AssembleOptions {
    * 71CWggvG q7): once 'cloth' passes, it becomes the only path and the
    * rigid cloth parts are deleted. */
   garments?: 'rigid' | 'cloth';
+  clothEngine?: ClothEngine;
 }
+
+export type ClothEngine = 'gpu' | 'jolt' | 'nedo';
 
 /** Body-part ids that become simulated cloth when garments is 'cloth'. */
 const CLOTH_PART_IDS: ReadonlySet<string> = new Set([
@@ -184,6 +188,8 @@ export interface LiveClothLodOptions {
   nearLod?: boolean;
   /** True when the world runs on WebGPU (ClothSystem is WebGL2-only). */
   webGpu?: boolean;
+  /** Optional cloth solver hint carried from caller props. */
+  clothEngine?: ClothEngine;
 }
 
 /**
@@ -195,7 +201,7 @@ export interface LiveClothLodOptions {
 export function gameGarmentOptions(
   blueprint: EntityBlueprint,
   lod: LiveClothLodOptions = {},
-): Pick<AssembleOptions, 'bodyTech' | 'skinnedWeights' | 'garments'> {
+): Pick<AssembleOptions, 'bodyTech' | 'skinnedWeights' | 'garments' | 'clothEngine'> {
   const base = gameBodyOptions(blueprint);
   const canCloth =
     lod.nearLod !== false &&
@@ -205,7 +211,7 @@ export function gameGarmentOptions(
     blueprint.gait === 'biped' &&
     !blueprint.planSpec &&
     blueprint.parts.some((p) => CLOTH_PART_IDS.has(p.partId));
-  return canCloth ? { ...base, garments: 'cloth' } : base;
+  return canCloth ? { ...base, garments: 'cloth', ...(lod.clothEngine ? { clothEngine: lod.clothEngine } : {}) } : base;
 }
 
 export function assembleEntity(blueprint: EntityBlueprint, options: AssembleOptions = {}): EntityHandle {
@@ -272,7 +278,12 @@ export function assembleEntity(blueprint: EntityBlueprint, options: AssembleOpti
       },
       update(t: number, _dt: number, loco: LocomotionState = IDLE) {
         const speed = loco.speed ?? 0;
-        charHandle.setMotion(speed > 2.2 ? 'run' : speed > 0.08 ? 'walk' : 'idle');
+        const g = loco.gesture;
+        const nextMotion =
+          g === 'wave' || g === 'wave_both' ? 'emote_wave' :
+          g ? g :
+          speed > 2.2 ? 'run' : speed > 0.08 ? 'walk' : 'idle';
+        charHandle.setMotion(nextMotion);
         charHandle.setTime(t);
         if (loco.position) {
           e6Group.position.set(loco.position.x, loco.position.y, loco.position.z);
@@ -493,7 +504,19 @@ export function assembleEntity(blueprint: EntityBlueprint, options: AssembleOpti
       frame,
       palette,
       params,
-      material: (hex, surface) => toonMaterial(hex, surface),
+      material: (hex, surface) => {
+        const material = toonMaterial(hex, surface);
+        // Skin-coloured organic parts (ears, tails, fins, knobs) share the body
+        // material's exposed-skin vein cue; gear materials are different hexes
+        // or surfaces and stay untagged.
+        if (
+          (!surface || surface === 'default' || surface === 'soft') &&
+          hex.toLowerCase() === palette.skinHex.toLowerCase()
+        ) {
+          markSkinMaterial(material);
+        }
+        return material;
+      },
     });
     if (wireframe) {
       // clean edge lines for parts too — no fill, no material.wireframe soup
@@ -590,7 +613,7 @@ export function assembleEntity(blueprint: EntityBlueprint, options: AssembleOpti
               ? { ...c, hx: c.hx.map((v) => v + 0.004), hz: c.hz.map((v) => v + 0.004) }
               : c))
           : colliders;
-        builtPanels.push({ panel: capePanel(capeCols, hM, { length: 'calf' }), colorHex: outerHex, liningHex: outerLiningHex, layerCols: capeCols });
+        builtPanels.push({ panel: capePanel(capeCols, hM, { length: 'calf', hemSpread: 1.24, slack: 1.12 }), colorHex: outerHex, liningHex: outerLiningHex, layerCols: capeCols });
       } else if (instance.partId === 'robeSkirt') {
         builtPanels.push({ panel: robePanel(colliders, hM, { length: 'ankle' }), colorHex: outerHex, liningHex: outerLiningHex, layerCols: colliders });
       } else if (instance.partId === 'skirtCloth') {
@@ -662,7 +685,7 @@ export function assembleEntity(blueprint: EntityBlueprint, options: AssembleOpti
       // snout is skipped on formed heads, so droop was dead data; now a
       // drooped snout closes the hinge partway and multi-head creatures
       // stop gaping in cloned unison (the hydra fixture's flankers).
-      const formGroup = buildHeadForm(headSpec.form, toonMaterial(palette.skinHex), toothMaterial, {
+      const formGroup = buildHeadForm(headSpec.form, markSkinMaterial(toonMaterial(palette.skinHex)), toothMaterial, {
         gapeScale: 1 + (headSpec.snout?.droop ?? 0),
       });
       formGroup.name = `head${h}:form`;
@@ -685,7 +708,7 @@ export function assembleEntity(blueprint: EntityBlueprint, options: AssembleOpti
   // the head bone (the ball emission still drives it); the segment renderer
   // still builds its ball node, which is hidden below. Wireframe keeps the
   // ball — it is a segment-body debug look.
-  const headSkinMaterial = gait === 'biped' && !blueprint.planSpec && !wireframe && headChoice === 'humanoid' ? toonMaterial(palette.skinHex) : null;
+  const headSkinMaterial = gait === 'biped' && !blueprint.planSpec && !wireframe && headChoice === 'humanoid' ? markSkinMaterial(toonMaterial(palette.skinHex)) : null;
   // Part Lab head swap: a creature head form, or no head, on the biped's head
   // bone. The legacy floating eye pair is suppressed below for both cases.
   const headSwapped = gait === 'biped' && !blueprint.planSpec && !wireframe && headChoice !== 'humanoid';
@@ -715,7 +738,7 @@ export function assembleEntity(blueprint: EntityBlueprint, options: AssembleOpti
   if (headSwapped && headChoice !== 'none') {
     // the creature skull loft at the biped's skull radius; eyes sit at the
     // plan eye station in head-local space, so they ride the head bone
-    const formGroup = buildHeadForm(headChoice, toonMaterial(palette.skinHex), toonMaterial('#e8e2d4'));
+    const formGroup = buildHeadForm(headChoice, markSkinMaterial(toonMaterial(palette.skinHex)), toonMaterial('#e8e2d4'));
     formGroup.name = 'head:form';
     formGroup.scale.setScalar(bipedSkullRadiusM(frame));
     const formEyeMaterial = new MeshBasicMaterial({ color: '#f4f1e6' });

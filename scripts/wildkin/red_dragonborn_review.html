@@ -1,0 +1,306 @@
+<!doctype html><meta charset="utf-8" /><title>Red Dragonborn · Wildkin</title>
+<style>
+  * {
+    box-sizing: border-box;
+  }
+  body {
+    margin: 0;
+    color: #ddd5c5;
+    background: #13171c;
+    font: 14px system-ui;
+  }
+  main {
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+  }
+  header,
+  footer,
+  nav {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  header,
+  footer {
+    padding: 15px 20px;
+    justify-content: space-between;
+  }
+  h1 {
+    font: 26px Georgia;
+    margin: 0;
+    color: #ffe7c0;
+  }
+  small {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 2px;
+    color: #dcaa77;
+  }
+  section {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    background: radial-gradient(
+      ellipse at 50% 42%,
+      #59606b 0%,
+      #323c49 45%,
+      #202834 83%,
+      #1b222a
+    );
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: grab;
+  }
+  canvas:active {
+    cursor: grabbing;
+  }
+  nav {
+    gap: 4px;
+  }
+  button,
+  a {
+    font: inherit;
+    text-decoration: none;
+    background: #242a33;
+    color: #d4d7de;
+    border: 1px solid #414954;
+    padding: 7px 12px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+  button[aria-pressed="true"] {
+    color: #ffebc5;
+    background: #513a2a;
+    border-color: #bc8b5a;
+  }
+  a:hover,
+  button:hover {
+    border-color: #e3c18d;
+  }
+  footer {
+    font-size: 13px;
+    color: #b1bfcc;
+  }
+  #state {
+    position: absolute;
+    bottom: 14px;
+    left: 20px;
+    pointer-events: none;
+    color: #ccd4dc;
+  }
+  header div {
+    display: grid;
+    gap: 4px;
+  }
+  #error {
+    position: absolute;
+    top: 10%;
+    left: 10%;
+  }
+</style>
+<main>
+  <header>
+    <div>
+      <small>Wildkin &nbsp; / &nbsp; Sculpt study 01</small>
+      <h1>Red Dragonborn</h1>
+    </div>
+    <nav id="model"><button>Original</button><button>New sculpt</button></nav>
+    <nav id="crop"><button>Portrait</button><button>Full body</button></nav>
+    <nav id="motion">
+      <button>Idle</button><button>Walk</button><button>Run</button>
+    </nav>
+  </header>
+  <section>
+    <canvas></canvas>
+    <div id="state">Loading the fighter…</div>
+    <pre id="error"></pre>
+  </section>
+  <footer>
+    <span>Drag to rotate · Scroll to zoom</span>
+    <nav>
+      <button id="turn">Turntable</button><button id="pause">Pause</button
+      ><button id="reset">Reset view</button>
+    </nav>
+    <nav id="proof" hidden style="display: none">
+      <a href="compare.png" target="_blank">Blender heads ↗</a
+      ><a href="body.png" target="_blank">Full figures ↗</a>
+    </nav>
+  </footer>
+</main>
+<script type="module">
+  import * as T from "three";
+  import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+  import { generateEntityBlueprint } from "/Aralia/src/systems/entities3d/generateEntityBlueprint.ts";
+  import { assembleWildkinGameEntity } from "/Aralia/src/systems/entities3d/character/wildkinGameBridge.ts";
+  import { defaultStylesForRace } from "/Aralia/src/systems/entities3d/appearance.ts";
+  const el = (id) => document.getElementById(id);
+  async function run() {
+    const canvas = document.querySelector("canvas"),
+      renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(1.7, devicePixelRatio));
+    const scene = new T.Scene(),
+      camera = new T.OrthographicCamera(-1, 1, 1, -1, 0.01, 30);
+    scene.add(new T.HemisphereLight(0xfff4e3, 0xa0adcd, 1.35));
+    for (const [x, y, z, s, c] of [
+      [3, 4, 4, 2.1, 0xffeed9],
+      [-3, 1, 1, 0.95, 0xb7d2ff],
+      [-1, 2, -3, 3.8, 0xffce95],
+    ]) {
+      const l = new T.DirectionalLight(c, s);
+      l.position.set(x, y, z);
+      scene.add(l);
+    }
+    const raceId = "red_dragonborn",
+      b = generateEntityBlueprint({
+        raceId,
+        seed: "race-check",
+        kind: "humanoid",
+        classId: "fighter",
+        appearance: { ...defaultStylesForRace(raceId), sex: "male" },
+      });
+    const [h, glb] = await Promise.all([
+      assembleWildkinGameEntity(b, { nearLod: false }),
+      new GLTFLoader().loadAsync("./ember.glb"),
+    ]);
+    scene.add(h.group);
+    let model = 1,
+      crop = 0,
+      motion = 0,
+      turn = false,
+      paused = false,
+      angle = 0.66,
+      tilt = 0.085,
+      zoom = 1;
+    // Keep both studies on the same actor so toggling cannot change its pose or outfit.
+    const old = [],
+      fresh = [];
+    Promise.all(
+      ["compare.png", "body.png"].map(async (path) => {
+        const r = await fetch(path, { method: "HEAD" });
+        return r.headers.get("content-type")?.startsWith("image/png");
+      }),
+    ).then((status) => {
+      if (status.every(Boolean)) {
+        el("proof").hidden = false;
+        el("proof").style.display = "flex";
+      }
+    });
+    for (const [key, name] of [
+      ["reptile", "Ember"],
+      ["tailThick", "Scales"],
+    ]) {
+      const src = h.group.getObjectByName("wildkin:race:" + key),
+        mesh = glb.scene.getObjectByName(name);
+      if (!src || !mesh) throw Error("Missing " + name);
+      mesh.scale.copy(src.scale);
+      mesh.position.copy(src.position);
+      mesh.quaternion.copy(src.quaternion);
+      src.parent.add(mesh);
+      old.push(src);
+      fresh.push(mesh);
+    }
+    const crest = h.group.getObjectByName("wildkin:race:crest");
+    if (crest) old.push(crest);
+    function setMode(id, defaultIndex, fn) {
+      const list = Array.from(el(id).children);
+      list.forEach(
+        (button, i) =>
+          (button.onclick = () => {
+            list.forEach((o, j) => o.setAttribute("aria-pressed", j === i));
+            fn(i);
+          }),
+      );
+      list[defaultIndex].click();
+    }
+    setMode("model", 1, (i) => {
+      model = i;
+      old.forEach((o) => (o.visible = !i));
+      fresh.forEach((o) => (o.visible = !!i));
+    });
+    setMode("crop", 0, (i) => {
+      crop = i;
+      zoom = 1;
+    });
+    setMode("motion", 0, (i) => (motion = i));
+    el("turn").onclick = () =>
+      el("turn").setAttribute("aria-pressed", (turn = !turn));
+    el("pause").onclick = () =>
+      (el("pause").textContent = (paused = !paused) ? "Resume" : "Pause");
+    el("reset").onclick = () => {
+      angle = 0.66;
+      tilt = 0.085;
+      zoom = 1;
+      turn = false;
+      el("turn").setAttribute("aria-pressed", false);
+    };
+    canvas.onpointerdown = (e) => {
+      canvas.setPointerCapture(e.pointerId);
+      turn = false;
+      el("turn").setAttribute("aria-pressed", false);
+    };
+    canvas.onpointermove = (e) => {
+      if (canvas.hasPointerCapture(e.pointerId)) {
+        angle -= e.movementX * 0.01;
+        tilt = T.MathUtils.clamp(tilt + e.movementY * 0.007, -1.36, 1.36);
+      }
+    };
+    canvas.onwheel = (e) => {
+      e.preventDefault();
+      zoom = T.MathUtils.clamp(zoom * Math.exp(-e.deltaY * 0.0012), 0.6, 2.8);
+    };
+    new ResizeObserver(() =>
+      renderer.setSize(canvas.clientWidth, canvas.clientHeight, false),
+    ).observe(canvas);
+    // Only the study page swaps meshes. The live race registry and saves are untouched.
+    let time = 0,
+      last = performance.now();
+    function render(now) {
+      const dt = Math.min(0.05, (now - last) * 0.001);
+      last = now;
+      if (!paused) {
+        time += dt;
+        h.update(time, dt, { speed: motion * 2 });
+      }
+      if (turn && !paused) angle += dt * 0.48;
+      const ratio = canvas.clientWidth / canvas.clientHeight,
+        span =
+          Math.max(crop ? 1.13 : 0.37, (crop ? 0.69 : 0.41) / ratio) / zoom;
+      const y = crop ? 0.98 : 1.662,
+        z = crop ? -0.08 : 0.085;
+      Object.assign(camera, {
+        top: span,
+        bottom: -span,
+        left: -span * ratio,
+        right: span * ratio,
+      });
+      camera.position.set(
+        4 * Math.sin(angle) * Math.cos(tilt),
+        y + 4 * Math.sin(tilt),
+        z + 4 * Math.cos(angle) * Math.cos(tilt),
+      );
+      camera.lookAt(0, y, z);
+      camera.updateProjectionMatrix();
+      renderer.render(scene, camera);
+      el("state").textContent =
+        "Fighter  /  " +
+        (model ? "New sculpt" : "Original") +
+        "  ·  " +
+        renderer.info.render.triangles.toLocaleString() +
+        " triangles  ·  " +
+        renderer.info.render.calls +
+        " draws";
+      requestAnimationFrame(render);
+    }
+    render(last);
+  }
+  run().catch((e) => {
+    el("error").textContent = e.stack;
+    console.error(e);
+  });
+</script>

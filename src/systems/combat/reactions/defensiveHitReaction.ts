@@ -29,6 +29,15 @@ import { canAffordActionCost, consumeActionCost, getReactionSpellCost } from '@/
 import { isIncapacitated } from '@/utils/combat/deathSaveUtils';
 import { generateId } from '@/utils/combat';
 
+// This owner knows the hit and AC, not the damage that is actually taken.
+// Damage-triggered resistance (e.g. Absorb Elements) needs a qualified
+// damage-time owner to identify the triggering type before paying the cost.
+function isPreDamageHitDefense(effect: SpellEffect): effect is Extract<SpellEffect, { type: 'DEFENSIVE' }> {
+  return effect.type === 'DEFENSIVE' &&
+    effect.reactionTrigger?.event === 'when_hit' &&
+    effect.damageTypeSource !== 'triggering_damage_type';
+}
+
 export async function resolveDefensiveHitReaction(
   state: CombatState, attacker: CombatCharacter, target: CombatCharacter,
   attackRoll: number, coverBonus: number, context: CommandContext, isCritical = false,
@@ -45,10 +54,7 @@ export async function resolveDefensiveHitReaction(
         const reactionCost = getReactionSpellCost(target, spellOption);
 
         return String(spellOption.castingTime?.unit ?? '').toLowerCase().includes('reaction') &&
-          spellOption.effects.some((effect: SpellEffect) =>
-            effect.type === 'DEFENSIVE' &&
-            effect.reactionTrigger?.event === 'when_hit'
-          ) &&
+          spellOption.effects.some(isPreDamageHitDefense) &&
           canAffordActionCost(target, reactionCost);
       });
 
@@ -64,8 +70,8 @@ export async function resolveDefensiveHitReaction(
     // A preview reads the declared AC effect; it never executes a command,
     // rolls dice or spends a resource. Unknown defense formulas stay unquoted.
     const options: ReactionSpellOption[] = reactionSpells.map(spell => {
-      const defenses = spell.effects.filter(effect => effect.type === 'DEFENSIVE' && effect.reactionTrigger?.event === 'when_hit');
-      const bonuses = defenses.map(effect => effect.type === 'DEFENSIVE' && effect.defenseType === 'ac_bonus'
+      const defenses = spell.effects.filter(isPreDamageHitDefense);
+      const bonuses = defenses.map(effect => effect.defenseType === 'ac_bonus'
         ? effect.acBonus ?? (effect as { value?: number }).value : undefined);
       const knownBonus = bonuses.length > 0 && bonuses.every(value => typeof value === 'number' && Number.isFinite(value));
       const defendedAC = knownBonus ? originalAC + bonuses.reduce<number>((sum, value) => sum + (value ?? 0), 0) : undefined;
@@ -112,7 +118,7 @@ export async function resolveDefensiveHitReaction(
     // commands run. Apply only defensive when-hit spell rows here; broader
     // reaction spell orchestration remains owned by the hook-level prompt lane.
     for (const effect of selectedReactionSpell.effects) {
-      if (effect.type !== 'DEFENSIVE' || effect.reactionTrigger?.event !== 'when_hit') {
+      if (!isPreDamageHitDefense(effect)) {
         continue;
       }
 

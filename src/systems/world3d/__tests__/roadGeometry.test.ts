@@ -15,6 +15,34 @@ const baseChunk = (): ChunkData => ({
   sites: [],
 });
 
+it('ends a regional trail where it runs into a town lane at the same height', () => {
+  const data = baseChunk(), m = WORLD3D_CONFIG.METERS_PER_CELL;
+  data.roads = [
+    {points:[{x:10/m,y:50/m},{x:70/m,y:50/m}],width:[2/m,2/m],colorHex:ROAD_3D_TIERS.trail.colorHex},
+    {points:[{x:40/m,y:50/m},{x:85/m,y:50/m}],width:[4/m,4/m],colorHex:STREET_TIER_SPECS.lane.colorHex},
+  ];
+  const mesh = buildRoadMesh(data);
+  const trail = Array.from(mesh.indices).filter(i => mesh.road[4*i+3]===ROAD_SURFACE.trail);
+  expect(Math.max(...trail.map(i => mesh.positions[3*i]))).toBeCloseTo(40,4);
+});
+
+it('stops the dirt lane, its ruts and both verges at the paved junction', () => {
+  const data=baseChunk(), m=WORLD3D_CONFIG.METERS_PER_CELL;
+  data.roads=[
+    {points:[{x:64/m,y:12/m},{x:64/m,y:90/m}],width:[6/m,6/m],colorHex:STREET_TIER_SPECS.street.colorHex},
+    {points:[{x:40/m,y:50/m},{x:64/m,y:50/m}],width:[4/m,4/m],colorHex:STREET_TIER_SPECS.lane.colorHex},
+  ];
+  for(const mesh of [buildRoadMesh(data),buildRoadVergeMesh(data)]) {
+    const end:number[]=[];
+    for(let i=0;i<mesh.positions.length/3;i++){
+      const kind=mesh.road[4*i+3], x=mesh.positions[3*i], z=mesh.positions[3*i+2];
+      if(kind===ROAD_SURFACE.lane||kind===ROAD_SURFACE.rutStripe||kind===ROAD_SURFACE.vergeDirt)end.push(x);
+      if(kind===ROAD_SURFACE.vergePaved && x<64)expect(Math.abs(z-50)).toBeGreaterThanOrEqual(2-1e-5);
+    }
+    expect(Math.max(...end)).toBeCloseTo(61,4);
+  }
+});
+
 it('returns empty geometry when there are no roads', () => {
   const mesh = buildRoadMesh(baseChunk());
   expect(mesh.positions).toHaveLength(0);

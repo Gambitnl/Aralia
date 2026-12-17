@@ -520,3 +520,39 @@ test('WF-G302: worker task show routes missing campaign repair to an authorized 
     assert.doesNotMatch(shown.lines.join('\n'), /NONE RECORDED — set one with:/);
   }, { campaignIntake: 'legacy' });
 });
+
+test('WF-G392: environment summary separates declaration status and excludes old process revisions', async () => {
+  const { createServer } = await import('node:http');
+  const { run: runSource } = await import('./client-runtime.mjs');
+  const data = { observedAt: 123, environments: [
+    { id: 'fresh', url: 'http://localhost:3000/', ownerFreshness: 'declared (not process proof)', pid: 13,
+      processStartedAt: 'identity', owner: {handle: 'fixture'}, history: [{private: 'not needed in summary'}],
+      observations: [
+        {kind: 'process', result: 'present', at: 100, currentRevision: false, pid: 13, processStartedAt: 'old'},
+        {kind: 'process', result: 'matching', at: 101, currentRevision: true, pid: 13, processStartedAt: 'identity'},
+      ] },
+    { id: 'old', ownerFreshness: 'stale (agent retired or unavailable)', pid: 14 },
+    { id: 'released', ownerFreshness: 'released (process state unknown)', pid: 15 },
+    { id: 'unknown', ownerFreshness: 'unknown owner' },
+  ]};
+  const http = createServer((req, res) => {
+    assert.equal(req.method, 'GET');
+    assert.equal(req.url, '/environments');
+    res.writeHead(200, {'Content-Type': 'application/json'}).end(JSON.stringify(data));
+  });
+  await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
+  try {
+    const opts = {baseUrl: 'http://127.0.0.1:' + http.address().port};
+    const summary = await runSource(['environment','list','--summary'], opts);
+    assert.deepEqual(summary.counts, { declared: 1, stale: 1, released: 1, unknown: 1 });
+    assert.equal(summary.environments[0].declaredPid, 13);
+    assert.deepEqual(summary.environments[0].lastRecordedProcessObservation, {result:'matching', at:101});
+    assert.equal(Object.hasOwn(summary.environments[0], 'history'), false);
+    assert.match(summary.note, /not current process proof/);
+    const active = await runSource(['environment','list','--active','--summary'], opts);
+    assert.deepEqual(active.environments.map(row=>row.id), ['fresh']);
+    assert.equal(active.counts.stale, 1);
+    const original = await runSource(['environment','list'], opts);
+    assert.deepEqual(original.environments, data.environments);
+  } finally { await new Promise(resolve => http.close(resolve)); }
+});

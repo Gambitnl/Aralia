@@ -447,7 +447,14 @@ export function indexGaps({ root, openOnly = false, onError, onWarning, onParseF
  * Returns true if the row was found and rewritten; false if the id is absent.
  */
 export function updateGapRow(file, gapId, { status, appendEvidence } = {}) {
-  const raw = fs.readFileSync(file, 'utf8');
+  const text = renderGapRowUpdate(fs.readFileSync(file, 'utf8'), gapId, { status, appendEvidence });
+  if (text === null) return false;
+  fs.writeFileSync(file, text);
+  return true;
+}
+
+/** Compute a row update without opening or writing any file. */
+export function renderGapRowUpdate(raw, gapId, { status, appendEvidence } = {}) {
   const lines = raw.split(/\r?\n/);
   // The original reconcile API remains boolean-returning. Its compact path
   // shares the visible marker rules and preserves every untouched raw cell.
@@ -477,8 +484,7 @@ export function updateGapRow(file, gapId, { status, appendEvidence } = {}) {
       replacements[cols.evidence] = prior && prior !== '—' ? `${prior}; ${proof}` : proof;
     }
     lines[index] = replaceRegistryCells(lines[index], replacements);
-    fs.writeFileSync(file, lines.join(raw.includes('\r\n') ? '\r\n' : '\n'));
-    return true;
+    return lines.join(raw.includes('\r\n') ? '\r\n' : '\n');
   }
   let cols = null;
   let changed = false;
@@ -501,8 +507,7 @@ export function updateGapRow(file, gapId, { status, appendEvidence } = {}) {
     changed = true;
     break;
   }
-  if (changed) fs.writeFileSync(file, lines.join('\n'));
-  return changed;
+  return changed ? lines.join('\n') : null;
 }
 
 // ---------------------------------------------------------------- CLI

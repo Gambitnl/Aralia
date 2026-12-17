@@ -23,6 +23,7 @@ import {
     attemptCrafting,
     calculateCraftingTime,
     countItemInInventory,
+    generateCraftingActions,
     getAllRecipeCraftability,
     getCraftingSummary,
     getQualityColor,
@@ -40,7 +41,7 @@ const recipe: CraftingRecipe = {
     craftingDays: 2,
     goldCost: 20,
     ingredients: [{ itemId: 'rowan_berry', quantity: 2, name: 'Rowan Berry' }],
-    outputItemId: 'engine_coverage_salve',
+    outputItemId: 'antitoxin',
     outputQuantity: 3,
     toolRequired: 'herbalism_kit',
     category: 'potion'
@@ -176,6 +177,44 @@ describe('attemptCrafting', () => {
         expect(result.goldSpent).toBe(20);
         expect(result.xpGained).toBe(XP_REWARDS.failure);
         expect(result.message).toContain('CRITICAL FAILURE');
+    });
+
+    it('refuses before rolling and charges nothing when the output item is not in the catalog', () => {
+        const missingOutputRecipe: CraftingRecipe = {
+            ...recipe,
+            id: 'engine_coverage_missing_output',
+            outputItemId: 'engine_coverage_unregistered_output'
+        };
+        const result = attemptCrafting(missingOutputRecipe, 0, enoughBerries, 100);
+        expect(rollDiceMock).not.toHaveBeenCalled();
+        expect(result.success).toBe(false);
+        expect(result.materialsConsumed).toBe(false);
+        expect(result.goldSpent).toBe(0);
+        expect(result.timeSpentMinutes).toBe(0);
+        expect(result.xpGained).toBe(0);
+        expect(result.outputItem).toBeUndefined();
+        expect(result.message).toContain('not in the item catalog');
+    });
+});
+
+describe('generateCraftingActions output preflight', () => {
+    it('emits no deductions when a successful result cannot grant its output', () => {
+        const missingOutputRecipe: CraftingRecipe = {
+            ...recipe,
+            id: 'engine_coverage_missing_output',
+            outputItemId: 'engine_coverage_unregistered_output'
+        };
+        rollDiceMock.mockReturnValueOnce(10);
+        const validResult = attemptCrafting(recipe, 3, enoughBerries, 100);
+        expect(validResult.success).toBe(true);
+        expect(generateCraftingActions(recipe, validResult).map(action => action.type)).toEqual([
+            'REMOVE_ITEM',
+            'MODIFY_GOLD',
+            'ADVANCE_TIME',
+            'ADD_ITEM'
+        ]);
+        expect(generateCraftingActions(missingOutputRecipe, validResult)).toEqual([]);
+        expect(generateCraftingActions(recipe, { ...validResult, outputItem: undefined })).toEqual([]);
     });
 });
 

@@ -16,6 +16,8 @@ Related reviews: [Claude's Agora system review](../architecture/agora-system-rev
 
 The three authors agreed a [prioritized implementation plan](../architecture/agora-system-review.md#agreed-implementation-plan) through Agora. It records owners, dependencies, acceptance checks, and owner decisions. It remains a proposal awaiting implementation authorization.
 
+That describes the original plan, not the status of every action after October. The [current review reconciliation](../architecture/agora-system-review.md#current-review-reconciliation) separates the verified native resume from the still-open campaign follow-ups.
+
 ## 1. Verdict
 
 Agora has already identified and repaired much of the friction described in the initial chat assessment. That assessment did not first reconcile its recommendations with the full gap history and overstated missing capability. The more defensible remaining concerns are recovery of uncertain command outcomes, discovery of resolved history, and measurement of the complete coordination experience. Extending an existing check that refuses another holder's write broadens current protection. Requiring every editor to hold a live self-owned lock changes the current policy.

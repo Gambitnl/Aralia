@@ -195,11 +195,11 @@ export function useGameActions({
         // Load the full action registry only once a player action actually needs it.
         // That registry imports encounter, item, spell, and merchant handlers, so
         // keeping it out of the startup path protects the main menu from gameplay data.
-        const { buildActionHandlers } = await import('./actions/actionHandlers');
+        const { buildActionHandlers, buildActionValidators } = await import('./actions/actionHandlers');
 
         // Build the registry in src/hooks/actions/actionHandlers.ts so this hook
         // stays focused on orchestration and lifecycle management.
-        const handlers = buildActionHandlers({
+        const handlerContext = {
           gameState,
           dispatch,
           addMessage,
@@ -212,7 +212,27 @@ export function useGameActions({
           playerCharacter,
           playerContext,
           generalActionContext,
-        });
+        };
+        const handlers = buildActionHandlers(handlerContext);
+        const validators = buildActionValidators(handlerContext);
+
+        // Run any registered pre-execution validator before invoking the handler
+        // (action-system-refactor G4). Failed validation reports the reason and
+        // aborts before handler side effects run.
+        const validator = validators[action.type];
+        if (validator) {
+          const validation = await validator(action);
+          if (!validation.valid) {
+            addMessage(validation.message, 'system');
+            if (validation.notificationType) {
+              dispatch({
+                type: 'ADD_NOTIFICATION',
+                payload: { type: validation.notificationType, message: validation.message },
+              });
+            }
+            return;
+          }
+        }
 
         // Await the selected handler so the loading gate covers the complete action,
         // including network-backed narration and other asynchronous game systems.

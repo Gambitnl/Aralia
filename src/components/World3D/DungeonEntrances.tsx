@@ -26,6 +26,8 @@ import type { EntranceKind } from '@/systems/worldforge/dungeon/world/dungeonSit
 // Flat stone/earth tones consistent with the styled-town / props look.
 const STONE = '#8d8d86';
 const STONE_DARK = '#6f6f69';
+const RUIN_JAMB = '#aaa89b';
+const RUIN_LINTEL = '#9a9688';
 const ROCK = '#7d7a72';
 const DARK = '#14110f'; // the "way down is dark" void
 const IRON = '#4a4a4a';
@@ -49,10 +51,10 @@ const RuinDoor: React.FC<{ p: Placed }> = ({ p }) => (
     {/* dark doorway void behind the leaf */}
     <mesh position={[0, 1.1, -0.05]}><boxGeometry args={[1.3, 2.2, 0.2]} />{flatMat(DARK)}</mesh>
     {/* two jambs */}
-    <mesh position={[-0.85, 1.2, 0]} castShadow><boxGeometry args={[0.4, 2.4, 0.5]} />{flatMat(STONE)}</mesh>
-    <mesh position={[0.85, 1.2, 0]} castShadow><boxGeometry args={[0.4, 2.4, 0.5]} />{flatMat(STONE)}</mesh>
+    <mesh position={[-0.85, 1.2, 0]} castShadow><boxGeometry args={[0.4, 2.4, 0.5]} />{flatMat(RUIN_JAMB)}</mesh>
+    <mesh position={[0.85, 1.2, 0]} castShadow><boxGeometry args={[0.4, 2.4, 0.5]} />{flatMat(RUIN_JAMB)}</mesh>
     {/* lintel */}
-    <mesh position={[0, 2.5, 0]} castShadow><boxGeometry args={[2.3, 0.45, 0.55]} />{flatMat(STONE_DARK)}</mesh>
+    <mesh position={[0, 2.5, 0]} castShadow><boxGeometry args={[2.3, 0.45, 0.55]} />{flatMat(RUIN_LINTEL)}</mesh>
   </group>
 );
 
@@ -81,9 +83,9 @@ const TempleStair: React.FC<{ p: Placed }> = ({ p }) => (
     <mesh position={[0, 0.35, -1.35]} castShadow><boxGeometry args={[2.7, 0.7, 0.5]} />{flatMat(STONE_DARK)}</mesh>
     {/* dark shaft the steps drop into */}
     <mesh position={[0, -0.4, 0.2]}><boxGeometry args={[1.7, 1.0, 2.0]} />{flatMat(DARK)}</mesh>
-    {/* three descending step slabs */}
+    {/* three descending step slabs (skip tiny step-slab shadows) */}
     {[0, 1, 2].map((i) => (
-      <mesh key={i} position={[0, 0.15 - i * 0.22, 0.6 - i * 0.45]} castShadow>
+      <mesh key={i} position={[0, 0.15 - i * 0.22, 0.6 - i * 0.45]}>
         <boxGeometry args={[1.6, 0.16, 0.5]} />{flatMat(STONE)}
       </mesh>
     ))}
@@ -95,8 +97,8 @@ const SewerGrate: React.FC<{ p: Placed }> = ({ p }) => (
   <group position={[p.x, p.y, p.z]} data-testid="dungeon-entrance-sewer-grate">
     {/* dark void below the grate */}
     <mesh position={[0, -0.05, 0]}><cylinderGeometry args={[0.9, 0.9, 0.1, 12]} />{flatMat(DARK)}</mesh>
-    {/* stone rim ring */}
-    <mesh position={[0, 0.06, 0]} castShadow><cylinderGeometry args={[1.15, 1.2, 0.18, 12]} />{flatMat(STONE)}</mesh>
+    {/* stone rim ring (flat 18 cm lip skips shadow map casting) */}
+    <mesh position={[0, 0.06, 0]}><cylinderGeometry args={[1.15, 1.2, 0.18, 12]} />{flatMat(STONE)}</mesh>
     {/* iron grate bars (three flat slats) */}
     {[-0.5, 0, 0.5].map((ox, i) => (
       <mesh key={i} position={[ox, 0.12, 0]}><boxGeometry args={[0.14, 0.06, 1.7]} />{flatMat(IRON)}</mesh>

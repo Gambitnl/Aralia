@@ -82,7 +82,7 @@ const RouteCard: React.FC<RouteCardProps> = ({ route }) => {
 
                 {/* Profitability Meter */}
                 <div>
-                    <span className="text-xs text-gray-400 uppercase tracking-wide">Profit</span>
+                    <span className="text-xs text-gray-400 uppercase tracking-wide">Base profitability score</span>
                     <div className="flex items-center gap-2 mt-1">
                         <div className="flex-1 h-2 bg-gray-700 rounded-full overflow-hidden">
                             <div
@@ -90,7 +90,7 @@ const RouteCard: React.FC<RouteCardProps> = ({ route }) => {
                                 style={{ width: `${route.profitability}%` }}
                             />
                         </div>
-                        <span className="text-xs text-gray-400">{route.profitability}%</span>
+                        <span className="text-xs text-gray-400">{route.profitability}/100</span>
                     </div>
                 </div>
             </div>

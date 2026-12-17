@@ -204,9 +204,11 @@ const DiscoveryLogPane: React.FC<DiscoveryLogPaneProps> = ({
 
   useEffect(() => {
     const handleEsc = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
+      // The App-level hotkey handler also consumes Escape while Discoveries is open.
+      // Claim or defer exactly once so the toggle cannot close and reopen the pane.
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      onClose();
     };
     if (isOpen) {
       window.addEventListener('keydown', handleEsc);

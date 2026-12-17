@@ -133,9 +133,10 @@ describe('style-identity holds for other roof-bearing types', () => {
       );
       const anchor = bones(plans[0]);
       for (const p of plans) expect(bones(p)).toBe(anchor);
-      // Keeps deliberately share flat defensive terraces across cultures.
-      // Climate still changes the cold eave; all three dresses stay distinct.
-      expect(new Set(plans.map((p) => JSON.stringify(p.roof))).size).toBe(type === 'keep' ? 2 : 3);
+      // Keeps vary roof by culture/climate like temples (owner ruling
+      // 2026-12-17, GG-223: no always-flat keep override); all three
+      // dresses stay distinct.
+      expect(new Set(plans.map((p) => JSON.stringify(p.roof))).size).toBe(3);
       expect(new Set(plans.map((p) => JSON.stringify(p.styleResolved))).size).toBe(3);
     });
   }

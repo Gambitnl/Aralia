@@ -116,14 +116,15 @@ vi.mock('../dungeonEntryRuntime', () => ({
 // It does not calculate proximity or render a prompt itself, so a passing assertion must come from
 // World3DWrapper's real click-move handler and state.
 vi.mock('../World3DScene', () => ({
-  default: ({ onGroundPick, onAvatarMovementBlocked, onAvatarPositionChange, onPositionChange, framePlayerNonce, suspended, playerGroundPos, partyPaused }: {
+  default: ({ onGroundPick, onAvatarMovementBlocked, onAvatarPositionChange, onPositionChange, framePlayerNonce, suspended, playerGroundPos, partyPaused, groundWorld }: {
+    groundWorld?: GroundWorld;
     playerGroundPos?: {xM:number;zM:number;yawRad?:number}|null;
     partyPaused?: boolean;
     suspended?: boolean;
     framePlayerNonce?: number;
     onGroundPick?: (xM: number, zM: number) => void;
     onAvatarMovementBlocked?: (position: { xM: number; zM: number }) => void;
-    onAvatarPositionChange?: (position: { xM: number; zM: number; yM: number; yawRad?:number }) => void;
+    onAvatarPositionChange?: (position: { xM: number; zM: number; yM: number; yawRad?:number }, supportedGround?: GroundWorld) => void;
     onPositionChange?: (xM: number, zM: number) => void;
   }) => (
     // This is a test-only stand-in for the R3F ground plane, not player-facing application chrome;
@@ -137,6 +138,8 @@ vi.mock('../World3DScene', () => ({
     >
       Move player to dungeon
     </button>
+    <button type="button" data-testid="report-supported-footfall" onClick={()=>onAvatarPositionChange?.(fixture.facingPose,groundWorld)}>Supported footfall</button>
+    <button type="button" data-testid="report-stale-footfall" onClick={()=>onAvatarPositionChange?.(fixture.facingPose,groundWorld ? {...groundWorld} : undefined)}>Stale footfall</button>
     <button type="button" data-testid="report-facing" onClick={()=>onAvatarPositionChange?.(fixture.facingPose)}>Observed facing</button>
     <button type="button" data-testid="arrive-at-dungeon" onClick={() => onAvatarPositionChange?.({ xM: fixture.entrance.xM - 0.25, zM: fixture.entrance.zM, yM: 0 })}>Actual arrival</button>
     <button type="button" data-testid="pan-to-dungeon" onClick={() => onPositionChange?.(fixture.entrance.xM, fixture.entrance.zM)}>Pan camera</button>
@@ -312,20 +315,21 @@ describe('World3DWrapper dungeon entry prompt', () => {
     const clock=vi.spyOn(performance,'now').mockReturnValue(1000);
     try{
       fireEvent.click(screen.getByTestId('report-facing'));
-      fixture.dispatch.mockClear();clock.mockReturnValue(1150);
-      fixture.facingPose={...fixture.facingPose,yawRad:1.1};
-      fireEvent.click(screen.getByTestId('report-facing'));
-      const writes=fixture.dispatch.mock.calls.map(([action])=>action).filter(action=>action.type==='SET_PLAYER_GROUND_POS');
-      expect(writes).toHaveLength(1);
-      const saved=writes[0].payload.position;
+      const report = (at:number, yawRad:number, xM=30) => {
+        clock.mockReturnValue(at); fixture.facingPose={...fixture.facingPose,xM,yawRad};
+        fireEvent.click(screen.getByTestId('report-facing'));
+      };
+      const saves = () => fixture.dispatch.mock.calls.map(([action])=>action).filter(action=>action.type==='SET_PLAYER_GROUND_POS');
+      fixture.dispatch.mockClear();
+      report(1050,.9); report(1120,1.1); report(1219,1.1);
+      expect(saves()).toHaveLength(0);
+      report(1220,1.1); report(1330,1.1);
+      expect(saves()).toHaveLength(1);
+      const saved=saves()[0].payload.position;
       expect(saved).toEqual({tileX:751,tileY:0,xM:30,zM:40,yM:0,yawRad:1.1});
-      fixture.dispatch.mockClear();clock.mockReturnValue(1300);
-      fixture.facingPose={...fixture.facingPose,yawRad:1.1+Math.PI*2};
-      fireEvent.click(screen.getByTestId('report-facing'));
-      expect(fixture.dispatch.mock.calls.some(([a])=>a.type==='SET_PLAYER_GROUND_POS')).toBe(false);
-      clock.mockReturnValue(1450);fixture.facingPose={...fixture.facingPose,yawRad:NaN};
-      fireEvent.click(screen.getByTestId('report-facing'));
-      expect(fixture.dispatch.mock.calls.some(([a])=>a.type==='SET_PLAYER_GROUND_POS')).toBe(false);
+      report(1440,1.1+Math.PI*2); report(1580,NaN);
+      report(1600,1.3,30.2); report(1750,1.3,30.2);
+      expect(saves()).toHaveLength(1);
       fixture.savedGroundPos=JSON.parse(JSON.stringify(saved));view.unmount();
       render(<World3DWrapper entryPosition={{x:0,y:0,z:0}}/>);
       expect(Number((await screen.findByTestId('walking-target')).getAttribute('data-yaw'))).toBe(1.1);
@@ -438,6 +442,26 @@ describe('World3DWrapper dungeon entry prompt', () => {
     view.rerender(<World3DWrapper entryPosition={{x:0,y:0,z:0}} />);
     await waitFor(()=>expect(screen.getByTestId('move-player-to-dungeon')).toBeEnabled());
   });
+  it('records only the first supported player footfall while an opening conversation holds movement', async () => {
+    fixture.conversationOpen = true;
+    fixture.party = [createMockPlayerCharacter()];
+    const World3DWrapper=(await import('../World3DWrapper')).default;
+    render(<World3DWrapper entryPosition={{x:0,y:0,z:0}} />);
+    expect(await screen.findByTestId('move-player-to-dungeon')).toBeDisabled();
+    fixture.dispatch.mockClear();
+    fireEvent.click(screen.getByTestId('report-facing'));
+    fireEvent.click(screen.getByTestId('report-stale-footfall'));
+    expect(fixture.dispatch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('report-supported-footfall'));
+    fireEvent.click(screen.getByTestId('report-supported-footfall'));
+    expect(fixture.dispatch.mock.calls).toEqual([[{
+      type:'SET_PLAYER_GROUND_POS',payload:{position:{tileX:751,tileY:0,...fixture.facingPose}},
+    }]]);
+    expect(fixture.discoveries).not.toHaveBeenCalled();
+    expect(fixture.combat).not.toHaveBeenCalled();
+    expect(screen.getByTestId('move-player-to-dungeon')).toBeDisabled();
+  });
+
   it('cancels an in-flight walk while inspecting the map without publishing hidden arrivals', async () => {
     // Native Town Plan paused the clock but previously let a requested walk
     // continue behind it. Preserve reached feet and require a new walk on close.

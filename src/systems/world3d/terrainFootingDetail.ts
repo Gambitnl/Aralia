@@ -127,6 +127,7 @@ export function refineTerrainForFooting(mesh: TerrainMesh, origin: Point, detail
   const cache = new Map<string, number>();
   for (const i of topVertices) cache.set(key(vertices[i]), i);
   let work = 0;
+  const ids: number[] = [];
   for (let f = 0; f < mesh.indices.length; f += 3) {
     const faceIds = [mesh.indices[f], mesh.indices[f + 1], mesh.indices[f + 2]];
     const [a, b, c] = faceIds.map(i => vertices[i]);
@@ -146,7 +147,13 @@ export function refineTerrainForFooting(mesh: TerrainMesh, origin: Point, detail
       cache.set(k, index); return index;
     };
     const emit = (polygon: Point[]) => {
-      const ids = [...new Set(polygon.map(vertexAt))];
+      // Clipped polygons have few vertices. Reuse this build-local list,
+      // keeping the same first-visit order and every vertexAt call.
+      ids.length = 0;
+      for (const point of polygon) {
+        const id = vertexAt(point);
+        if (!ids.includes(id)) ids.push(id);
+      }
       if (ids.length < 3) return;
       const p = vertices[ids[0]];
       let signed = 0;

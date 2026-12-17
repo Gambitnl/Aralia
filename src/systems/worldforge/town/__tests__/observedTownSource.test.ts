@@ -1,5 +1,7 @@
 /** Source-contract checks only. Physical fingerprints are explicit fixtures;
  * these tests do not claim a native observation, save migration or arrival. */
+import {CURRENT_TERRAIN_REVISION} from '../../region/terrainRevisions';
+import {JOINED_WALL_TOWN_LAYOUT_REVISION} from '../townLayoutRevision';
 import {webcrypto} from 'node:crypto';
 import {afterAll,beforeAll,describe,expect,it,vi} from 'vitest';
 import {generateTownPlan} from '../townEngine';
@@ -29,6 +31,17 @@ beforeAll(async()=>{
 afterAll(()=>vi.unstubAllGlobals());
 
 describe('observed town source',()=>{
+ it.each([2 as const,JOINED_WALL_TOWN_LAYOUT_REVISION])('round-trips current terrain with supported layout %d',async layout=>{
+  const value=fixture(),evidence=mount();
+  value.layoutRevision=layout;
+  evidence.physicalSource.layoutRevision=value.layoutRevision;
+  evidence.physicalSource.terrainRevision=CURRENT_TERRAIN_REVISION;
+  const saved=await capture(value,evidence),read=readObservedTownSourceSync(JSON.parse(JSON.stringify(saved)),value);
+  expect(read.status).toBe('ready');
+  expect(saved.physicalSource).toEqual(evidence.physicalSource);
+  Object.assign(evidence.physicalSource,{terrainRevision:999});
+  await expect(capture(value,evidence)).rejects.toThrow(/another physical source/);
+ });
  it('round-trips the exact normalized and adapted facts, preserving flat plot aliases',async()=>{
   expect(content.adapted.plan.plots.length).toBeGreaterThan(0);
   const before=JSON.stringify({content,proof}),saved=await capture(),bytes=JSON.stringify(saved);

@@ -593,7 +593,8 @@ export function worldReducer(
       // 3. World Events: If a day passes, Factions gain power and Trade Routes fluctuate.
       const oldTime = state.gameTime;
       const newTime = new Date(oldTime.getTime());
-      newTime.setSeconds(newTime.getSeconds() + action.payload.seconds);
+      // In-world elapsed time is UTC; a host's DST overlap must not change it.
+      newTime.setUTCSeconds(newTime.getUTCSeconds() + action.payload.seconds);
 
       // Normalize rest tracking in case older states omitted the tracker.
       const currentRestTracker = state.shortRestTracker ?? {

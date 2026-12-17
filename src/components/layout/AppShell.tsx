@@ -77,6 +77,16 @@ export function AppShell({ gameState, dispatch, mainContent, ambientDialogue, de
   const { handleDevMenuAction, handleModelChange, handleNavigateToGlossaryFromTooltip } = developerMenu;
   const { canRegenerateWorldMap, worldGenerationLockedReason, handleRegenerateWorldMap } = worldGeneration;
   const { missingChoiceModal, setMissingChoiceModal, handleConfirmMissingChoice, handleFixMissingChoice } = missingChoice;
+  // The player should opt into the full diagnostics panel during play or on focused surfaces.
+  const keepGameplayControlsClear =
+    gameState.phase === GamePhase.MAIN_MENU || // Resume Journey is rendered inside the main menu.
+    gameState.phase === GamePhase.CHARACTER_CREATION ||
+    gameState.phase === GamePhase.START_POINT_SELECTION ||
+    gameState.phase === GamePhase.COMBAT ||
+    gameState.isMapVisible ||
+    gameState.phase === GamePhase.PLAYING;
+  const dockPlayWarning = !gameState.isMapVisible &&
+    (gameState.phase === GamePhase.PLAYING || gameState.phase === GamePhase.COMBAT);
   const notifications = (gameState.notifications as Notification[]) || [];
   const shouldLoadGlossaryData =
     gameState.phase !== GamePhase.MAIN_MENU || gameState.isGlossaryVisible;
@@ -161,7 +171,7 @@ export function AppShell({ gameState, dispatch, mainContent, ambientDialogue, de
             * a production build the probe is installed only when this mounts, so
             * a canvas built before dev mode came on is measured only if it
             * carries a PerfProbe (World3DScene does). */}
-          {gameState.isDevModeEnabled && <Suspense fallback={null}><PerfOverlay /></Suspense>}
+          {gameState.isDevModeEnabled && <Suspense fallback={null}><PerfOverlay keepSetupControlsClear={keepGameplayControlsClear} dockPlayWarning={dockPlayWarning} /></Suspense>}
 
           <Suspense fallback={null}>
             <NotificationSystem

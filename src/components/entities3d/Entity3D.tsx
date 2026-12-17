@@ -37,6 +37,7 @@ import type { LocomotionState } from '@/systems/entities3d/three/gaits';
 import { assembleEntity } from '@/systems/entities3d/three/assembleEntity';
 import type { BodyTech } from '@/systems/entities3d/three/assembleEntity';
 import type { EntityRenderMode } from '@/systems/entities3d/three/toon';
+import { useWildkinEntityHandle } from './useWildkinEntityHandle';
 
 export interface Entity3DProps {
   blueprint: EntityBlueprint;
@@ -89,6 +90,10 @@ export interface Entity3DProps {
   heroStyle?: boolean;
   /** The painted ink outline (review toggle, 2026-08-22). Default on. */
   showOutline?: boolean;
+  /** Suppress the procedural fallback body while an eligible Wildkin GLB loads (used in creator previews). */
+  hideFallbackWhileWildkinLoads?: boolean;
+  /** Fires when Wildkin initial model loading starts or completes. */
+  onWildkinLoadingChange?: (loading: boolean) => void;
   /**
    * Optional elapsed milliseconds of this figure's per-frame `update` call
    * (gait, pose, chain builds, skinning, gear). A diagnostics surface such as
@@ -116,12 +121,14 @@ export function Entity3D({
   heroStyle = false,
   showOutline = true,
   adaptMaterials,
+  hideFallbackWhileWildkinLoads = false,
+  onWildkinLoadingChange,
   onFrameCost,
 }: Entity3DProps) {
   // Keep the numeric performance settings as explicit dependencies. Callers
   // can tune a foreground hero differently from a conversational crowd
   // without rebuilding the handle merely because an options object changed.
-  const handle = useMemo(
+  const fallbackHandle = useMemo(
     () => {
       const assembled = assembleEntity(blueprint, { resolutionScale, fieldUpdateHz, renderMode, bodyTech, skinnedWeights, garments });
       adaptMaterials?.(assembled.group);
@@ -130,9 +137,26 @@ export function Entity3D({
     [blueprint, fieldUpdateHz, resolutionScale, renderMode, bodyTech, skinnedWeights, garments, adaptMaterials],
   );
   useEffect(() => {
-    handle.retain();
-    return () => handle.release();
-  }, [handle]);
+    fallbackHandle.retain();
+    return () => fallbackHandle.release();
+  }, [fallbackHandle]);
+
+  const { handle: maybeWildkin, isWildkinLoading } = useWildkinEntityHandle({
+    blueprint,
+    fallbackHandle,
+    adaptMaterials,
+    enabled: bodyTech !== 'segments' && renderMode !== 'wireframe',
+  });
+  const handle = maybeWildkin ?? fallbackHandle;
+  // Wait for the async Wildkin GLB in opt-in preview surfaces so users don't see a momentary old-model flash.
+  const hideMesh = Boolean(hideFallbackWhileWildkinLoads && isWildkinLoading);
+
+  useEffect(() => {
+    onWildkinLoadingChange?.(isWildkinLoading);
+    return () => {
+      onWildkinLoadingChange?.(false);
+    };
+  }, [isWildkinLoading, onWildkinLoadingChange]);
 
   // Bone overlay: the helper's line material depth-tests off by default, so
   // the skeleton reads through the flesh. It must ride the SCENE root — the
@@ -178,6 +202,7 @@ export function Entity3D({
   const angle = useRef(Math.random() * Math.PI * 2);
 
   useFrame((state, dt) => {
+    if (hideMesh) return;
     const t = state.clock.elapsedTime;
     const l = loco.current;
     l.speed = walking ? speed : 0;
@@ -203,5 +228,5 @@ export function Entity3D({
     if (onFrameCost) onFrameCost(performance.now() - started);
   });
 
-  return <primitive object={handle.group} />;
+  return hideMesh ? null : <primitive object={handle.group} />;
 }

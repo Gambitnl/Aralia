@@ -21,7 +21,9 @@
  */
 // @dependencies-end
 
+import type {SaveTraceCapture} from './saveTrace';
 import {admitSavedTownCapture,type SavedTownCapture} from '../../systems/worldforge/town/townSourceCustody';
+import {needsHistoricalTownLoad} from '../../systems/worldforge/town/historicalTownLoadContract';
 import type {ObservedTownSource} from '../../systems/worldforge/town/observedTownSource';
 import type {GameState} from '../../types/state';
 import {GamePhase} from '../../types/core';
@@ -82,18 +84,33 @@ export function inspectResidentPhysicalSource(requested:GameState):ResidentSourc
   return owner.inspect?.(current)??{kind:'unavailable',reason:'This mounted view does not expose resident observations.'};
 }
 
+function requireHistoricalTownFeet(state:GameState):void {
+  const feet=state.playerGroundPos;
+  if (state.party.length && feet && feet.tileX===state.playerCell?.cellId && feet.tileY===0
+    && Number.isFinite(feet.xM) && Number.isFinite(feet.yM) && Number.isFinite(feet.zM)) return;
+  if (needsHistoricalTownLoad(state)) {
+    throw new ResidentPhysicalCaptureError('The party position is waiting for the town ground. Your previous save was kept.');
+  }
+}
+
 /** Called only for an explicitly requested normal live save, BEFORE an await.
  * A stale UI closure can use the latest committed campaign; a different phase,
  * duplicate owner or refused source cannot quietly overwrite the previous save.
  * Each admitted batch is copied before storage or later actor frames can run. */
-export function captureResidentPhysicalGameState(requested:GameState,retainInLiveState=false):GameState {
+export function captureResidentPhysicalGameState(requested:GameState,retainInLiveState=false,
+  observeCapture?:(kind:SaveTraceCapture)=>void):GameState {
   const leaderId=requested.party?.[0]?.id;
   const matches=[...owners.values()].filter(owner=>owner.worldSeed===requested.worldSeed&&owner.leaderId===leaderId);
-  if(!matches.length)return requested;
+  if(!matches.length){
+    requireHistoricalTownFeet(requested);
+    try{observeCapture?.('no-owner');}catch{/* Optional diagnostics never affect capture. */}
+    return requested;
+  }
   if(matches.length!==1)throw new ResidentPhysicalCaptureError('The current world has conflicting resident sources. Your previous save was kept.');
   const owner=matches[0],current=owner.readState();
   if(current.worldSeed!==owner.worldSeed||current.party?.[0]?.id!==owner.leaderId||current.phase!==requested.phase)
     throw new ResidentPhysicalCaptureError('The active journey changed before it could be saved. Your previous save was kept.');
+  requireHistoricalTownFeet(current);
   const snapshot=owner.capture(current);
   if(snapshot.kind==='blocked')throw new ResidentPhysicalCaptureError(snapshot.message);
   if(snapshot.kind!=='ready'||!Array.isArray(snapshot.batches))
@@ -108,6 +125,11 @@ export function captureResidentPhysicalGameState(requested:GameState,retainInLiv
     // newer journey after an asynchronous write. If storage fails, the live
     // observation remains accepted; the previous stored slot remains intact.
     if(retainInLiveState)owner.retain?.(structuredClone(receipt));
+    if(observeCapture)try{
+      const sources=receipt.townSources;
+      observeCapture(sources?.length ? (sources.some(source=>current.townSim?.[source.burgId]?.observedTownSource===undefined)
+        ? 'first-source':'retained-source') : receipt.batches.length ? 'physical-only':'ready-empty');
+    }catch{/* Optional diagnostics never affect capture. */}
     return captured;
   }catch(error){
     throw new ResidentPhysicalCaptureError((error instanceof Error?error.message:'Town source could not be retained.')+' Your previous save was kept.');

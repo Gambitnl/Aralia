@@ -21,9 +21,9 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 09/11/2026, 16:53:28
+ * Last Sync: 13/12/2026, 17:21:30
  * Dependents: components/Combat/InPlaceCombatScene.tsx, components/DesignPreview/steps/PreviewTown3D.tsx, components/World3D/World3DDemo.tsx, components/World3D/World3DWrapper.tsx, components/Worldforge/WorldforgeGroundDrilldown.tsx
- * Imports: 102 files
+ * Imports: 106 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -34,6 +34,7 @@
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { ReactRenderBoundary } from '../../devtools/perf/reactRenderProbe';
+import { markLoadPhase } from '../../devtools/perf/loadFreezeTracker';
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import {CameraHeadingReporter} from './CameraHeadingReporter';
 import {groundViewportDpr} from './viewportResolution';
@@ -48,7 +49,7 @@ import { markInteriorLive } from './liveInteriors';
 import { DEFAULT_TIME_OF_DAY_H, SHADOW_ONLY_LAYER } from './World3DLighting';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { isWebGpuWorldEnabled, preparedWorldGpuDevice } from './webgpuWorldFlag';
-import { requestedWorldRiver } from './worldGraphicsStartup';
+import { requestedWorldRiver, shouldUseCanonicalGroundDetail } from './worldGraphicsStartup';
 
 /** New water by default; unavailable device startup selects the existing world. */
 const WEBGPU_WORLD = isWebGpuWorldEnabled();
@@ -84,20 +85,18 @@ function GroundViewportResolution() {
  * same renderer promise.
  */
 const worldGpuRenderers = new WeakMap<HTMLCanvasElement | OffscreenCanvas, Promise<THREE.WebGLRenderer>>();
+const observedGpuDevices = new WeakSet<object>();
 // ADR 0009 step 6, slice 7 (2026-10-26): the river's test site in the WebGPU
 // world (`?gpu=1&riverSite=1`), and since slice 10 the world's own river
 // (`riverSite=world`: the world terrain and river line as the bed).
 // Normal gameplay now selects the world's river; explicit flags retain the
 // isolated test and opt-out. The live pass mounts when its post chain appears.
 const RIVER_SITE_MODE = typeof window !== 'undefined' ? requestedWorldRiver(window.location.search, WEBGPU_WORLD) : null;
-// Ordinary WebGL walking uses the qualified off-thread land/paving drawing.
-// The explicit coarse comparison remains available; WebGPU keeps its existing
-// detail policy. This water selection does not change source ground or feet.
-// Loaded-ring admission and protected river-preview exclusions still apply.
-const CANONICAL_GROUND_DETAIL = typeof window !== 'undefined' && (
-  new URLSearchParams(window.location.search).get('groundDetail') === 'canonical'
-  || (!WEBGPU_WORLD && new URLSearchParams(window.location.search).get('groundDetail') !== 'coarse')
-);
+// Both WebGPU and WebGL gameplay conform near-player terrain and paving to
+// canonical ground so lifted road/plaza meshes do not bury characters' legs.
+// Explicit `?groundDetail=coarse` and the isolated `?riverSite=1` test reach stay excluded.
+const CANONICAL_GROUND_DETAIL = typeof window !== 'undefined'
+  && shouldUseCanonicalGroundDetail(window.location.search, RIVER_SITE_MODE);
 /** `?volumeBubble=show`: draw the volume bubble's lid before anything digs it. */
 const VOLUME_BUBBLE_SHOW = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('volumeBubble') === 'show';
 if (WEBGPU_WORLD && (RIVER_SITE_MODE === '1' || RIVER_SITE_MODE === 'world')) {
@@ -126,14 +125,16 @@ import {residentRoomAt, residentSiteAt} from './groundResidentInteraction';
 import type {TownBuildingVisit} from '../Worldforge/townBuildingVisit';
 import type {SiteGroupTransform} from '@/systems/worldforge/bridge/sitePartTransform';
 import { syncVegetationInstanceMatrices } from './vegetationInstanceMatrices';
+import { bushChunkGeometry } from './vegetation/bushChunkGeometry';
 import { VegetationTreeField } from './vegetation/VegetationTreeField';
+import { VegetationBushField } from './vegetation/VegetationBushField';
 import { UnderstoryField } from './vegetation/UnderstoryField';
 import {
   advanceWaterRipple,
   getWaterSurfaceMaterial,
   RIPPLE_METERS_PER_TILE,
 } from './water/waterSurfaceMaterial';
-import { GrassLayer } from './vegetation/GrassLayer';
+import { GrassLayer, GrassWindDriver } from './vegetation/GrassLayer';
 import { useChunkStreaming } from './useChunkStreaming';
 import World3DNameplates from './World3DNameplates';
 import GroundAgents from './GroundAgents';
@@ -162,7 +163,7 @@ import type { AvatarFootfall, FurnishingPick } from './groundFurnishingInteracti
 import GroundMovePlane from './GroundMovePlane';
 import { GroundKeyboardDriver } from './useGroundKeyboardControls';
 import { groundKeyboardHasInput, type GroundMovementIntent } from './groundLocomotion';
-import { createMountedDeckWalkingSurfaces, type GroundWalkSurfaces } from './groundBuildingMotion';
+import { createMountedDeckWalkingSurfaces, isGroundFootingSupported, type GroundWalkSurfaces } from './groundBuildingMotion';
 import { groundSurfaceY, type GroundWorld } from '@/systems/worldforge/bridge/groundChunkLoader';
 import { GROUND_METERS_PER_CELL } from '@/systems/worldforge/bridge/groundWorldAdapter';
 import { footingDetailReady, groundEditDetail, refineTerrainForDetails, terrainOutsideVolume, terrainReplacementChunksReady, type TerrainFootingDetail, type TerrainVolumeReplacement } from '@/systems/world3d/terrainFootingDetail';
@@ -197,12 +198,15 @@ import {
 } from './terrain/terrainSurfaceNoise';
 // ADR 0009 step 4: the TSL twins of the terrain noise and the water tint,
 // mounted only under ?gpu=1 (the onBeforeCompile hooks are ignored on WebGPU).
+import { riverJoinVertices } from '@/systems/world3d/river/riverWorldJoin';
+import { riverBankForChunk, subscribeRiverBank, subscribeRiverEnds, type RiverFootprintCut } from './gpu/riverFootprintCut';
 import { useTerrainSurfaceNoiseNodeMaterial } from './gpu/terrainSurfaceNoiseNode';
 import { getWaterSurfaceNodeMaterial } from './gpu/waterSurfaceNode';
 import { publishCanopyField } from './water/canopyHeightField';
 import type { TreeBatchInput } from '@/systems/worldforge/vegetation/treeBatching';
 import { getRoadSurfaceNodeMaterial, getRoadVergeNodeMaterial } from './gpu/roadSurfaceNode';
 import { buildWorldGpuPost, type WorldGpuPostHandle } from './gpu/worldGpuPost';
+import { patchWebGpuBackend } from './gpu/patchWebGpuBackend';
 import { EyeAdaptationEffect } from './eyeAdaptationEffect';
 import { EyeAdaptation } from '../../systems/world3d/eyeAdaptation';
 import { streetLog2At } from './nightLightModel';
@@ -213,11 +217,22 @@ import { useForgeTexture, getSemanticAssetKey } from '@/systems/worldforge/bridg
 import type { ForgeAssetService } from '@/systems/worldforge/assets/forgeAssetService';
 import { PerfProbe } from '@/devtools/perf';
 import { setPerfSceneDiagnostics } from '@/devtools/perf/perfRegistry';
+import { flushWorld3DFrameWork, publishWorld3DGameplayCensus } from '@/devtools/perf/world3dLivePerf';
 import { ForgeAssetContext } from './ForgeAssetContext';
 import { buildExteriorGeometry } from './buildingExteriorGeometry';
+import { detachedSitesInOrder, useStagedSiteCount } from './useStagedSiteCount';
+import {
+  buildSiteChunkExteriorBatch,
+  canBatchExteriorSite,
+  prepareChunkSiteExteriors,
+  type PreparedChunkExteriors,
+} from './siteChunkBatch';
 import { townSurfaceTexture, houseSurfaceColor } from './townSurfaceTextures';
 
+import { WorldToolPicker, type WorldToolState } from './WorldDeveloperTools';
+
 interface World3DSceneProps {
+  developerTools?: WorldToolState;
   loader: ChunkLoader;
   /** World-space position to center streaming + the scene origin on at mount. */
   start: readonly [number, number, number];
@@ -286,7 +301,8 @@ interface World3DSceneProps {
    * to `SET_PLAYER_GROUND_POS`, the same movement state the camera walk drives.
    */
   onGroundPick?: (xM: number, zM: number) => void;
-  onAvatarPositionChange?: (position: AvatarFootfall) => void;
+  onAvatarPositionChange?: (position: AvatarFootfall, supportedGround?: GroundWorld) => void;
+  verifyHeldInitialFootfall?: boolean;
   onAvatarMovementBlocked?: (position: { xM: number; zM: number; yM: number }) => void;
   onSelectFurnishing?: (pick: FurnishingPick) => void;
   onSelectDoor?: (pick: FurnishingPick) => void;
@@ -331,6 +347,7 @@ interface World3DSceneProps {
    * on the streamed terrain without World3DScene knowing anything about combat.
    */
   combatLayer?: React.ReactNode;
+  terrainCommitTrace?: TerrainCommitTrace;
   /**
    * Fight-in-place slice 2: one-shot camera framing forwarded to the camera
    * controller (same mechanism as the "Town Cell" nonce, but caller-built so a
@@ -396,11 +413,24 @@ const SHADOWS = WORLD3D_CONFIG.STREAMED_WORLD_SHADOWS;
 
 /**
  * Ferns, saplings and fallen forest-floor pieces are walking-scale detail.
- * Keep them for the five-by-five chunk window around the player; beyond 256 m
- * their geometry is sub-pixel beneath the tree canopy, while the terrain,
- * trees and fog continue to carry the distant forest silhouette.
+ * Keep them in the player's active chunk only (radius 0) to cut ~0.8M
+ * sub-pixel understory triangles toward 60 FPS while trees and terrain carry distance.
  */
-const UNDERSTORY_CHUNK_RADIUS = 2;
+const UNDERSTORY_CHUNK_RADIUS = 0;
+
+/**
+ * Bushes are walking-scale foliage cards (~1 m tall). Keep them inside the
+ * player's active chunk (radius 0) to cut ~1.5M foliage triangles toward 60 FPS.
+ */
+const BUSH_CHUNK_RADIUS = 0;
+
+/**
+ * Opt-in fallback (`?bushes=spheres`) keeping the legacy per-chunk sphere bushes
+ * reachable alongside the batched ProcThreeTree PBR shrub layer.
+ */
+const LEGACY_SPHERE_BUSHES =
+  typeof window !== 'undefined'
+  && new URLSearchParams(window.location.search).get('bushes') === 'spheres';
 
 // ============================================================================
 // Opt-in mounted-scene census
@@ -545,6 +575,19 @@ const World3DPerfCensusProbe: React.FC<{ loadedSignature: string }> = ({ loadedS
 };
 
 /**
+ * Trailing per-frame probe mounted last inside World3D's Canvas so it flushes
+ * every gameplay system's timing spans once per frame and refreshes scene stats.
+ */
+const World3DLivePerfProbe: React.FC<{ loadedCount: number }> = ({ loadedCount }) => {
+  const { gl, scene } = useThree();
+  useFrame(() => {
+    flushWorld3DFrameWork(gl);
+    publishWorld3DGameplayCensus(gl, scene, loadedCount);
+  }, 1);
+  return null;
+};
+
+/**
  * World metres one tile of the ground texture spans.
  *
  * Chosen against the failure it has to avoid: too small and the tiling period is
@@ -680,7 +723,7 @@ const TerrainPiece: React.FC<{
   footingDetails?: readonly TerrainFootingDetail[];
   prepared?: DrawingMesh<FootingMeshOutput>;
   terrainVolumeReplacement?: TerrainVolumeReplacement;
-}> = ({ chunk, origin, anchor, loadedKeys, footingDetails, prepared, terrainVolumeReplacement }) => {
+}> = React.memo(({ chunk, origin, anchor, loadedKeys, footingDetails, prepared, terrainVolumeReplacement }) => {
   const originalTerrain = chunk.bundle.terrain;
   const inlineTerrain = useMemo(() => footingDetails?.length
     ? refineTerrainForDetails(originalTerrain, { x: chunk.cx * WORLD3D_CONFIG.CHUNK_WORLD_SIZE, z: chunk.cy * WORLD3D_CONFIG.CHUNK_WORLD_SIZE }, footingDetails)
@@ -711,6 +754,27 @@ const TerrainPiece: React.FC<{
     normalScale: GROUND_NORMAL_SCALE,
     roughness: 0.95,
   });
+
+  // Both material groups use the same vertices, indices and world transform.
+  // Streaming, LOD changes, footsteps and ground edits move the bank with
+  // the land. No river-owned geometry can separate from the terrain.
+  const bankMaterial = React.useSyncExternalStore(subscribeRiverBank, () => {
+    const size = WORLD3D_CONFIG.CHUNK_WORLD_SIZE;
+    return gpuMaterial ? riverBankForChunk(chunk.cx * size - origin.x, chunk.cy * size - origin.z, size) : null;
+  });
+  const surfaceMaterial = useMemo(() => {
+    geometry.clearGroups();
+    if (!gpuMaterial || !bankMaterial) return gpuMaterial;
+    const count = geometry.getAttribute('position').count;
+    const zero = new THREE.BufferAttribute(new Float32Array(count), 1);
+    // World terrain is natural soil. The waterfall site's exposed granite
+    // and boulder masks are specific to its own geometry.
+    geometry.setAttribute('aKind', zero);
+    geometry.setAttribute('aTone', zero);
+    geometry.addGroup(0, Infinity, 0);
+    geometry.addGroup(0, Infinity, 1);
+    return [gpuMaterial, bankMaterial];
+  }, [geometry, gpuMaterial, bankMaterial]);
 
   // The ground texture was wired but structurally inert: `map` was bound while
   // the geometry carried position/normal/color and NO uv, so the sampler read a
@@ -754,10 +818,9 @@ const TerrainPiece: React.FC<{
           metre and the 8 m per-vertex colour lattice — which is why natural
           material boundaries rendered as straight diagonal lines and why the
           ground measured as a numerically flat plane at walking distance. */}
-      <mesh name="world3d:terrain" geometry={geometry} position={scenePos} receiveShadow={SHADOWS}>
-        {gpuMaterial ? (
-          <primitive object={gpuMaterial} attach="material" />
-        ) : (
+      <mesh name="world3d:terrain" geometry={geometry} position={scenePos} receiveShadow={SHADOWS}
+        material={surfaceMaterial ?? undefined}>
+        {!surfaceMaterial && (
         <meshStandardMaterial
           vertexColors
           map={tex ?? groundDetail}
@@ -795,7 +858,7 @@ const TerrainPiece: React.FC<{
         ))}
     </>
   );
-};
+});
 
 /** Flat OPAQUE water materials for the LAND pane's debug look, one per color.
  * Shared across chunks — a per-chunk material would defeat batching and leak. */
@@ -811,10 +874,14 @@ function flatWaterMaterialFor(colorHex: string): THREE.MeshStandardMaterial {
 
 const WaterPiece: React.FC<{ chunk: LoadedChunk; origin: SceneOrigin; flatColorHex?: string }> = ({ chunk, origin, flatColorHex }) => {
   const water = chunk.bundle.water;
-  // Hooks must run unconditionally: build geometry from water or a tiny empty stand-in.
-  const geometry = useDisposableGeometry(
-    water ?? { positions: new Float32Array(0), indices: new Uint32Array(0), normals: new Float32Array(0) },
-  );
+  // WebGPU can retain the original vertex binding if the river activates
+  // after this chunk's first draw. Bind a private position array from the
+  // outset, then update that same attribute as the live end levels change.
+  const drawWater = useMemo(() => {
+    if (!water) return { positions: new Float32Array(0), indices: new Uint32Array(0), normals: new Float32Array(0) };
+    return WEBGPU_WORLD ? { ...water, positions: water.positions.slice() } : water;
+  }, [water]);
+  const geometry = useDisposableGeometry(drawWater);
   const scenePos = chunkScenePos(chunk.cx, chunk.cy, origin);
 
   // The sheets are 2-triangle quads, so the ripple has to come from a normal
@@ -842,6 +909,37 @@ const WaterPiece: React.FC<{ chunk: LoadedChunk; origin: SceneOrigin; flatColorH
       ),
     );
   }, [geometry, scenePos[0], scenePos[2]]);
+
+  useLayoutEffect(()=>{
+    if (!WEBGPU_WORLD || !water || flatColorHex) return;
+    const source=water.positions,flow=(water as {flow?:Float32Array}).flow;
+    let last: RiverFootprintCut|null=null;
+    let rows: ReturnType<typeof riverJoinVertices>=[];
+    const position = geometry.getAttribute('position') as THREE.BufferAttribute;
+    const restore = () => {
+      if (!rows.length) return;
+      position.copyArray(source);
+      position.needsUpdate = true;
+      geometry.boundingSphere = null;
+      geometry.boundingBox = null;
+    };
+    const unsubscribe = subscribeRiverEnds((cut, ends) => {
+      if (last !== cut) {
+        restore();
+        last = cut;
+        rows = cut ? riverJoinVertices(source, flow, scenePos[0], scenePos[2], cut) : [];
+      }
+      if (!rows.length) return;
+      for (const { at, end, weight } of rows) {
+        const y = source[at];
+        position.array[at] = y + ((ends[end] ?? y) - y) * weight;
+      }
+      position.needsUpdate = true;
+      geometry.boundingSphere = null;
+      geometry.boundingBox = null;
+    });
+    return () => { unsubscribe(); restore(); };
+  }, [geometry, water, flatColorHex, scenePos[0], scenePos[2]]);
 
   if (!water) return null;
   return (
@@ -941,13 +1039,20 @@ const WorldGpuPostChain: React.FC<{ timeOfDayHours?: number }> = ({ timeOfDayHou
       if (cam.aspect !== aspect) { cam.aspect = aspect; cam.updateProjectionMatrix(); }
     }
     const h = handleRef.current;
-    if (h) {
+    if (h && !h.isBroken()) {
       // Eye adaptation (GG-594 part 1): renderOutput's ACES reads this.
       h.eye.hours = hoursRef.current;
       h.eye.streetLog2 = streetRef.current;
       (gl as unknown as WebGPURenderer).toneMappingExposure = h.baseExposure * h.eye.step(delta);
-      h.render();
-    } else gl.render(scene, camera);
+      try {
+        h.render();
+        return;
+      } catch (e) {
+        console.warn('[world3d-webgpu] post render threw; falling back to direct render:', e);
+      }
+    }
+    gl.setRenderTarget(null);
+    gl.render(scene, camera);
   }, 1);
   return null;
 };
@@ -989,7 +1094,7 @@ const WaterRippleDriver: React.FC = () => {
   return null;
 };
 
-const RoadPiece: React.FC<{ chunk: LoadedChunk; origin: SceneOrigin; footingDetails?: readonly TerrainFootingDetail[]; cutShapes?: readonly GroundShape[]; prepared?: DrawingMesh<FootingMeshOutput> }> = ({ chunk, origin, footingDetails, cutShapes, prepared }) => {
+const RoadPiece: React.FC<{ chunk: LoadedChunk; origin: SceneOrigin; footingDetails?: readonly TerrainFootingDetail[]; cutShapes?: readonly GroundShape[]; prepared?: DrawingMesh<FootingMeshOutput> }> = React.memo(({ chunk, origin, footingDetails, cutShapes, prepared }) => {
   // Paving follows the same admitted render patch as the land beneath it.
   // The source road manifest and the player's physical support stay unchanged.
   const originalRoads = chunk.bundle.roads;
@@ -1009,7 +1114,7 @@ const RoadPiece: React.FC<{ chunk: LoadedChunk; origin: SceneOrigin; footingDeta
   // Each bounded draw mesh owns and disposes its geometry. Partitioning keeps
   // a dense square playable without dropping faces or raising a mesh's cap.
   return <>{resources.map((resource, index) => <RoadSurfacePiece key={index} resource={resource} chunk={chunk} origin={origin} />)}</>;
-};
+});
 
 const RoadSurfacePiece: React.FC<{ resource: DrawingMesh<FootingRoadMesh>; chunk: LoadedChunk; origin: SceneOrigin }> = ({ resource, chunk, origin }) => {
   const roads = resource.value;
@@ -1102,7 +1207,7 @@ const BarrelGeometry: React.FC<{ radius: number; height: number }> = ({ radius, 
   return <primitive object={geometry} attach="geometry" />;
 };
 
-const WallPiece: React.FC<{ chunk: LoadedChunk; origin: SceneOrigin }> = ({ chunk, origin }) => {
+const WallPiece: React.FC<{ chunk: LoadedChunk; origin: SceneOrigin; castsChunkShadow: boolean }> = ({ chunk, origin, castsChunkShadow }) => {
   const walls = chunk.bundle.walls;
   const geometry = useDisposableGeometry(
     walls ?? { positions: new Float32Array(0), indices: new Uint32Array(0), normals: new Float32Array(0) },
@@ -1118,13 +1223,13 @@ const WallPiece: React.FC<{ chunk: LoadedChunk; origin: SceneOrigin }> = ({ chun
   // wall tint as per-vertex colors (buildWallMesh); the white base avoids
   // re-tinting them. Runs without a tint bake the legacy #9a9387 stone.
   return (
-    <mesh name="world3d:walls" geometry={stoneGeometry} position={chunkScenePos(chunk.cx, chunk.cy, origin)} castShadow={SHADOWS} receiveShadow={SHADOWS}>
+    <mesh name="world3d:walls" geometry={stoneGeometry} position={chunkScenePos(chunk.cx, chunk.cy, origin)} castShadow={castsChunkShadow} receiveShadow={SHADOWS}>
       <meshStandardMaterial vertexColors color="#ffffff" map={stone} bumpMap={stone} bumpScale={0.08} roughness={0.95} />
     </mesh>
   );
 };
 
-const GatePiece: React.FC<{ chunk: LoadedChunk; origin: SceneOrigin }> = ({ chunk, origin }) => {
+const GatePiece: React.FC<{ chunk: LoadedChunk; origin: SceneOrigin; castsChunkShadow: boolean }> = ({ chunk, origin, castsChunkShadow }) => {
   const gates = chunk.bundle.gates;
   const geometry = useDisposableGeometry(
     gates ?? { positions: new Float32Array(0), indices: new Uint32Array(0), normals: new Float32Array(0) },
@@ -1142,13 +1247,13 @@ const GatePiece: React.FC<{ chunk: LoadedChunk; origin: SceneOrigin }> = ({ chun
   // vertex-tinted with the burg's wall color so they read as part of the same
   // rampart. Each face is wound once, outward: front faces only.
   return (
-    <mesh name="world3d:gates" geometry={stoneGeometry} position={chunkScenePos(chunk.cx, chunk.cy, origin)} castShadow={SHADOWS} receiveShadow={SHADOWS}>
+    <mesh name="world3d:gates" geometry={stoneGeometry} position={chunkScenePos(chunk.cx, chunk.cy, origin)} castShadow={castsChunkShadow} receiveShadow={SHADOWS}>
       <meshStandardMaterial vertexColors color="#ffffff" map={stone} bumpMap={stone} bumpScale={0.08} roughness={0.95} />
     </mesh>
   );
 };
 
-const DeckPiece: React.FC<{ chunk: LoadedChunk; origin: SceneOrigin }> = ({ chunk, origin }) => {
+const DeckPiece: React.FC<{ chunk: LoadedChunk; origin: SceneOrigin; castsChunkShadow: boolean }> = ({ chunk, origin, castsChunkShadow }) => {
   const decks = chunk.bundle.decks;
   const geometry = useDisposableGeometry(
     decks ?? { positions: new Float32Array(0), indices: new Uint32Array(0), normals: new Float32Array(0) },
@@ -1159,8 +1264,11 @@ const DeckPiece: React.FC<{ chunk: LoadedChunk; origin: SceneOrigin }> = ({ chun
   // quay and a bridge span read distinctly. `vertexColors` consumes the per-deck
   // colors emitted by buildDeckMesh; the white base avoids tinting them.
   return (
-    <mesh name="world3d:decks" geometry={geometry} position={chunkScenePos(chunk.cx, chunk.cy, origin)} castShadow={SHADOWS} receiveShadow={SHADOWS}>
-      <meshStandardMaterial vertexColors color="#ffffff" roughness={0.9} side={THREE.DoubleSide} />
+    <mesh name="world3d:decks" geometry={geometry} position={chunkScenePos(chunk.cx, chunk.cy, origin)} castShadow={castsChunkShadow} receiveShadow={SHADOWS}>
+      {/* GG-704: keep both faces visible, but cast from back faces only.
+          With the implicit double-sided shadow pass, WebGPU could draw the
+          reflection of a loaded bridge while omitting the deck itself. */}
+      <meshStandardMaterial vertexColors color="#ffffff" roughness={0.9} side={THREE.DoubleSide} shadowSide={THREE.BackSide} />
     </mesh>
   );
 };
@@ -1315,6 +1423,10 @@ const DRESSING_TAGS = new Set(['building-material', 'facade']);
 // tree until the source site or interior admission changes; clock and
 // resident context updates still reach every existing consumer. Door state
 // is not in the context (GG-580): each BuildingDoor subscribes to its own key.
+export function FurnishingHoverLabel({kind}: {kind:string}) {
+  return <div className="pointer-events-none whitespace-nowrap rounded bg-slate-950 px-2 py-1 text-xs text-amber-100">{kind.replace(/[-_]/g, ' ')}</div>;
+}
+
 const SiteBuilding: React.FC<{
   site: LoadedChunk['bundle']['sites'][number];
   /** Full room geometry is mounted only where the player can enter it. */
@@ -1581,8 +1693,8 @@ const SiteBuilding: React.FC<{
               } });
             } : undefined}
             onPointerOver={p.furnishing && furnishingContext?.onSelect ? (event: ThreeEvent<PointerEvent>) => {
-              // Hover names the same nearest usable object as the click. A
-              // farther barrel must not replace the table under the pointer.
+              // Identify the nearest ray-hit furnishing without asserting reach.
+              // A farther barrel must not replace the table under the pointer.
               event.stopPropagation();
               document.body.style.cursor = 'pointer'; setHoveredFurnishing(i);
             } : undefined}
@@ -1660,10 +1772,10 @@ const SiteBuilding: React.FC<{
         </>
       ) : hasExterior ? (
         <>
-          <mesh geometry={exterior.walls} castShadow={SHADOWS} receiveShadow={SHADOWS}>
+          <mesh geometry={exterior.walls} castShadow={castsLocalShadow} receiveShadow={castsLocalShadow}>
             <meshStandardMaterial vertexColors map={wallTex} roughness={0.92} />
           </mesh>
-          <mesh geometry={exterior.detail} receiveShadow={SHADOWS}>
+          <mesh geometry={exterior.detail} receiveShadow={castsLocalShadow}>
             <meshStandardMaterial vertexColors roughness={0.88} />
           </mesh>
           <mesh geometry={exterior.glass}>
@@ -1687,7 +1799,7 @@ const SiteBuilding: React.FC<{
         const part = s.parts[hoveredFurnishing];
         const at = sitePartLocalOffset(part, s.doorZSign ?? -1);
         return <Html center position={[at.x, at.y + part.h / 2 + 0.2, at.z]} distanceFactor={8}>
-          <div className="pointer-events-none whitespace-nowrap rounded bg-slate-950 px-2 py-1 text-xs text-amber-100">Examine {part.furnishing!.kind.replace(/[-_]/g, ' ')}</div>
+          <FurnishingHoverLabel kind={part.furnishing!.kind} />
         </Html>;
       })()}
       {/* Solved roof (BGv2 Task 5): the plan's actual roof (irregular planes,
@@ -1697,7 +1809,7 @@ const SiteBuilding: React.FC<{
           Auto-hides on camera-enter via roofRef, exactly like the prism. */}
       {drawSurfaceRoof && (hasSolvedRoof ? (
         <group scale={[1, 1, -(s.doorZSign ?? -1)]}>
-          <mesh ref={roofRef} geometry={solvedRoofGeom!} castShadow={SHADOWS} receiveShadow={SHADOWS}>
+          <mesh ref={roofRef} geometry={solvedRoofGeom!} castShadow={castsLocalShadow} receiveShadow={castsLocalShadow}>
             {/* Covering-color floor: see ROOF_EMISSIVE_FLOOR — dark coverings
                 on hemisphere-only faces read as their material, not black. */}
             <meshStandardMaterial
@@ -1764,54 +1876,220 @@ const SiteBuilding: React.FC<{
   );
 });
 
-// GG-606 (2026-11-03): a town chunk that streams in used to mount all of its
-// buildings in one React commit (about 1.1 s in the seed-42 demo, most of it
-// `buildExteriorGeometry`). A newly mounted far chunk now adds its buildings a
-// few per animation frame. The player's own chunk still mounts at once, and a
-// chunk that has finished once shows every later change at once (a new bundle
-// for the same chunk keeps its buildings on screen). Same buildings, same order.
-const SITES_PER_FRAME = 12;
-function useStagedSiteCount(total: number, immediate: boolean): number {
-  const [count, setCount] = React.useState(immediate ? Infinity : SITES_PER_FRAME);
-  useEffect(() => {
-    if (count >= total) { if (count !== Infinity) setCount(Infinity); return; }
-    const frame = requestAnimationFrame(() => setCount((shown) => shown + SITES_PER_FRAME));
-    return () => cancelAnimationFrame(frame);
-  }, [count, total]);
-  return count;
-}
+const BatchedWallMesh: React.FC<{
+  wallKey: string;
+  geometry: THREE.BufferGeometry;
+  castsShadow: boolean;
+}> = React.memo(({ wallKey, geometry, castsShadow }) => {
+  const service = React.useContext(ForgeAssetContext);
+  const generatedWallTex = useForgeTexture(wallKey, service);
+  const wallTex = generatedWallTex ?? townSurfaceTexture('wall', wallKey);
+  return (
+    <mesh geometry={geometry} dispose={null} castShadow={castsShadow} receiveShadow={castsShadow}>
+      <meshStandardMaterial vertexColors map={wallTex} roughness={0.92} />
+    </mesh>
+  );
+});
+
+const BatchedRoofMesh: React.FC<{
+  roofKey: string;
+  colorHex: string;
+  geometry: THREE.BufferGeometry;
+  castsShadow: boolean;
+}> = React.memo(({ roofKey, colorHex, geometry, castsShadow }) => {
+  const service = React.useContext(ForgeAssetContext);
+  const generatedRoofTex = useForgeTexture(roofKey, service);
+  const roofTex = generatedRoofTex ?? townSurfaceTexture('roof', roofKey);
+  return (
+    <mesh geometry={geometry} dispose={null} castShadow={castsShadow} receiveShadow={castsShadow}>
+      <meshStandardMaterial
+        color={colorHex}
+        flatShading
+        side={THREE.DoubleSide}
+        map={roofTex || null}
+        emissive={colorHex}
+        emissiveMap={roofTex || null}
+        emissiveIntensity={ROOF_EMISSIVE_FLOOR}
+      />
+    </mesh>
+  );
+});
+
+const BatchedSiteExteriors: React.FC<{
+  prepared: PreparedChunkExteriors;
+  excludeIds: ReadonlySet<string>;
+  excludeKey: string;
+  castsChunkShadow: boolean;
+}> = React.memo(({ prepared, excludeIds, excludeKey, castsChunkShadow }) => {
+  const wholeHour = Math.floor(useInteriorHour());
+  const batch = useMemo(
+    () => buildSiteChunkExteriorBatch(prepared, excludeIds, wholeHour),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [prepared, excludeKey, wholeHour],
+  );
+  useEffect(() => () => batch.dispose(), [batch]);
+  if (
+    batch.walls.length === 0
+    && !batch.detail
+    && batch.glass.length === 0
+    && batch.roofs.length === 0
+  ) {
+    return null;
+  }
+  return (
+    // Mount fresh Mesh instances whenever `excludeKey` or `wholeHour` swaps
+    // batch geometries so Three r172's RenderObject.setGeometry never reuses a
+    // stale `vertexBuffers` array or destroys new GPU buffers during old batch cleanup.
+    <group key={`${excludeKey}|${wholeHour}`} name="world3d:site-building">
+      {batch.walls.map((w) => (
+        <BatchedWallMesh
+          key={`bw-${w.wallKey}`}
+          wallKey={w.wallKey}
+          geometry={w.geometry}
+          castsShadow={castsChunkShadow}
+        />
+      ))}
+      {batch.detail && (
+        <mesh geometry={batch.detail} dispose={null} castShadow={false} receiveShadow={castsChunkShadow}>
+          <meshStandardMaterial vertexColors roughness={0.88} />
+        </mesh>
+      )}
+      {batch.glass.map((g) => (
+        <mesh key={`bg-${g.emissiveIntensity}`} geometry={g.geometry} dispose={null} castShadow={false}>
+          <meshStandardMaterial
+            vertexColors
+            roughness={0.3}
+            metalness={0.12}
+            emissive="#e8ae64"
+            emissiveIntensity={g.emissiveIntensity}
+          />
+        </mesh>
+      ))}
+      {batch.roofs.map((r) => (
+        <BatchedRoofMesh
+          key={`br-${r.roofKey}-${r.colorHex}`}
+          roofKey={r.roofKey}
+          colorHex={r.colorHex}
+          geometry={r.geometry}
+          castsShadow={castsChunkShadow}
+        />
+      ))}
+    </group>
+  );
+});
+
+const SITE_EXTERIOR_SUBCELL_M = 64;
+const WALK_UP_ENTER_M = 12;
+const WALK_UP_EXIT_M = 16;
 
 const SitePieces: React.FC<{
   chunk: LoadedChunk;
   origin: SceneOrigin;
   detailAnchor: ChunkCoord;
-  detailCenter: { x: number; z: number };
-}> = ({ chunk, origin, detailAnchor, detailCenter }) => {
+  detailCenter: { x: number; z: number } | null;
+}> = React.memo(({ chunk, origin, detailAnchor, detailCenter }) => {
   // The streamer retains an 81-chunk landscape window. Mounting every room
   // piece throughout that window created tens of thousands of meshes, so only
   // the player's current chunk carries enterable detail at any one time.
   const renderInteriors = chunk.cx === detailAnchor.cx && chunk.cy === detailAnchor.cy;
+  const castsChunkShadow = SHADOWS
+    && Math.max(Math.abs(chunk.cx - detailAnchor.cx), Math.abs(chunk.cy - detailAnchor.cy)) <= 1;
   const chunkWorldOrigin = chunkOriginWorld(chunk.cx, chunk.cy);
-  const shown = useStagedSiteCount(chunk.bundle.sites.length, renderInteriors);
+
+  const preparedExteriors = useMemo(
+    () => prepareChunkSiteExteriors(chunk.bundle.sites),
+    [chunk.bundle],
+  );
+  useEffect(() => () => preparedExteriors.dispose(), [preparedExteriors]);
+  const detachedSites = useMemo(
+    () => detachedSitesInOrder(chunk.bundle.sites, preparedExteriors.sites.map(item => item.site)),
+    [chunk.bundle.sites, preparedExteriors],
+  );
+  const shown = useStagedSiteCount(detachedSites.length, renderInteriors);
+
+  // Partition the active chunk's exterior shells into 32 m x 32 m sub-cells
+  // so crossing a building doorway threshold only re-batches ~4-8 neighbors
+  // instead of re-merging the entire town chunk (~150 buildings / ~468 ms hitch).
+  const batchedCells = useMemo<Array<{ key: string; prepared: PreparedChunkExteriors }>>(() => {
+    if (preparedExteriors.sites.length === 0) return [];
+    if (!renderInteriors) {
+      return [{ key: 'all', prepared: preparedExteriors }];
+    }
+    const buckets = new Map<string, PreparedChunkExteriors['sites'][number][]>();
+    for (const item of preparedExteriors.sites) {
+      const cellX = Math.floor(item.site.localX / SITE_EXTERIOR_SUBCELL_M);
+      const cellZ = Math.floor(item.site.localZ / SITE_EXTERIOR_SUBCELL_M);
+      const key = `${cellX}|${cellZ}`;
+      let list = buckets.get(key);
+      if (!list) {
+        list = [];
+        buckets.set(key, list);
+      }
+      list.push(item);
+    }
+    return [...buckets.entries()].map(([key, sites]) => ({
+      key,
+      // Disposal stays owned by `preparedExteriors` above so unmounting individual
+      // cells never double-disposes unmerged source geometries.
+      prepared: { sites, dispose() {} },
+    }));
+  }, [preparedExteriors, renderInteriors]);
+
+  // Apply 12 m enter / 16 m exit hysteresis to walk-up buildings so walking along
+  // a street edge cannot thrash doorway toggles back and forth every step while
+  // keeping distant unentered buildings batched.
+  const walkUpIdsRef = useRef<Set<string>>(new Set());
+  const liveInteriorIds = new Set<string>();
+  const unbatchedSites: typeof chunk.bundle.sites = renderInteriors ? [] : detachedSites.slice(0, shown);
+  if (renderInteriors) for (const s of chunk.bundle.sites) {
+    if (s.markerOnly) continue;
+    let isWalkUp = false;
+    if (renderInteriors && detailCenter && s.boxWidth && s.boxDepth && s.boxHeight) {
+      const dist = Math.hypot(
+        chunkWorldOrigin.x + s.localX - detailCenter.x,
+        chunkWorldOrigin.y + s.localZ - detailCenter.z,
+      );
+      const threshold = walkUpIdsRef.current.has(s.id) ? WALK_UP_EXIT_M : WALK_UP_ENTER_M;
+      isWalkUp = dist <= threshold;
+    }
+    if (isWalkUp || !canBatchExteriorSite(s)) {
+      if (isWalkUp) liveInteriorIds.add(s.id);
+      unbatchedSites.push(s);
+    }
+  }
+  walkUpIdsRef.current = liveInteriorIds;
+
   return (
     <group name="world3d:sites" position={chunkScenePos(chunk.cx, chunk.cy, origin)}>
-      {chunk.bundle.sites.slice(0, shown).map((s) =>
-        s.markerOnly ? null : s.boxWidth && s.boxDepth && s.boxHeight ? (
+      {batchedCells.map((cell) => {
+        const cellExcludeIds = new Set<string>();
+        for (const item of cell.prepared.sites) {
+          if (liveInteriorIds.has(item.site.id)) {
+            cellExcludeIds.add(item.site.id);
+          }
+        }
+        const cellExcludeKey = [...cellExcludeIds].sort().join('|');
+        return (
+          <BatchedSiteExteriors
+            key={cell.key}
+            prepared={cell.prepared}
+            excludeIds={cellExcludeIds}
+            excludeKey={cellExcludeKey}
+            castsChunkShadow={castsChunkShadow}
+          />
+        );
+      })}
+      {unbatchedSites.map((s) =>
+        s.boxWidth && s.boxDepth && s.boxHeight ? (
           <SiteBuilding
             key={`${chunk.cx}|${chunk.cy}|${s.id}`}
             site={s}
-            // A capital can place thousands of authored room pieces in one
-            // chunk. Keep only walk-up interiors live; the shell swaps back to
-            // full detail before the player is close enough to enter.
-            renderInterior={renderInteriors && Math.hypot(
-              chunkWorldOrigin.x + s.localX - detailCenter.x,
-              chunkWorldOrigin.y + s.localZ - detailCenter.z,
-            ) <= 18}
+            renderInterior={liveInteriorIds.has(s.id)}
           />
         ) : (
           // Renders a simple primitive cube for legacy sites that don't have detailed
           // oriented-box footprints or enterable parts.
-          <mesh key={`${chunk.cx}|${chunk.cy}|${s.id}`} position={[s.localX, s.surfaceY + s.radius * 0.5, s.localZ]} castShadow={SHADOWS}>
+          <mesh key={`${chunk.cx}|${chunk.cy}|${s.id}`} position={[s.localX, s.surfaceY + s.radius * 0.5, s.localZ]} castShadow={castsChunkShadow}>
             <boxGeometry args={[s.radius, s.radius, s.radius]} />
             {/* 
               Choose the mesh color based on the site kind:
@@ -1826,20 +2104,27 @@ const SitePieces: React.FC<{
       )}
     </group>
   );
-};
+});
 
 const VegetationPiece: React.FC<{
   chunk: LoadedChunk;
   origin: SceneOrigin;
   anchor: ChunkCoord;
-}> = ({ chunk, origin, anchor }) => {
-  const veg = chunk.bundle.vegetation;
+}> = React.memo(({ chunk, origin, anchor }) => {
   const bushes = chunk.bundle.bushes;
+  // Avoid a fresh WebGPU program per small bush patch on the first orbit.
+  // Preserve the original instanced path for WebGL and dense scatters.
+  const bakedBushes = useMemo(
+    () => WEBGPU_WORLD && bushes ? bushChunkGeometry(bushes) : null,
+    // The same worker fingerprint drives the instanced path below (W3D-G25).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bushes?.cacheKey],
+  );
+  useEffect(() => () => bakedBushes?.dispose(), [bakedBushes]);
   const bushRef = useRef<THREE.InstancedMesh>(null);
   // Track the last payload key so identical worker-cloned scatters do not
   // rewrite every instance matrix again (W3D-G25). Trees moved out of the
-  // per-chunk path entirely (see VegetationTreeField); bushes remain a single
-  // instanced sphere layer with palette colors.
+  // per-chunk path entirely (see VegetationTreeField).
   const lastBushCacheKey = useRef<string | null>(null);
   // A LAYOUT effect (ADR 0009, 2026-10-26; as GrassLayer and
   // VegetationTreeField): the instance colors must exist before the first
@@ -1864,7 +2149,11 @@ const VegetationPiece: React.FC<{
   if (bushCount === 0) return null;
   return (
     <group position={chunkScenePos(chunk.cx, chunk.cy, origin)}>
-      {bushCount > 0 && (
+      {bakedBushes ? (
+        <mesh name="world3d:bushes" geometry={bakedBushes} castShadow={castsNearbyShadow}>
+          <meshStandardMaterial vertexColors flatShading />
+        </mesh>
+      ) : (
         <instancedMesh name="world3d:bushes" ref={bushRef} args={[undefined, undefined, bushCount]} castShadow={castsNearbyShadow}>
           <sphereGeometry args={[1, 6, 4]} />
           <meshStandardMaterial color="#ffffff" flatShading />
@@ -1872,14 +2161,29 @@ const VegetationPiece: React.FC<{
       )}
     </group>
   );
+});
+
+
+type TerrainCommitTrace = {
+  onCommit: (scene: THREE.Scene) => void;
+  onFrame: () => void;
 };
+
+// This sibling sees Fiber's committed scene, not the outer React loaded list.
+// It is absent from the Canvas entirely unless the combat owner opts in.
+function TerrainCommitWitness({ loaded, trace }: { loaded: readonly LoadedChunk[]; trace: TerrainCommitTrace }) {
+  const scene = useThree(state => state.scene);
+  React.useLayoutEffect(() => { trace.onCommit(scene); }, [loaded, scene, trace]);
+  useFrame(() => { trace.onFrame(); });
+  return null;
+}
 
 const ChunkPieces: React.FC<{
   chunk: LoadedChunk;
   origin: SceneOrigin;
   anchor: ChunkCoord;
   detailAnchor: ChunkCoord;
-  detailCenter: { x: number; z: number };
+  detailCenter: { x: number; z: number } | null;
   loadedKeys: Set<string>;
   /** false = town-on-LAND mode: no sheet, no skirts; everything else stays. */
   terrainSkin?: boolean;
@@ -1894,8 +2198,12 @@ const ChunkPieces: React.FC<{
   layers?: World3DLayerVisibility;
   prepared?: DrawingMesh<FootingMeshOutput>;
   terrainVolumeReplacement?: TerrainVolumeReplacement;
-}> = ({ chunk, origin, anchor, detailAnchor, detailCenter, loadedKeys, terrainSkin = true, waterFlatColorHex, footingDetails, roadFootingDetails, groundEditShapes, layers, prepared, terrainVolumeReplacement }) => {
+}> = React.memo(({ chunk, origin, anchor, detailAnchor, detailCenter, loadedKeys, terrainSkin = true, waterFlatColorHex, footingDetails, roadFootingDetails, groundEditShapes, layers, prepared, terrainVolumeReplacement }) => {
   const on = (k: keyof World3DLayerVisibility): boolean => layers?.[k] !== false;
+  // Cast wall, gate, and deck shadows only on the near 3x3 chunk ring so outer
+  // chunks skip unnecessary shadow-map submissions.
+  const castsChunkShadow = SHADOWS
+    && Math.max(Math.abs(chunk.cx - detailAnchor.cx), Math.abs(chunk.cy - detailAnchor.cy)) <= 1;
   return (
   <>
     {terrainSkin && (
@@ -1909,11 +2217,11 @@ const ChunkPieces: React.FC<{
       <RoadVergePiece chunk={chunk} origin={origin} footingDetails={roadFootingDetails} cutShapes={groundEditShapes} prepared={prepared} />
     </group>
     <group visible={on('walls')}>
-      <WallPiece chunk={chunk} origin={origin} />
-      <GatePiece chunk={chunk} origin={origin} />
+      <WallPiece chunk={chunk} origin={origin} castsChunkShadow={castsChunkShadow} />
+      <GatePiece chunk={chunk} origin={origin} castsChunkShadow={castsChunkShadow} />
     </group>
     <group visible={on('buildings')}>
-      <DeckPiece chunk={chunk} origin={origin} />
+      <DeckPiece chunk={chunk} origin={origin} castsChunkShadow={castsChunkShadow} />
       <SitePieces
         chunk={chunk}
         origin={origin}
@@ -1921,9 +2229,11 @@ const ChunkPieces: React.FC<{
         detailCenter={detailCenter}
       />
     </group>
-    <group visible={on('bushes')}>
-      <VegetationPiece chunk={chunk} origin={origin} anchor={detailAnchor} />
-    </group>
+    {LEGACY_SPHERE_BUSHES && (
+      <group visible={on('bushes')}>
+        <VegetationPiece chunk={chunk} origin={origin} anchor={detailAnchor} />
+      </group>
+    )}
     {/* Near-camera instanced grass (vegetation lift): only chunks near the
         anchor mount a grass mesh — cheap distance falloff. */}
     <group visible={on('grass')}>
@@ -1931,7 +2241,7 @@ const ChunkPieces: React.FC<{
     </group>
   </>
   );
-};
+});
 
 /** Exp-damp rate for the canopy transition: ~95% converged after ~2 s. */
 const CANOPY_DAMP_LAMBDA = 1.5;
@@ -2063,6 +2373,7 @@ const World3DScene: React.FC<World3DSceneProps> = ({
   onSelectNpc,
   onGroundPick,
   onAvatarPositionChange,
+  verifyHeldInitialFootfall,
   onAvatarMovementBlocked,
   onSelectFurnishing,
   onSelectDoor,
@@ -2083,6 +2394,7 @@ const World3DScene: React.FC<World3DSceneProps> = ({
   playerCharacter = null,
   timeOfDayHours,
   combatLayer,
+  terrainCommitTrace,
   cameraFrameRequest = null,
   terrainSkin = true,
   terrainVolumeReplacement,
@@ -2091,6 +2403,7 @@ const World3DScene: React.FC<World3DSceneProps> = ({
   volumeBubbleCellM,
   volumeBubbleHeightM,
   waterFlatColorHex,
+  developerTools,
   layers,
   suspended = false,
 }) => {
@@ -2116,7 +2429,13 @@ const World3DScene: React.FC<World3DSceneProps> = ({
     onGroundPick?.(xM, zM);
   }, [movementIntent, onGroundPick]);
   const layerOn = (k: keyof World3DLayerVisibility): boolean => layers?.[k] !== false;
-  const { loaded, update } = useChunkStreaming(loader);
+  // Ground view uses a tight 3x3 chunk stream (9 chunks, ~384m x 384m) toward 60 FPS,
+  // while FarShells and ground fog carry the distant horizon cleanly.
+  const chunkStreamOptions = useMemo(
+    () => (viewProfile === 'ground' ? { loadRadius: 1, unloadRadius: 2 } : undefined),
+    [viewProfile],
+  );
+  const { loaded, update } = useChunkStreaming(loader, chunkStreamOptions);
   const playerSightline = useMemo(() => createPlayerCameraSightline(() => renderedScene.current), [loaded, start[0], start[2]]);
   const walkingSurfaces = useMemo(() => createMountedDeckWalkingSurfaces(), [groundWorld]);
   // This is a derived geometry cache, not game state. Retain real support when
@@ -2196,8 +2515,13 @@ const World3DScene: React.FC<World3DSceneProps> = ({
       // The framing solve still reads the live ledger; this is no body owner.
       setCameraHeightRevision(value=>value+1);
     }
-    publishWorldPlayer({x:pose.xM,z:pose.zM});onAvatarPositionChange?.(pose);
-  },[actorPersonalSpace,partyCompanions,onAvatarPositionChange]);
+    // The held bootstrap is exceptional; verify the rendered foot against the
+    // loaded support only while the wrapper actually needs an initial position.
+    const supportedGround = verifyHeldInitialFootfall && groundWorld
+      && walkingSurfaces.supportReadyAt?.(pose.xM,pose.zM)
+      && isGroundFootingSupported(groundWorld,pose,openDoors,walkingSurfaces) ? groundWorld : undefined;
+    publishWorldPlayer({x:pose.xM,z:pose.zM});onAvatarPositionChange?.(pose,supportedGround);
+  },[actorPersonalSpace,partyCompanions,onAvatarPositionChange,verifyHeldInitialFootfall,groundWorld,walkingSurfaces,openDoors]);
   // A copied ground object can be the same generation's prop stage. The normal
   // owner supplies its ledger explicitly; only standalone previews fall back
   // to ground-object lifetime. Neither path is a saved-position migration.
@@ -2266,33 +2590,80 @@ const World3DScene: React.FC<World3DSceneProps> = ({
     () => worldToChunk(sceneOrigin.x, sceneOrigin.z),
     [sceneOrigin],
   );
-  // Interior detail follows locomotion instead of staying pinned to spawn.
-  // Locale-map moves and click-to-move share this player position, so crossing
-  // a chunk boundary swaps the detailed building set naturally.
-  const detailAnchor: ChunkCoord = useMemo(
-    () => playerGroundPos
-      ? worldToChunk(playerGroundPos.xM, playerGroundPos.zM)
-      : anchorChunk,
-    [anchorChunk, playerGroundPos],
-  );
-  const detailCenter = useMemo(
-    () => playerGroundPos
-      ? { x: playerGroundPos.xM, z: playerGroundPos.zM }
-      : { x: sceneOrigin.x, z: sceneOrigin.z },
-    [playerGroundPos, sceneOrigin],
+  // Stabilize detailAnchor & quantize detailCenter onto a 4 m grid so minor walking
+  // updates never cause React to allocate fresh coordinates and re-render chunks.
+  const detailAnchorRef = useRef<ChunkCoord>(anchorChunk);
+  const nextAnchor = playerGroundPos
+    ? worldToChunk(playerGroundPos.xM, playerGroundPos.zM)
+    : anchorChunk;
+  if (
+    detailAnchorRef.current.cx !== nextAnchor.cx ||
+    detailAnchorRef.current.cy !== nextAnchor.cy
+  ) {
+    detailAnchorRef.current = nextAnchor;
+  }
+  const detailAnchor = detailAnchorRef.current;
+
+  const detailCenterRef = useRef<{ x: number; z: number }>({
+    x: Math.round(sceneOrigin.x / 4) * 4,
+    z: Math.round(sceneOrigin.z / 4) * 4,
+  });
+  const rawCenterX = playerGroundPos ? playerGroundPos.xM : sceneOrigin.x;
+  const rawCenterZ = playerGroundPos ? playerGroundPos.zM : sceneOrigin.z;
+  const qCenterX = Math.round(rawCenterX / 4) * 4;
+  const qCenterZ = Math.round(rawCenterZ / 4) * 4;
+  if (detailCenterRef.current.x !== qCenterX || detailCenterRef.current.z !== qCenterZ) {
+    detailCenterRef.current = { x: qCenterX, z: qCenterZ };
+  }
+  const detailCenter = detailCenterRef.current;
+  // Quantize GroundProps culling onto a 64 m grid so walking around a block
+  // never rebuilds prop instance buffers until crossing into a new sector.
+  const propFocusX = Math.round(detailCenter.x / 64) * 64;
+  const propFocusZ = Math.round(detailCenter.z / 64) * 64;
+  const propFocusCenter = useMemo(
+    () => ({ x: propFocusX, z: propFocusZ }),
+    [propFocusX, propFocusZ],
   );
   // Every loaded chunk's trees, for the batched tree field and for the water's
   // canopy height field (water/canopyHeightField.ts, GG-528).
-  const treeInputs = loaded.flatMap((c) => {
+  const treeInputs = useMemo(() => loaded.flatMap((c) => {
     const veg = c.bundle.vegetation;
     if (!veg || veg.positions.length === 0) return [];
     return [{
       scatter: veg,
       offset: chunkScenePos(c.cx, c.cy, sceneOrigin),
-      castShadow: SHADOWS
-        && Math.max(Math.abs(c.cx - anchorChunk.cx), Math.abs(c.cy - anchorChunk.cy)) <= 1,
+      // Cast directional tree shadows only on the player's active chunk (matching
+      // bushInputs below) instead of across 3x3 chunks (~706k -> ~100k shadow tris).
+      castShadow: SHADOWS && c.cx === detailAnchor.cx && c.cy === detailAnchor.cy,
     }];
-  });
+  }), [loaded, sceneOrigin, detailAnchor.cx, detailAnchor.cy]);
+  const bushInputs = useMemo(() => (LEGACY_SPHERE_BUSHES
+    ? []
+    : loaded.flatMap((c) => {
+        const bushes = c.bundle.bushes;
+        if (!bushes || bushes.positions.length === 0) return [];
+        const distance = Math.max(
+          Math.abs(c.cx - detailAnchor.cx),
+          Math.abs(c.cy - detailAnchor.cy),
+        );
+        if (distance > BUSH_CHUNK_RADIUS) return [];
+        return [{
+          scatter: bushes,
+          offset: chunkScenePos(c.cx, c.cy, sceneOrigin),
+          // Cast shrub wood shadows only inside the player's immediate chunk.
+          castShadow: SHADOWS && c.cx === detailAnchor.cx && c.cy === detailAnchor.cy,
+        }];
+      })), [loaded, detailAnchor.cx, detailAnchor.cy, sceneOrigin]);
+  const understoryChunks = useMemo(() => loaded.flatMap((c) => {
+    const u = c.bundle.understory;
+    if (!u || u.count === 0) return [];
+    const distance = Math.max(
+      Math.abs(c.cx - detailAnchor.cx),
+      Math.abs(c.cy - detailAnchor.cy),
+    );
+    if (distance > UNDERSTORY_CHUNK_RADIUS) return [];
+    return [{ understory: u, offset: chunkScenePos(c.cx, c.cy, sceneOrigin) }];
+  }), [loaded, detailAnchor.cx, detailAnchor.cy, sceneOrigin]);
   // Loaded-chunk key set: frontier skirts draw only on edges with no neighbour.
   const loadedKeys = useMemo(() => new Set(loaded.map((c) => `${c.cx}|${c.cy}`)), [loaded]);
   // Refine around accepted feet and nearby independent people, never a remote
@@ -2305,7 +2676,7 @@ const World3DScene: React.FC<World3DSceneProps> = ({
       ...(partyCompanions ?? []).map(member => ({x:member.position.xM,z:member.position.zM}))],footingAnchorStep);
   const footingX=focus?.centerX,footingZ=focus?.centerZ,footingInnerRadius=focus?.innerRadius;
   const footingDetail = useMemo<TerrainFootingDetail | undefined>(() => {
-    if (!CANONICAL_GROUND_DETAIL || RIVER_SITE_MODE || viewProfile !== 'ground' || !groundWorld
+    if (!CANONICAL_GROUND_DETAIL || RIVER_SITE_MODE === '1' || viewProfile !== 'ground' || !groundWorld
       || footingX==null || footingZ==null || footingInnerRadius==null) return undefined;
     return { centerX: footingX, centerZ: footingZ, innerRadius: footingInnerRadius, outerRadius: 16,
       maxEdgeM: GROUND_METERS_PER_CELL / 8, heightAt: (x, z) => groundSurfaceY(groundWorld, x, z) };
@@ -2382,8 +2753,16 @@ const World3DScene: React.FC<World3DSceneProps> = ({
   const prepareFootingOffThread = (!!admittedFootingDetail || admittedBridgeDetails.length > 0) && !!groundWorld && !groundEditShapes.length;
   const preparedFooting = useFootingMeshes(groundWorld, loaded, footingDetails, roadFootingDetails, prepareFootingOffThread, WEBGPU_WORLD);
 
-  // The replacement receipt is a child INSIDE Canvas below: the outer React
-  // tree can commit before R3F mounts its own clipped terrain geometry.
+  const handleGroundPropsReady = useCallback(
+    (root: THREE.Group) => {
+      if (onPropLayerReady && groundWorld) {
+        onPropLayerReady(root, groundWorld, sceneOrigin, actorPersonalSpace);
+      }
+    },
+    [onPropLayerReady, groundWorld, sceneOrigin, actorPersonalSpace],
+  );
+
+  // Skip re-rendering the outer container and Canvas until explicit props change.
 
   // Overhead "Town Cell" framing (HUD button). When frameTownCellNonce changes,
   // build a one-shot command that lifts the camera to fit the spawn town. The
@@ -2543,11 +2922,10 @@ const World3DScene: React.FC<World3DSceneProps> = ({
       <ForgeAssetContext.Provider value={forgeAssetService}>
       <Canvas
         frameloop={suspended ? 'never' : 'always'}
-        // Avoid a 4K backing buffer on DPR-2 monitors. Ground mode draws the
-        // denser town/interior layers and therefore uses a 0.75 ceiling (still
-        // a 1920px backing buffer in a 2560px-wide viewport); the lighter
-        // continent view keeps the prior 0.85 ceiling for distant labels.
-        dpr={viewProfile === 'ground' ? [0.65, 0.75] : [0.75, 0.85]}
+        // Use a lighter ground-mode pixel ratio ceiling (0.65 -> 1080px buffer)
+        // since GPU fillrate + post-processing are the primary frame bottleneck,
+        // while keeping continent labels crisp up to 0.85.
+        dpr={viewProfile === 'ground' ? [0.6, 0.65] : [0.75, 0.85]}
         shadows={SHADOWS && viewProfile === 'ground' ? 'soft' : false}
         camera={{ fov: 55, near: 1, far: 60000, position: camPosition }}
         // Device admission already selected one coherent material/renderer path.
@@ -2559,17 +2937,46 @@ const World3DScene: React.FC<World3DSceneProps> = ({
           const made = worldGpuRenderers.get(canvas);
           if (made) return made;
           const making = (async () => {
+          markLoadPhase('WebGPU renderer init', viewProfile);
           const { WebGPURenderer } = await import('three/webgpu');
-          const renderer = new WebGPURenderer({ ...(props as ConstructorParameters<typeof WebGPURenderer>[0]), device: preparedWorldGpuDevice(), antialias: true });
+          // Ground mode relies on WorldGpuPostChain's SMAA pass, so skipping hardware
+          // swapchain MSAA avoids allocating/resolving an extra 4x target every frame.
+          const renderer = new WebGPURenderer({ ...(props as ConstructorParameters<typeof WebGPURenderer>[0]), device: preparedWorldGpuDevice(), antialias: viewProfile !== 'ground' });
           await renderer.init();
-          const backend = (renderer as unknown as { backend?: { isWebGPUBackend?: boolean } }).backend;
+          markLoadPhase('WebGPU renderer ready', viewProfile);
+          const backend = (renderer as unknown as {
+            backend?: {
+              isWebGPUBackend?: boolean;
+              device?: { lost?: Promise<{ reason?: string; message?: string }> };
+            };
+          }).backend;
           if (!backend?.isWebGPUBackend) {
             renderer.dispose();
             throw new Error('[world3d-webgpu] Canvas initialization did not retain the admitted WebGPU backend; use gpu=0 for the existing world renderer.');
           }
+          // Guard Three r172's WebGPU attribute destruction and meter readback
+          // cleanup so chunk streaming and eye adaptation cannot crash or leak.
+          patchWebGpuBackend(backend);
+          // Attach a one-shot device-loss listener so Chrome WebGPU swapchain
+          // or driver resets show up in console/HUD errors instead of failing silently.
+          const gpuDevice = backend.device;
+          if (gpuDevice && !observedGpuDevices.has(gpuDevice)) {
+            observedGpuDevices.add(gpuDevice);
+            gpuDevice.lost?.then((info) => {
+              console.error('[world3d-webgpu] GPUDevice lost:', info?.reason ?? 'unknown', info?.message ?? '');
+            });
+          }
           renderer.toneMapping = THREE.ACESFilmicToneMapping;
           renderer.toneMappingExposure = 1.05;
           (window as unknown as { __wf3dBackend?: string }).__wf3dBackend = 'webgpu';
+          // Guard WebGPURenderer.dispose so R3F CanvasImpl teardown cannot crash
+          // trying to read `backend.device.destroy` after a partial HMR cycle.
+          const nativeDispose = renderer.dispose.bind(renderer);
+          renderer.dispose = () => {
+            if (worldGpuRenderers.get(canvas) === making) worldGpuRenderers.delete(canvas);
+            if (!(renderer as unknown as { backend?: { device?: unknown } }).backend?.device) return;
+            nativeDispose();
+          };
           // R3F types the factory's result as a WebGLRenderer; WebGPURenderer is
           // the sibling it drives through the same surface.
           return renderer as unknown as THREE.WebGLRenderer;
@@ -2618,7 +3025,7 @@ const World3DScene: React.FC<World3DSceneProps> = ({
             readFootfall={() => actualFootfall.current} resolvePlan={resolveNearbyFurnishingPlan}
             enabled={viewProfile === 'ground' && !partyPaused && !combatLayer && !suspended}
             onChange={onNearbyFurnishingChange} />
-        {!suspended && <PerfProbe id="world3d" label="World 3D" />}
+        {!suspended && <PerfProbe id="world3d" label="Live Gameplay" />}
         <World3DPerfCensusProbe
           loadedSignature={loaded.map((chunk) => `${chunk.cx}|${chunk.cy}|${chunk.lod}`).join(';')}
         />
@@ -2657,6 +3064,7 @@ const World3DScene: React.FC<World3DSceneProps> = ({
           </ReactRenderBoundary>
         )}
         {viewProfile === 'ground' && onCameraBearingChange && <CameraHeadingReporter onChange={onCameraBearingChange} />}
+        {developerTools && <WorldToolPicker tools={developerTools} origin={sceneOrigin}/>}
         <FreeRoamCameraController
           initialTarget={[0, startSurfaceY, 0]}
           sceneOrigin={sceneOrigin}
@@ -2697,7 +3105,7 @@ const World3DScene: React.FC<World3DSceneProps> = ({
               origin={sceneOrigin}
               anchor={anchorChunk}
               detailAnchor={detailAnchor}
-              detailCenter={detailCenter}
+              detailCenter={c.cx === detailAnchor.cx && c.cy === detailAnchor.cy ? detailCenter : null}
               loadedKeys={loadedKeys}
               terrainSkin={terrainSkin}
               terrainVolumeReplacement={terrainVolumeReplacement}
@@ -2711,7 +3119,9 @@ const World3DScene: React.FC<World3DSceneProps> = ({
           ))}
           </ReactRenderBoundary>
         </InteriorHourProvider>
+        {terrainCommitTrace && <TerrainCommitWitness loaded={loaded} trace={terrainCommitTrace} />}
         <WaterRippleDriver />
+        {loaded.length > 0 && <GrassWindDriver />}
         {WEBGPU_WORLD && <CanopyFieldPublisher inputs={treeInputs} />}
         {/* Every chunk's trees in one batch set (2026-07-27). Sits outside the
             per-chunk groups because its instance positions are already scene
@@ -2720,22 +3130,16 @@ const World3DScene: React.FC<World3DSceneProps> = ({
         <group visible={layerOn('trees')}>
         <VegetationTreeField inputs={treeInputs} />
         </group>
+        {!LEGACY_SPHERE_BUSHES && (
+          <group visible={layerOn('bushes')}>
+            <VegetationBushField inputs={bushInputs} />
+          </group>
+        )}
         {/* The forest floor — ferns, fallen logs and saplings (2026-08-04).
             Batched across chunks like the trees above, and for the same reason:
             it is the most numerous thing in the world. */}
         <group visible={layerOn('understory')}>
-        <UnderstoryField
-          chunks={loaded.flatMap((c) => {
-            const u = c.bundle.understory;
-            if (!u || u.count === 0) return [];
-            const distance = Math.max(
-              Math.abs(c.cx - detailAnchor.cx),
-              Math.abs(c.cy - detailAnchor.cy),
-            );
-            if (distance > UNDERSTORY_CHUNK_RADIUS) return [];
-            return [{ understory: u, offset: chunkScenePos(c.cx, c.cy, sceneOrigin) }];
-          })}
-        />
+        <UnderstoryField chunks={understoryChunks} />
         </group>
         </ReactRenderBoundary>
         <ReactRenderBoundary id="world3d-agents">
@@ -2747,6 +3151,8 @@ const World3DScene: React.FC<World3DSceneProps> = ({
           sceneOrigin={sceneOrigin}
           bodyOwners={residentBodyOwners}
           walkingSurfaces={walkingSurfaces}
+          suspendBakes={suspended}
+          paused={Boolean(suspended || partyPaused)}
         />
         </group>
         </ReactRenderBoundary>
@@ -2797,7 +3203,8 @@ const World3DScene: React.FC<World3DSceneProps> = ({
           <group visible={layerOn('props')}>
             <ReactRenderBoundary id="world3d-props">
             <GroundProps ground={groundWorld} sceneOrigin={sceneOrigin}
-              onReady={onPropLayerReady ? root => onPropLayerReady(root, groundWorld!, sceneOrigin, actorPersonalSpace) : undefined} />
+              focusCenter={propFocusCenter}
+              onReady={onPropLayerReady ? handleGroundPropsReady : undefined} />
             </ReactRenderBoundary>
           </group>
         )}
@@ -2818,6 +3225,7 @@ const World3DScene: React.FC<World3DSceneProps> = ({
             sceneOrigin={sceneOrigin}
             startSurfaceY={startSurfaceY}
             character={playerCharacter}
+            paused={Boolean(suspended || partyPaused)}
             movementIntent={movementIntent}
             onPositionChange={reportAvatarFootfall}
             onMovementBlocked={onAvatarMovementBlocked}
@@ -2935,6 +3343,7 @@ const World3DScene: React.FC<World3DSceneProps> = ({
         </ResidentPoseContext.Provider>
         </ActorPersonalSpaceContext.Provider>
         </ReactRenderBoundary>
+        {!suspended && <World3DLivePerfProbe loadedCount={loaded.length} />}
       </Canvas>
       </ForgeAssetContext.Provider>
     </div>

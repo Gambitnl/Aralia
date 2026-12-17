@@ -83,6 +83,7 @@ import { isInteriorLive } from './liveInteriors';
 import { GroundFurnishingContext } from './GroundFurnishingContext';
 import { useDoorOpenSignature } from './groundDoorStore';
 import { siteDoorKey } from '@/systems/worldforge/bridge/sitePartTransform';
+import { beginWorld3DWork, endWorld3DWork } from '@/devtools/perf/world3dLivePerf';
 
 /**
  * NIGHT LIGHT OUT (2026-11-02, Remy: "lighting in the houses"). A lit window
@@ -569,6 +570,8 @@ const InteriorLights: React.FC<{
   });
 
   useFrame(({ camera }) => {
+    const _lightsT0 = beginWorld3DWork();
+    try {
     const cam = camera.position;
     const { pick, dist } = scratch.current;
 
@@ -666,6 +669,9 @@ const InteriorLights: React.FC<{
       if (idx < 0) { light.intensity = 0; continue; }
       light.intensity = LAMP_INTENSITY_CD;
       light.position.set(lamps[idx].x, lamps[idx].y, lamps[idx].z);
+    }
+    } finally {
+      endWorld3DWork('gameplay: interior lights', _lightsT0);
     }
   });
 

@@ -11,7 +11,8 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 import { createAgoraServer } from '../server.mjs';
 import { TASK_DEP_TYPES } from '../store.mjs';
-import { collectHumanRequests, humanRequestKind, sourceLinks, blockingDependents, resolveTaskDependencies } from './decision-inbox.mjs';
+import { formatA2H, formatA2HReply } from './a2h-feed.mjs';
+import { auditBlockedDecisionEvidence, collectHumanRequests, humanRequestKind, sourceLinks, blockingDependents, resolveTaskDependencies } from './decision-inbox.mjs';
 
 const now = Date.now();
 function task(id, reason, fields = {}) {
@@ -224,4 +225,30 @@ test('inbox renders safe readable requests and filters on desktop/mobile without
     assert.ok(path.resolve(dir).startsWith(path.resolve(os.tmpdir()) + path.sep));
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+const evidenceAgents = [{id:'owner',role:'human'},{id:'agent',role:'worker'}];
+const ask = (seq, ref, need='decision') => ({seq,from:'agent',body:formatA2H({need,ref,text:'Choose A or B'})});
+const respond = (seq, questionSeq, ref, text='Where can I see it?', from='owner') =>
+  ({seq,from,body:formatA2HReply({seq:questionSeq,ref,text})});
+const audit = (tasks, messages, completeHistory=true) =>
+  auditBlockedDecisionEvidence(tasks, messages, {agents:evidenceAgents,completeHistory});
+
+test('decision evidence: missing linked ask is only reported for complete authoritative history', () => {
+  const rows=[task('a','Needs Remy: choose'),task('action',"Needs Remy's hands: download"),task('dependent','Depends on Remy choosing'),task('open','',{state:'open',category:'human-decision'}),task('both','',{categories:['human-decision','human-action']})];
+  assert.deepEqual(audit(rows,[ask(11,'a','info'),ask(12,'a.2')]),[{taskId:'a',status:'no-linked-question'}]);
+  assert.deepEqual(audit(rows,[ask(13,'a')],false),[{taskId:'a',status:'history-unknown'}]);
+  assert.deepEqual(audit(rows,[{...ask(13,'a'),from:'unknown'}]),[{taskId:'a',status:'history-unknown'}]);
+});
+test('decision evidence: clarification and apparent ruling both mean only a verified linked reply', () => {
+  for(const text of ['Where can I see it?','Pick A please']){
+    assert.deepEqual(audit([task('a','Needs Remy: choose')],[respond(23,20,'a',text),ask(20,'a'),respond(22,20,'a')]),
+      [{taskId:'a',status:'reply-present-task-still-blocked-verify-follow-up',questionSeq:20,replySeq:23}]);
+  }
+});
+test('decision evidence: new ask supersedes older asks, exact reference and parent seq required', () => {
+  const rows=[task('a','Needs Remy: choose')];
+  const messages=[ask(10,'a'),respond(11,10,'a'),ask(20,'a'),ask(25,'a.2'),respond(23,20,'a.2'),
+    respond(22,20,'a','Agent context','agent'),respond(21,19,'a'),respond(19,20,'a')];
+  assert.deepEqual(audit(rows,messages),[{taskId:'a',status:'question-no-linked-human-reply',questionSeq:20}]);
 });

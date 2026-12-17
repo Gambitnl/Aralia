@@ -11,6 +11,7 @@ import { ALL_RACES_DATA } from '../races/index.ts';
 import { CLASSES_DATA } from '../classes';
 import { SKILLS_DATA } from '../skills';
 import { ITEMS, WEAPONS_DATA } from '../items';
+import { buildStartingLoadout } from '../../systems/character/buildStartingLoadout';
 
 // --- DUMMY CHARACTER FOR DEVELOPMENT ---
 
@@ -140,7 +141,8 @@ export function getDummyParty(): PlayerCharacter[] {
 	        racialSelections: {},
 	        activeEffects: [],
         statusEffects: [],
-        equippedItems: {},
+        // Populate Kaelen's real rogue starting loadout so his 3D avatar and combat stats reflect his class kit.
+        equippedItems: buildStartingLoadout({ classId: 'rogue' }).equippedItems,
         limitedUses: {
             'sneak_attack': { name: 'Sneak Attack', current: 1, max: 1, resetOn: 'combat' } // visual placeholder usage
         },
@@ -196,7 +198,8 @@ export function getDummyParty(): PlayerCharacter[] {
 	        racialSelections: { human: { skillIds: ['medicine'] } },
         selectedDivineOrder: 'Protector',
         spellcastingAbility: 'wisdom', spellbook: elaraSpellbook, spellSlots: elaraSlots,
-        limitedUses: {}, equippedItems: {},
+        // Populate Elara's cleric starting kit (chain shirt, mace, shield, boots, belt).
+        limitedUses: {}, equippedItems: buildStartingLoadout({ classId: 'cleric' }).equippedItems,
         activeEffects: [], statusEffects: [],
     };
     tempElara.hitPointDice = buildHitPointDicePools(tempElara, { classLevels: elaraClassLevels });
@@ -254,7 +257,8 @@ export function getDummyParty(): PlayerCharacter[] {
         limitedUses: {
             'arcane_recovery': { name: 'Arcane Recovery', current: 1, max: 1, resetOn: 'long_rest' }
         },
-        equippedItems: {},
+        // Populate Maelis's wizard starting kit (quarterstaff, cloak, belt, boots).
+        equippedItems: buildStartingLoadout({ classId: 'wizard' }).equippedItems,
         activeEffects: [], statusEffects: [],
     };
     tempMaelis.hitPointDice = buildHitPointDicePools(tempMaelis, { classLevels: maelisClassLevels });
@@ -293,6 +297,8 @@ export function getDummyParty(): PlayerCharacter[] {
 	        racialSelections: { human: { skillIds: ['survival'] } },
 	        activeEffects: [], statusEffects: [],
         equippedItems: {
+            // Grant Dev Player the full fighter starting kit while preserving Shield in OffHand for upgrade-indicator tests.
+            ...buildStartingLoadout({ classId: 'fighter' }).equippedItems,
             OffHand: ITEMS['shield_std'], // Equip regular shield for testing upgrade indicators
         },
         limitedUses: {

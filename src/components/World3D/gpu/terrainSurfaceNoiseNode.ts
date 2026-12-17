@@ -22,6 +22,23 @@
  * The WebGL module is untouched for WebGL users (this file only imports its
  * constants).
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 13/12/2026, 13:29:45
+ * Dependents: components/World3D/FarShells.tsx, components/World3D/World3DScene.tsx
+ * Imports: 3 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import { DoubleSide, type Texture, type Vector2 } from 'three';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
 import {
@@ -93,6 +110,18 @@ export const terrainSurfaceNoiseTint = Fn(([xz]: [N]) => {
   );
 });
 
+// Three r172 includes the color node's identity in the shader cache key.
+// Creating this expression per tile forced another build on first sight in
+// both the main and mirror cameras. It reads the current draw's material
+// and world position, so tiles can share the graph and keep their own maps.
+const terrainColor = Fn(() => {
+  // The river draws its own bed inside the live footprint (ADR 0009).
+  riverFootprintDiscard();
+  const base: N = vec4(materialColor);
+  const tint: N = terrainSurfaceNoiseTint(vec2((positionWorld as N).x, (positionWorld as N).z));
+  return vec4(base.rgb.mul(tint), base.a);
+})();
+
 export interface TerrainNoiseNodeMaterialParams {
   map: Texture | null;
   normalMap?: Texture | null;
@@ -117,17 +146,7 @@ export function makeTerrainSurfaceNoiseNodeMaterial(
   if (p.normalScale) m.normalScale.copy(p.normalScale);
   m.roughness = p.roughness ?? 1;
   m.flatShading = p.flatShading === true;
-  // World XZ, not chunk-local: positionWorld is modelWorldMatrix * position,
-  // the same `(modelMatrix * vec4(transformed, 1.0)).xz` the GLSL varying holds.
-  // ADR 0009 step 6, slice 10: inside the live river's footprint the river
-  // draws its own bed, so the terrain fragment is dropped there
-  // (riverFootprintCut.ts; off by default, then the branch never fires).
-  m.colorNode = Fn(() => {
-    riverFootprintDiscard();
-    const base: N = vec4(materialColor);
-    const tint: N = terrainSurfaceNoiseTint(vec2((positionWorld as N).x, (positionWorld as N).z));
-    return vec4(base.rgb.mul(tint), base.a);
-  })();
+  m.colorNode = terrainColor;
   return m;
 }
 

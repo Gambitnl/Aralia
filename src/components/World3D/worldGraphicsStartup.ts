@@ -43,6 +43,21 @@ export function requestedWorldRiver(search: string, webgpuEnabled = true): 'worl
   return value === '1' ? '1' : 'world';
 }
 
+/**
+ * Normal gameplay on both WebGPU and WebGL needs canonical ground footing detail
+ * around the player so lifted town plazas and roads conform to `groundSurfaceY`
+ * instead of staying 0.39 m above walkable ground and burying characters' legs.
+ * Only explicit `?groundDetail=coarse` or the isolated `?riverSite=1` test bed opts out.
+ */
+export function shouldUseCanonicalGroundDetail(
+  search: string,
+  riverSiteMode: 'world' | '1' | null,
+): boolean {
+  if (new URLSearchParams(search).get('groundDetail') === 'coarse') return false;
+  if (riverSiteMode === '1') return false;
+  return true;
+}
+
 /** Bounded startup also cleans up a device that arrives after its deadline. */
 function beforeDeadline<T>(promise: Promise<T>, timeoutMs: number, late?: (value: T) => void): Promise<T> {
   return new Promise((resolve, reject) => {

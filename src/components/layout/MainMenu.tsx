@@ -254,12 +254,26 @@ const MainMenu: React.FC<MainMenuProps> = ({
 
   const handleConfirm = async () => {
     if (pendingConfirm === 'wipe') {
+      const beforeCount = saveSlots.length;
       // Await the wipe before re-reading slots: the save service clears its
       // slot-index cache only after the async IndexedDB wipe finishes, so a
       // synchronous refresh would re-render the menu from stale data.
       try { await onClearAllSaves?.(); }
       catch (error) { setMaintenanceMessage(error instanceof Error ? error.message : 'Some session records could not be cleared.'); return; }
-      refreshSlots();
+      const remaining = refreshSaveSlotIndex();
+      setSaveSlots(remaining);
+      const removed = Math.max(0, beforeCount - remaining.length);
+      if (removed > 0 && remaining.length === 0) {
+        setMaintenanceMessage('Cleared this session’s saves.');
+      } else if (removed > 0 && remaining.length > 0) {
+        setMaintenanceMessage(
+          `Cleared ${removed} save${removed === 1 ? '' : 's'} from this session. ${remaining.length} save${remaining.length === 1 ? '' : 's'} from other sessions remain (remove them in Resume Journey).`,
+        );
+      } else if (removed === 0 && remaining.length > 0) {
+        setMaintenanceMessage(
+          `No saves belonged to this session (${remaining.length} save${remaining.length === 1 ? '' : 's'} from other sessions remain — remove them in Resume Journey).`,
+        );
+      }
     } else if (pendingConfirm === 'abandon') {
       onAbandonRun?.();
     }

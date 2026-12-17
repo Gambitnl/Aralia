@@ -671,6 +671,10 @@ export function wildkinSdfColliders(
   const hipY = Math.min(hipLPt.y, hipRPt.y);
   const ankleY = Math.max(boneRootPos('foot.L').y, boneRootPos('foot.R').y);
   const clavY = Math.min(boneRootPos('clavicle.L').y, boneRootPos('clavicle.R').y);
+  const spine05Y = idx.maybeIndex('spine05') !== null ? boneRootPos('spine05').y : hipY;
+  const spine04Y = idx.maybeIndex('spine04') !== null ? boneRootPos('spine04').y : hipY + 0.08;
+  const spine03Y = idx.maybeIndex('spine03') !== null ? boneRootPos('spine03').y : spine04Y + 0.065;
+  const spine02Y = idx.maybeIndex('spine02') !== null ? boneRootPos('spine02').y : spine03Y + 0.055;
 
   // Hero MetaHuman Tier-0 cloth margins (~2.5-3.0 mm on 1.64 m): flush skin and
   // garment contact with just real cloth half-thickness so the collision shell
@@ -851,6 +855,9 @@ export function wildkinSdfColliders(
       pushWeight: 0.88,
       maxRootX: 0.015,
     },
+    // Tight intervertebral Y bounds keep each trunk SDF brick locked to its own
+    // anatomical segment (~1.5-2 cm seam overlap) so deep forward waist bends never
+    // swing lower-back or pelvis bricks out as protruding ghost shelves.
     {
       id: 'torso.pelvis',
       boneIndex: idx.maybeIndex('spine05') ?? idx.indexOf('root'),
@@ -863,16 +870,19 @@ export function wildkinSdfColliders(
       margin: sdfTorsoMargin,
       pushWeight: 1.0,
       minRootY: pelvisMinY,
+      maxRootY: spine04Y + 0.015,
     },
     {
       id: 'torso.waist',
       boneIndex: idx.maybeIndex('spine04') ?? idx.indexOf('spine03'),
       coreBones: waistCore,
       extraCoreBonesAboveMinY: pelvisCore,
-      extraCoreMinY: hipY - 0.02,
+      extraCoreMinY: spine05Y + 0.005,
       chainBones: union(waistCore, pelvisCore, chestCore),
       margin: sdfTorsoMargin,
       pushWeight: 1.0,
+      minRootY: spine05Y - 0.005,
+      maxRootY: spine02Y + 0.015,
     },
     {
       id: 'torso.chest',
@@ -883,6 +893,7 @@ export function wildkinSdfColliders(
       chainBones: union(chestCore, waistCore, neckCore, clavLCore, clavRCore, upArmLCore, upArmRCore),
       margin: sdfTorsoMargin,
       pushWeight: 1.0,
+      minRootY: spine03Y - 0.015,
     },
   ];
 

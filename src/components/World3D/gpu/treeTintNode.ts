@@ -25,6 +25,23 @@
  * Trees that carry no instance color (a batch without `color`) take the plain
  * vertex color, as the GLSL's `#ifdef USE_INSTANCING_COLOR` leaves them.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 13/12/2026, 15:34:37
+ * Dependents: components/World3D/vegetation/VegetationTreeField.tsx
+ * Imports: 2 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import { DoubleSide, NormalBlending } from 'three';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
 import {
@@ -32,13 +49,16 @@ import {
   diffuseColor,
   dot,
   float,
-  instancedMesh,
+  instance,
+  mat4,
   materialAlphaTest,
   materialColor,
   materialOpacity,
   max as tslMax,
   mix,
+  normalLocal,
   positionLocal,
+  transformNormal,
   step,
   varying,
   vec3,
@@ -52,8 +72,9 @@ type N = TslNode; // Shared TSL alias (GG-588): see src/types/tslNode.ts.
 class TreeTintNodeMaterial extends MeshStandardNodeMaterial {
   /** How much of the biome hue the bark takes; `copy()` carries it for `clone()`. */
   barkTintBlend: number;
-  /** The instance color node of the object being built, set by setupPosition. */
-  private instanceColorNode: N = null;
+  /** Build-local scratch. Three excludes underscore fields from the program
+   * key, so a previous grove's tint cannot change another grove's key. */
+  private _instanceColorNode: N = null;
 
   constructor(barkTintBlend = 0.25) {
     super();
@@ -68,16 +89,34 @@ class TreeTintNodeMaterial extends MeshStandardNodeMaterial {
 
   setupPosition(builder: N): N {
     const object = builder.object;
-    this.instanceColorNode = null;
+    this._instanceColorNode = null;
+    // Each distant grove supplies its own named vertex attributes. Three
+    // can reuse this program across groves without capturing the first
+    // grove's arrays. Match InstanceNode's position and normal transforms.
+    if (builder.geometry.hasAttribute('treeMatrix0')) {
+      const matrix: N = mat4(
+        attribute('treeMatrix0', 'vec4'), attribute('treeMatrix1', 'vec4'),
+        attribute('treeMatrix2', 'vec4'), attribute('treeMatrix3', 'vec4'),
+      );
+      (positionLocal as N).assign(matrix.mul(positionLocal).xyz);
+      (normalLocal as N).assign(transformNormal(normalLocal, matrix));
+      if (builder.geometry.hasAttribute('treeTint')) {
+        this._instanceColorNode = attribute('treeTint', 'vec3');
+      }
+      return positionLocal;
+    }
     const instanced =
       object?.isInstancedMesh === true &&
       object.instanceMatrix &&
       object.instanceMatrix.isInstancedBufferAttribute === true;
-    if (!instanced || !object.instanceColor) return super.setupPosition(builder);
+    if (!instanced) return super.setupPosition(builder);
 
     const color = makeInstanceColorNode(object);
-    this.instanceColorNode = color ? color.node : null;
-    const inst: N = instancedMesh(object);
+    this._instanceColorNode = color ? color.node : null;
+    // A grove may first appear with only a few of its trees visible.
+    // Allocate the matrix node for the full backing buffer so later LOD
+    // changes can safely draw more trees without recompiling the shader.
+    const inst: N = instance(object.instanceMatrix.count, object.instanceMatrix, object.instanceColor);
     adoptInstanceNodes(inst, null, color);
     inst.append();
 
@@ -96,9 +135,9 @@ class TreeTintNodeMaterial extends MeshStandardNodeMaterial {
     if (this.vertexColors === true && geometry.hasAttribute('color')) {
       const color: N = attribute('color', 'vec3');
       vColor = vColor.mul(color);
-      if (this.instanceColorNode !== null) {
+      if (this._instanceColorNode !== null) {
         const foliageMask: N = step(0.6, color.g);
-        const tint: N = this.instanceColorNode;
+        const tint: N = this._instanceColorNode;
         const tintLuma: N = tslMax(dot(tint, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
         const barkTint: N = mix(vec3(1.0), tint.div(tintLuma), float(this.barkTintBlend));
         vColor = vColor.mul(mix(barkTint, tint, foliageMask));

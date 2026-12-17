@@ -59,6 +59,7 @@ import {
   type SkipThrow,
 } from '@/systems/world3d/ocean/oceanSkipMath';
 import { createSkipView, createSkipWorker } from '@/systems/world3d/ocean/oceanSkip';
+import { createOceanSkipWorkerClient } from '@/systems/world3d/ocean/oceanSkipWorkerClient';
 import type { OceanExtra, OceanExtraContext } from '../oceanExtras';
 
 export const enabledByDefault = false;
@@ -79,33 +80,11 @@ export default async function mount(ctx: OceanExtraContext): Promise<OceanExtra>
 
   /* --- the physics, off the main thread ----------------------------- */
 
-  const worker = createSkipWorker();
-  let workerReady: { label: string; modes: number; varianceKept: number } | null = null;
-  let workerError: string | null = null;
-  const pending = new Map<number, { resolve: (r: SkipRun) => void; reject: (e: Error) => void }>();
-  let nextId = 1;
-  const ready = new Promise<void>((resolve, reject) => {
-    worker.onmessage = (e: MessageEvent) => {
-      const m = e.data;
-      if (m.type === 'ready') { workerReady = m; resolve(); return; }
-      if (m.type === 'run') { const p = pending.get(m.id); pending.delete(m.id); p?.resolve(m.run as SkipRun); return; }
-      if (m.type === 'error') {
-        const err = new Error(`[ocean] The skip worker failed: ${m.message}`);
-        if (m.id < 0) { workerError = err.message; reject(err); return; }
-        const p = pending.get(m.id); pending.delete(m.id); p?.reject(err);
-      }
-    };
-    worker.onerror = (e) => { workerError = String(e.message); reject(new Error(`[ocean] The skip worker did not start: ${e.message}`)); };
-  });
   // Plain copies of the cascades: a worker message carries data, not classes.
-  worker.postMessage({ type: 'init', cascades: JSON.parse(JSON.stringify(ctx.field.cascades)), seed: ctx.seed, n: ctx.field.buffers.n });
-  await ready;
-
-  const runThrow = (t: SkipThrow): Promise<SkipRun> => new Promise((resolve, reject) => {
-    const id = nextId++;
-    pending.set(id, { resolve, reject });
-    worker.postMessage({ type: 'throw', id, throw: t });
+  const worker = createOceanSkipWorkerClient(createSkipWorker, {
+    type: 'init', cascades: JSON.parse(JSON.stringify(ctx.field.cascades)), seed: ctx.seed, n: ctx.field.buffers.n,
   });
+  const workerReady = await worker.ready;
 
   /* --- the view -------------------------------------------------------- */
 
@@ -155,7 +134,6 @@ export default async function mount(ctx: OceanExtraContext): Promise<OceanExtra>
   ctx.camera.updateProjectionMatrix();
 
   const throwNow = async (p: Partial<ThrowParams> = {}, t0S?: number): Promise<SkipRun> => {
-    if (workerError) throw new Error(workerError);
     const thr: SkipThrow = {
       ...params, ...p,
       headingRad: heading, originXM: THROWER.xM, originZM: THROWER.zM,
@@ -164,7 +142,7 @@ export default async function mount(ctx: OceanExtraContext): Promise<OceanExtra>
     busy = true;
     render();
     try {
-      const r = await runThrow(thr);
+      const r = await worker.runThrow(thr);
       run = r;
       // A run that arrives late plays from its release now (see DETERMINISM).
       t0 = t0S ?? Math.max(thr.t0S, lastSimTime);
@@ -526,7 +504,7 @@ export default async function mount(ctx: OceanExtraContext): Promise<OceanExtra>
       canvas.removeEventListener('pointerup', onUp, { capture: true });
       canvas.removeEventListener('pointercancel', onUp, { capture: true });
       panel.remove();
-      worker.terminate();
+      worker.dispose();
       ctx.scene.remove(view.group);
       ctx.scene.remove(view.marks);
       ctx.scene.remove(aimLine);

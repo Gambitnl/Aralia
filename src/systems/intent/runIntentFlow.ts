@@ -112,7 +112,10 @@ export async function runIntentFlow(args: IntentFlowArgs): Promise<IntentFlowRes
     const { intent, character, dispatch, rollCheckDice, participants, tension } = args;
     const launchCombat = (threat: SituationThreat) =>
         startThreatCombat({
-            threat,
+            // Keep frozen authored provenance; older threats without one
+            // may use the game-authored current dialogue location.
+            threat: threat.battlefieldSource || !args.battlefieldSource
+                ? threat : { ...threat, battlefieldSource: args.battlefieldSource },
             dispatch,
             startEncounter: args.startEncounter,
             prepareOpeningEncounter: args.prepareOpeningEncounter,

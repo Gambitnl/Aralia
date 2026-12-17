@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { validatePlan, loadRegistry, staleConstraints, launchSpec } from './orchestrate.mjs';
+import { validatePlan, loadRegistry, staleConstraints, launchSpec, probeAgent } from './orchestrate.mjs';
 import { diffMatrix, hasDispatchWiring, isWorkerDispatchable, loadOfferings, runMatrixCheck, WORKER_READY } from './syncAgents.mjs';
 
 function planWith(agent) {
@@ -253,4 +253,22 @@ test('isWorkerDispatchable: matches the rules validatePlan enforces', () => {
   assert.equal(isWorkerDispatchable({ roles: ['worker'], status: 'benched', dispatch: { type: 'cli', command: 'x' } }), false);
   assert.equal(isWorkerDispatchable({ roles: ['orchestrator'], status: 'ready', dispatch: { type: 'cli', command: 'x' } }), false);
   assert.equal(isWorkerDispatchable({ roles: ['worker'], status: 'deprecated', dispatch: { type: 'cli', command: 'x' } }), false);
+});
+
+test('Codex quota probes keep the multiword prompt off the Windows shell command line', () => {
+  const reg = loadRegistry();
+  for (const id of ['codex', 'codex-spark']) {
+    const probe = reg.agents[id].quotaProbe;
+    assert.equal(probe.args.at(-1), '-');
+    assert.ok(probe.args.every(arg => !/\s/.test(arg)));
+    assert.equal(probe.stdin, 'Reply with exactly: PROBE_OK');
+    assert.ok(!probe.args.includes('--dangerously-bypass-approvals-and-sandbox'));
+  }
+  const prompt = reg.agents.codex.quotaProbe.stdin;
+  const code = "process.stdout.write(require('node:fs').readFileSync(0,'utf8'))";
+  const result = probeAgent('fixture', {agents: {fixture: {quotaProbe: {
+    command: process.execPath, args: ['-e', code], stdin: prompt,
+    dryPattern: '^Reply with exactly: PROBE_OK$', dryReason: 'exact stdin received',
+  }}}});
+  assert.deepEqual(result, {ok: false, reason: 'exact stdin received'});
 });

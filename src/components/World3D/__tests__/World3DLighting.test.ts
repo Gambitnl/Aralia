@@ -7,15 +7,62 @@
  * whole town, because running both maps near the ground needlessly replays
  * every shadow caster and can make the opening scene unplayable.
  */
+import { createRequire } from 'node:module';
+import { createElement } from 'react';
+import { act, createRoot, extend } from '@react-three/fiber';
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import {
+import World3DLighting, {
   DEFAULT_TIME_OF_DAY_H,
   FAR_SHADOW_ENABLE_HEIGHT_M,
   shouldUseFarShadow,
   sunFromTime,
   trueSunVector,
 } from '../World3DLighting';
+import { GROUND_FOG_FAR, GROUND_FOG_NEAR } from '../canopyInterior';
+
+it('updates daylight and canopy values without replacing shader inputs', async () => {
+  // Use Fiber's real reconciler. Mocking the JSX tags would miss reconstruction
+  // on a change to constructor args, the source of the WebGPU rebuild burst.
+  // Vitest loads Fiber's CJS entry. Register the same Three constructors
+  // so Fiber's instanceof Color check treats hex numbers as colors.
+  const { Scene, Fog, HemisphereLight, DirectionalLight, Mesh, SphereGeometry } =
+    createRequire(import.meta.url)('three') as typeof THREE;
+  extend({ Fog, HemisphereLight, DirectionalLight, Mesh, SphereGeometry });
+  const scene = new Scene();
+  const root = createRoot(document.createElement('canvas'));
+  const gl = { render() {}, setSize() {}, setPixelRatio() {} };
+  await root.configure({
+    scene, frameloop: 'never', gl,
+  });
+  const render = async (props: React.ComponentProps<typeof World3DLighting>) => {
+    await act(async () => { root.render(createElement(World3DLighting, props)); });
+  };
+  try {
+    await render({ viewProfile: 'ground', timeOfDayHours: 6 });
+    const fog = scene.fog as THREE.Fog;
+    const fill = scene.getObjectByProperty('type', 'HemisphereLight') as THREE.HemisphereLight;
+    expect([fog.near, fog.far]).toEqual([GROUND_FOG_NEAR, GROUND_FOG_FAR]);
+    expect(fog.color.getHex()).toBe(sunFromTime(6).fogColor);
+    const noon = sunFromTime(12);
+    expect(noon.fogColor).not.toBe(fog.color.getHex());
+    await render({
+      viewProfile: 'ground', timeOfDayHours: 12,
+      interior: { fogNear: 35, fogFar: 180, lightMul: 0.6 },
+    });
+    expect(scene.fog === fog).toBe(true);
+    expect(scene.getObjectByProperty('type', 'HemisphereLight') === fill).toBe(true);
+    expect([fog.color.getHex(), fog.near, fog.far]).toEqual([noon.fogColor, 35, 180]);
+    expect(fill.color.getHex()).toBe(noon.hemiSkyColor);
+    expect(fill.groundColor.getHex()).toBe(noon.hemiGroundColor);
+    expect(fill.intensity).toBeCloseTo(noon.hemiIntensity * 0.6);
+    await render({ viewProfile: 'continent', timeOfDayHours: 12 });
+    expect(scene.fog === fog).toBe(true);
+    expect([fog.near, fog.far]).toEqual([1100, 5200]);
+  } finally {
+    await act(async () => { root.unmount(); });
+  }
+});
 
 /**
  * Ground vertex colour of the savanna control window (`?dcell=1558`), sampled

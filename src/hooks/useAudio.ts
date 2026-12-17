@@ -36,6 +36,9 @@ type AddMessageFn = (text: string, sender?: 'system' | 'player' | 'npc') => void
 export function useAudio(addMessage: AddMessageFn) {
   const audioContextRef = useRef<AudioContext | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
+  // Only the newest valid speech clip may play; earlier clips are stopped and
+  // detached on replacement, cleanup, or a protected start failure.
+  const activeSourceRef = useRef<AudioBufferSourceNode | null>(null);
 
   // Persist audio settings with validation
   const [audioSettings, setAudioSettings] = useLocalStorage<AudioSettings>(
@@ -104,6 +107,13 @@ export function useAudio(addMessage: AddMessageFn) {
           gainNodeRef.current.gain.value = targetVolume;
 
         } catch (e) {
+          // A half-built context must not block later speech attempts.
+          const partialContext = audioContextRef.current;
+          audioContextRef.current = null;
+          gainNodeRef.current = null;
+          if (partialContext && partialContext.state !== 'closed') {
+            partialContext.close().catch(error => console.error('Error closing AudioContext: ', error));
+          }
           console.error('Error creating AudioContext: ', e);
           addMessage(
             `(Audio playback not available: ${
@@ -147,7 +157,27 @@ export function useAudio(addMessage: AddMessageFn) {
         // Connect source -> GainNode -> Destination
         source.connect(gainNode);
 
-        source.start();
+        source.onended = () => {
+          try { source.disconnect(); } catch { /* Already detached. */ }
+          // A late ended event from a replaced clip must not clear its successor.
+          if (activeSourceRef.current === source) activeSourceRef.current = null;
+        };
+
+        try {
+          source.start();
+        } catch (startError) {
+          // A clip that never started leaves the current playback untouched.
+          source.onended = null;
+          try { source.disconnect(); } catch { /* Not connected. */ }
+          throw startError;
+        }
+
+        const previous = activeSourceRef.current;
+        activeSourceRef.current = source;
+        if (previous && previous !== source) {
+          try { previous.stop(); } catch { /* Already ended or stopped. */ }
+          try { previous.disconnect(); } catch { /* Already detached. */ }
+        }
       } catch (error) {
         console.error('Failed to play PCM audio:', error);
         addMessage(
@@ -162,10 +192,19 @@ export function useAudio(addMessage: AddMessageFn) {
   );
 
   const cleanupAudioContext = useCallback(() => {
-    if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
-      audioContextRef.current.close().catch(e => console.error("Error closing AudioContext: ", e));
-      audioContextRef.current = null;
-      gainNodeRef.current = null;
+    const source = activeSourceRef.current;
+    activeSourceRef.current = null;
+    if (source) {
+      // Refs are cleared first so an ended event cannot reach newer playback.
+      source.onended = null;
+      try { source.stop(); } catch { /* Already ended or stopped. */ }
+      try { source.disconnect(); } catch { /* Already detached. */ }
+    }
+    const context = audioContextRef.current;
+    audioContextRef.current = null;
+    gainNodeRef.current = null;
+    if (context && context.state !== 'closed') {
+      context.close().catch(e => console.error("Error closing AudioContext: ", e));
     }
   }, []);
 

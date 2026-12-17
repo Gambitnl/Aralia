@@ -55,6 +55,36 @@ async function physicalPath(value) {
   }
 }
 
+const COPY_RESERVE_BYTES = 64n * 1024n * 1024n;
+async function logicalBytes(root, files) {
+  let total = 0n;
+  await eachBounded(files, async relative => {
+    total += (await fs.stat(safeFile(root, relative), { bigint: true })).size;
+  });
+  return total;
+}
+// output already resolves existing junctions. Query the nearest existing
+// destination parent. This preflight cannot reserve bytes from other writers.
+async function requireCopySpace(output, copyBytes, readDiskSpace) {
+  let parent = path.dirname(output);
+  for (;;) {
+    let disk;
+    try {
+      disk = await readDiskSpace(parent, { bigint: true });
+    } catch (error) {
+      const previous = parent;
+      parent = path.dirname(parent);
+      if (error.code !== 'ENOENT' || parent === previous) throw error;
+      continue;
+    }
+    const available = BigInt(disk.bavail) * BigInt(disk.bsize);
+    const required = BigInt(copyBytes) + COPY_RESERVE_BYTES;
+    if (available < required) throw new Error('Insufficient free space on the source-cut destination: need ' +
+      required + ' bytes including 64 MiB reserve, available ' + available);
+    return;
+  }
+}
+
 async function inputs(root, extras = [], extrasOnly = false, publicSource) {
   root = await fs.realpath(root);
   if (publicSource) publicSource = await fs.realpath(publicSource);
@@ -108,12 +138,13 @@ async function verifyFiles(root, manifest, quietFence, extrasOnly = false) {
   });
 }
 
-export async function captureSourceCut({ projectRoot = PROJECT_ROOT, output, onProgress, extraInputs = [] }) {
+export async function captureSourceCut({ projectRoot = PROJECT_ROOT, output, onProgress, extraInputs = [], readDiskSpace = fs.statfs }) {
   projectRoot = await fs.realpath(projectRoot);
   output = await physicalPath(output);
   const scratch = await physicalPath(path.join(projectRoot, '.agent', 'scratch'));
   if (!inside(scratch, output) || output === scratch) throw new Error('Source cuts belong in this project\'s ignored scratch directory');
   const files = await inputs(projectRoot, extraInputs);
+  await requireCopySpace(output, await logicalBytes(projectRoot, files), readDiskSpace);
   await fs.mkdir(path.dirname(output), { recursive: true });
   // Never overwrite a previous cut, even a rejected one. Its bytes may explain
   // a native result or an interrupted capture, so a later attempt gets a new name.
@@ -133,6 +164,64 @@ export async function captureSourceCut({ projectRoot = PROJECT_ROOT, output, onP
   await verifyFiles(projectRoot, manifest, true);
   await fs.writeFile(path.join(output, MANIFEST), JSON.stringify(manifest, null, 2), { flag: 'wx' });
   return manifest;
+}
+
+// A cut-disk receipt for a named producer/consumer set, not a browser cache attestation.
+export async function verifySourceCutPaths(cut, paths) {
+  if (!Array.isArray(paths) || !paths.length || paths.length > 32) throw new Error('Name 1 through 32 source-cut paths');
+  const requested = paths.map(relative => {
+    const name = slash(relative);
+    if (!name || /[:?#]/.test(name) || name.split('/').some(part => !part || part === '.' || part === '..')) {
+      throw new Error('Invalid named source-cut path: ' + relative);
+    }
+    return name;
+  });
+  if (new Set(requested).size !== requested.length) throw new Error('Duplicate named source-cut path');
+  cut = await fs.realpath(cut);
+  const manifestPath = path.join(cut, MANIFEST);
+  if (!(await fs.lstat(manifestPath)).isFile()) throw new Error('Unsupported or incomplete source-cut manifest');
+  const manifestBytes = await fs.readFile(manifestPath);
+  const manifest = JSON.parse(manifestBytes);
+  if (manifest.version !== 3 || !Array.isArray(manifest.files) || !path.isAbsolute(manifest.projectRoot ?? '')
+      || [...REQUIRED_FILES].some(name => !manifest.files.some(file => file?.path === name))) {
+    throw new Error('Unsupported or incomplete source-cut manifest');
+  }
+  const scratch = await fs.realpath(path.join(manifest.projectRoot, '.agent', 'scratch'));
+  if (!inside(scratch, cut) || scratch === cut) throw new Error('Named verification requires an owned scratch cut');
+
+  let remainingBytes = 16 * 1024 * 1024;
+  const checked = [];
+  for (const relative of requested) {
+    const records = manifest.files.filter(file => file?.path === relative);
+    if (!records.length) throw new Error('Named source was not captured: ' + relative);
+    const [file] = records;
+    if (records.length !== 1 || !Number.isSafeInteger(file.bytes) || file.bytes < 0
+        || typeof file.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(file.sha256)) {
+      throw new Error('Invalid named source-cut receipt: ' + relative);
+    }
+    remainingBytes -= file.bytes;
+    if (remainingBytes < 0) throw new Error('Named source-cut verification exceeds 16 MiB');
+    const real = await fs.realpath(safeFile(cut, relative));
+    // Full verification handles deliberately shared public inputs. The scoped
+    // command confines every named read to the selected cut.
+    if (!inside(cut, real)) throw new Error('Named source link leaves the cut: ' + relative);
+    const handle = await fs.open(real, 'r');
+    try {
+      const current = await handle.stat();
+      const changed = () => new Error('Source bytes changed: ' + relative);
+      if (!current.isFile() || current.size !== file.bytes) throw changed();
+      const data = Buffer.alloc(file.bytes + 1);
+      let offset = 0;
+      while (offset < data.length) {
+        const {bytesRead} = await handle.read(data, offset, data.length - offset, offset);
+        if (!bytesRead) break;
+        offset += bytesRead;
+      }
+      if (offset !== file.bytes || sha256(data.subarray(0, offset)) !== file.sha256) throw changed();
+      checked.push({path:relative,bytes:file.bytes,sha256:file.sha256});
+    } finally { await handle.close(); }
+  }
+  return {manifestSha256:sha256(manifestBytes),checked};
 }
 
 export async function verifySourceCut(cut) {
@@ -165,7 +254,7 @@ export async function verifySourceCut(cut) {
  * checkout. This repairs the verification environment without rerolling a town
  * or changing an already-created character. The base remains byte-for-byte intact.
  */
-export async function completeSourceCut({ projectRoot = PROJECT_ROOT, base, output, additions = APPLICATION_EXTRAS, onProgress }) {
+export async function completeSourceCut({ projectRoot = PROJECT_ROOT, base, output, additions = APPLICATION_EXTRAS, onProgress, readDiskSpace = fs.statfs }) {
   projectRoot = await fs.realpath(projectRoot);
   base = await fs.realpath(base);
   output = await physicalPath(output);
@@ -177,6 +266,8 @@ export async function completeSourceCut({ projectRoot = PROJECT_ROOT, base, outp
   await verifyFiles(base, prior, false);
   const extraPaths = await inputs(projectRoot, additions, true);
   if (extraPaths.some(relative => prior.files.some(file => file.path === relative))) throw new Error('Completion cannot replace existing source bytes');
+  const baseBytes = prior.files.reduce((sum, file) => sum + BigInt(file.bytes), 0n);
+  await requireCopySpace(output, baseBytes + await logicalBytes(projectRoot, extraPaths), readDiskSpace);
   await fs.mkdir(path.dirname(output), { recursive: true });
   await fs.mkdir(output);
   const jobs = [...prior.files.map(file => ({ ...file, from: base })), ...extraPaths.map(relative => ({ path: relative, from: projectRoot }))];
@@ -206,7 +297,7 @@ export async function completeSourceCut({ projectRoot = PROJECT_ROOT, base, outp
  * Every unlisted byte comes from the verified base. Explicit replacements are
  * fenced against concurrent edits; neither an old cut nor a save is modified.
  */
-export async function reviseSourceCut({ projectRoot = PROJECT_ROOT, base, output, replacements, onProgress, reusePublic = false, replacementRoot }) {
+export async function reviseSourceCut({ projectRoot = PROJECT_ROOT, base, output, replacements, onProgress, reusePublic = false, replacementRoot, readDiskSpace = fs.statfs }) {
   // A reviewed delta may be prepared against the frozen base in ignored
   // scratch. Reading that explicit overlay avoids adopting unrelated live
   // world changes. Default revisions still read only the project checkout.
@@ -242,14 +333,11 @@ export async function reviseSourceCut({ projectRoot = PROJECT_ROOT, base, output
     const stat = await fs.stat(absolute);
     revisionFiles.push({ path: relative, bytes: data.length, sha256: sha256(data), mtimeMs: stat.mtimeMs, data });
   }
-  await fs.mkdir(path.dirname(output), { recursive: true });
   const changedBytes = new Map(revisionFiles.map(file => [file.path, file.bytes]));
   const copyBytes = prior.files.reduce((sum, file) => sum + (reusePublic && file.path.startsWith('public/') ? 0 : changedBytes.get(file.path) ?? file.bytes), 0)
     + revisionFiles.filter(file => !prior.files.some(old => old.path === file.path)).reduce((sum, file) => sum + file.bytes, 0);
-  const disk = await fs.statfs(path.dirname(output));
-  // Reserve room for Vite's cache and the next real save. Refuse BEFORE making
-  // an incomplete copy when the logical-copy upper bound cannot fit.
-  if (disk.bavail * disk.bsize < copyBytes + 64 * 1024 * 1024) throw new Error('Insufficient free space for source revision plus64MiB reserve');
+  await requireCopySpace(output, copyBytes, readDiskSpace);
+  await fs.mkdir(path.dirname(output), { recursive: true });
   await fs.mkdir(output);
   const manifest = { version: 3, projectRoot, capturedAt: new Date().toISOString(),
     purpose: 'Accepted source plus explicit owned revisions; no save compatibility claim',
@@ -298,6 +386,51 @@ export function isLiveApplicationImport(id, projectRoot) {
     || clean.startsWith(root + '/vendor/') || clean.startsWith(root + '/docs/') || clean === root + '/index.tsx';
 }
 
+/**
+ * Scope temporary verification cleanup to this one returned server object.
+ * A caller may opt in to a lease; never infer or stop another owner from a port.
+ */
+export function ownSourceCutLifetime(server, lifetimeMs = null) {
+  if (lifetimeMs !== null && (!Number.isSafeInteger(lifetimeMs) || lifetimeMs < 1 || lifetimeMs > 4 * 60 * 60 * 1000)) {
+    throw new Error('Verification lifetime must be 1 through 14400000 ms');
+  }
+  let closing, timer, resolveClosed, rejectClosed;
+  const closed = new Promise((resolve, reject) => { resolveClosed = resolve; rejectClosed = reject; });
+  function close(reason = 'explicit') {
+    if (!closing) {
+      clearTimeout(timer);
+      closing = Promise.resolve().then(() => server.close()).then(
+        () => resolveClosed(reason), error => rejectClosed(error));
+    }
+    return closed;
+  }
+  if (lifetimeMs !== null) timer = setTimeout(() => { void close('deadline').catch(() => {}); }, lifetimeMs);
+  return { close, closed };
+}
+
+const SERVE_CACHE_PREFIX = '.vite-serve-cache-';
+
+async function createSourceCutServeCache(cut) {
+  // The cut has already passed complete verification. The cache is not source
+  // inventory and cannot share its older fixed vite-cache or another serve.
+  const cacheDir = await fs.mkdtemp(path.join(cut, SERVE_CACHE_PREFIX));
+  const owned = await fs.lstat(cacheDir, { bigint: true });
+  return { cacheDir, async cleanup() {
+    let current;
+    try { current = await fs.lstat(cacheDir, { bigint: true }); }
+    catch (error) { if (error.code === 'ENOENT') return; throw error; }
+    // Recursive cleanup is limited to the exact generated child of the
+    // resolved physical cut and refuses replaced directories or junctions.
+    if (!current.isDirectory() || current.isSymbolicLink()
+      || current.dev !== owned.dev || current.ino !== owned.ino
+      || path.dirname(cacheDir) !== cut || !path.basename(cacheDir).startsWith(SERVE_CACHE_PREFIX)
+      || path.resolve(await fs.realpath(cacheDir)) !== path.resolve(cacheDir)) {
+      throw new Error('Verification cache ownership changed; retained it for review');
+    }
+    await fs.rm(cacheDir, { recursive: true, force: true });
+  } };
+}
+
 export async function serveSourceCut(cut, port) {
   cut = await fs.realpath(cut);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('An explicit local verification port is required');
@@ -317,19 +450,36 @@ export async function serveSourceCut(cut, port) {
   const { createServer } = await import('vite');
   // Tailwind's content paths and PostCSS configuration must resolve against the
   // same frozen source, rather than quietly scanning peers' current JSX files.
-  process.chdir(cut);
-  const server = await createServer({
-    configFile: path.join(projectRoot, 'vite.config.ts'),
-    mode: 'verification-no-watch', root: cut, publicDir: path.join(cut, 'public'),
-    cacheDir: path.join(cut, 'vite-cache'),
-    resolve: { alias: { '@/data/spells': path.join(cut, 'public/data/spells'), '@': path.join(cut, 'src') } },
-    plugins: [{ name: 'reject-live-application-source', enforce: 'pre', load(id) {
-      if (isLiveApplicationImport(id, projectRoot)) throw new Error(`Live application import rejected: ${id}`);
-    } }],
-    server: { host: 'localhost', port, strictPort: true, hmr: false, fs: { allow: [projectRoot, cut, ...(publicSource ? [publicSource] : [])] } },
-  });
-  await server.listen();
-  return server;
+  const previous = process.cwd();
+  const cache = await createSourceCutServeCache(cut);
+  let server;
+  try {
+    process.chdir(cut);
+    server = await createServer({
+      configFile: path.join(projectRoot, 'vite.config.ts'),
+      mode: 'verification-no-watch', root: cut, publicDir: path.join(cut, 'public'),
+      cacheDir: cache.cacheDir,
+      resolve: { alias: { '@/data/spells': path.join(cut, 'public/data/spells'), '@': path.join(cut, 'src') } },
+      plugins: [{ name: 'reject-live-application-source', enforce: 'pre', load(id) {
+        if (isLiveApplicationImport(id, projectRoot)) throw new Error(`Live application import rejected: ${id}`);
+      } }],
+      server: { host: 'localhost', port, strictPort: true, hmr: false, fs: { allow: [projectRoot, cut, ...(publicSource ? [publicSource] : [])] } },
+    });
+    const closeVite = server.close.bind(server);
+    let closing;
+    server.close = () => closing ??= (async () => {
+      // If Vite cannot close, it may still be using its cache. Preserve it.
+      await closeVite();
+      await cache.cleanup();
+    })();
+    await server.listen();
+    return server;
+  } catch (error) {
+    try { if (server) await server.close(); else await cache.cleanup(); }
+    catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Verification startup and cleanup failed'); }
+    finally { process.chdir(previous); }
+    throw error;
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -347,9 +497,23 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const manifest = await reviseSourceCut({ base: target, output: portText, replacements: additions.filter(file => file !== '--reuse-public'), reusePublic: additions.includes('--reuse-public'),
       onProgress: progress => console.log(JSON.stringify({ revisingSource: progress })) });
     console.log(JSON.stringify({ cut: path.resolve(portText), files: manifest.files.length, sourceBase: manifest.sourceBase, replacements: manifest.replacements }));
+  } else if (command === 'verify-paths' && target && portText) {
+    console.log(JSON.stringify(await verifySourceCutPaths(target, [portText, ...additions])));
   } else if (command === 'serve' && target) {
+    if (additions.length && (additions.length !== 2 || additions[0] !== '--ttl-ms' || !/^\d+$/.test(additions[1]))) {
+      throw new Error('Use --ttl-ms <positive integer> for a bounded verification session');
+    }
+    const lifetimeMs = additions.length ? Number(additions[1]) : null;
+    if (lifetimeMs !== null && (!Number.isSafeInteger(lifetimeMs) || lifetimeMs < 1 || lifetimeMs > 14400000)) {
+      throw new Error('Verification lifetime must be 1 through 14400000 ms');
+    }
     const server = await serveSourceCut(target, Number(portText));
+    const owner = ownSourceCutLifetime(server, lifetimeMs);
     console.log(`Immutable verification source listening on http://localhost:${Number(portText)}/Aralia/`);
-    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, async () => { await server.close(); process.exit(0); });
-  } else throw new Error('Usage: sourceCut.mjs capture <ignored-cut-directory> | complete <base-cut> <new-cut> [missing-input...] | revise <base-cut> <new-cut> [--reuse-public] <owned-file...> | serve <cut-directory> <port>');
+    const signals = ['SIGINT', 'SIGTERM'].map(signal => [signal, () => { void owner.close(signal); }]);
+    for (const [signal, handler] of signals) process.once(signal, handler);
+    try { await owner.closed; } finally {
+      for (const [signal, handler] of signals) process.removeListener(signal, handler);
+    }
+  } else throw new Error('Usage: sourceCut.mjs capture <ignored-cut-directory> | complete <base-cut> <new-cut> [missing-input...] | revise <base-cut> <new-cut> [--reuse-public] <owned-file...> | verify-paths <cut-directory> <captured-file...> | serve <cut-directory> <port> [--ttl-ms <milliseconds>]');
 }

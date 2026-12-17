@@ -17,9 +17,10 @@
 import { isGenuinePlayInput } from '../services/saveLoad/playActivity';
 import { useEffect, useMemo, useRef } from 'react';
 import type { GameState } from '../types';
-import { ensurePlaySession, publishSaveNotice, recordGenuinePlay } from '../services/saveLoad/playSession';
+import { clearRollingAutosaveNotice, ensurePlaySession, publishSaveNotice, recordGenuinePlay } from '../services/saveLoad/playSession';
 import { GamePhase } from '../types';
 import * as SaveLoadService from '../services/saveLoadService';
+import {isExplicitManualSavePending} from '../services/saveLoad/manualSavePriority';
 
 /**
  * This hook protects an active adventure from refreshes, crashes, and accidental
@@ -57,6 +58,26 @@ const isOpeningGateBlocking = (state: GameState) =>
 const isCombatPhase = (phase: GamePhase) =>
   phase === GamePhase.COMBAT ||
   phase === GamePhase.BATTLE_MAP_DEMO;
+
+/**
+ * Defers periodic snapshot work to a browser idle callback (falling back to a macrotask)
+ * so autosave serialization doesn't spike active 3D gameplay frames.
+ */
+function scheduleIdleWork(pendingCancels: Set<() => void>, fn: () => void): void {
+  let cancel = () => {};
+  const run = () => {
+    pendingCancels.delete(cancel);
+    fn();
+  };
+  if (typeof window.requestIdleCallback === 'function') {
+    const handle = window.requestIdleCallback(run, { timeout: 1000 });
+    cancel = () => window.cancelIdleCallback(handle);
+    pendingCancels.add(cancel);
+    return;
+  }
+  // Environments without requestIdleCallback (e.g. jsdom unit tests) run immediately on tick.
+  fn();
+}
 
 /**
  * Auto-saves the running game to the autosave slot (IndexedDB when available).
@@ -123,7 +144,8 @@ export function useAutoSave(gameState: GameState, enabledOverride?: boolean) {
     activeSaveRef.current = pendingSave;
     try {
       const result = await pendingSave;
-      if (!result.success) publishSaveNotice(result.message ?? 'The automatic save failed. Previous records are preserved.');
+      if (!result.success) publishSaveNotice(result.message ?? 'The automatic save failed. Previous records are preserved.', 'rolling-autosave');
+      else clearRollingAutosaveNotice();
     } finally {
       isSavingRef.current = false;
       if (activeSaveRef.current === pendingSave) activeSaveRef.current = null;
@@ -184,16 +206,27 @@ export function useAutoSave(gameState: GameState, enabledOverride?: boolean) {
     // latestStateRef keep each checkpoint current without restarting the clock.
     // Preserve the old zero-delay first save so an eligibility change before
     // the next task turn can cancel it (for example, leaving play immediately).
+    // Schedule periodic autosaves during browser idle windows so snapshot serialization
+    // doesn't spike active 3D gameplay frames.
+    const pendingIdleCancels = new Set<() => void>();
+
     initialSaveTimerRef.current = window.setTimeout(() => {
       void saveNow();
     }, 0);
     timerRef.current = window.setInterval(() => {
-      void saveNow();
+      // The manual action can already be awaiting storage before its loading
+      // state commits. Only this disposable periodic tick may stand aside:
+      // first, visibility and beforeunload captures still use saveNow directly.
+      scheduleIdleWork(pendingIdleCancels, () => {
+        if (!isExplicitManualSavePending()) void saveNow();
+      });
     }, AUTO_SAVE_THROTTLE_MS);
 
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
       if (initialSaveTimerRef.current) clearTimeout(initialSaveTimerRef.current);
+      pendingIdleCancels.forEach((cancel) => cancel());
+      pendingIdleCancels.clear();
       timerRef.current = null;
       initialSaveTimerRef.current = null;
     };
@@ -211,32 +244,38 @@ export function useAutoSave(gameState: GameState, enabledOverride?: boolean) {
   useEffect(() => {
     if (!eligible) return undefined;
 
+    const pendingIdleCancels = new Set<() => void>();
+
     const timers = SaveLoadService.CHECKPOINT_TIERS.map((tier) =>
       window.setInterval(() => {
-        const state = latestStateRef.current;
-        if (!isGameplayPhase(state.phase) || state.isLoading || isOpeningGateBlocking(state) || !state.party?.length) return;
+        scheduleIdleWork(pendingIdleCancels, () => {
+          const state = latestStateRef.current;
+          if (!isGameplayPhase(state.phase) || state.isLoading || isOpeningGateBlocking(state) || !state.party?.length) return;
 
-        // A slow storage write must not let the same tier overlap itself. Other
-        // tiers remain independent because several recovery horizons can become
-        // due at the same moment.
-        if (checkpointSavingRef.current.has(tier.id)) return;
-        checkpointSavingRef.current.add(tier.id);
+          // A slow storage write must not let the same tier overlap itself. Other
+          // tiers remain independent because several recovery horizons can become
+          // due at the same moment.
+          if (checkpointSavingRef.current.has(tier.id)) return;
+          checkpointSavingRef.current.add(tier.id);
 
-        void SaveLoadService.saveGame(
-          state,
-          tier.slotKey,
-          undefined,
-          { displayName: tier.displayLabel, captureLiveResidents: true },
-        ).then(result => {
-          if (!result.success) publishSaveNotice(result.message ?? 'The recovery checkpoint failed.');
-        }).finally(() => {
-          checkpointSavingRef.current.delete(tier.id);
+          void SaveLoadService.saveGame(
+            state,
+            tier.slotKey,
+            undefined,
+            { displayName: tier.displayLabel, captureLiveResidents: true },
+          ).then(result => {
+            if (!result.success) publishSaveNotice(result.message ?? 'The recovery checkpoint failed.');
+          }).finally(() => {
+            checkpointSavingRef.current.delete(tier.id);
+          });
         });
       }, tier.intervalSeconds * 1000),
     );
 
     return () => {
       timers.forEach((timer) => window.clearInterval(timer));
+      pendingIdleCancels.forEach((cancel) => cancel());
+      pendingIdleCancels.clear();
       checkpointSavingRef.current.clear();
     };
   }, [eligible]);

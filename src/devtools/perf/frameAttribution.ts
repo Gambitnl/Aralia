@@ -21,6 +21,8 @@
  */
 // @dependencies-end
 
+import { resolveTimerWrapperLabel } from './timerWorkProbe';
+
 export type WorkSource = 'operation' | 'event' | 'animation' | 'browser' | 'task';
 type Range = { start: number; end: number };
 type Work = Range & { name: string; kind: 'script' | 'rendering'; source: WorkSource };
@@ -151,11 +153,18 @@ export class FrameAttribution {
     for (const script of entry.scripts ?? []) {
       const start = script.startTime ?? script.executionStart;
       if (start === undefined) continue;
+      const scriptStart = Math.max(entry.startTime, start);
+      const scriptEnd = Math.min(end, start + script.duration);
       const file = (script.sourceURL ?? '').split(/[?#]/)[0].split('/').pop();
-      const name = script.sourceFunctionName === 'performWorkUntilDeadline' || /react-dom|scheduler/i.test(file ?? '')
-        ? 'React updates and scheduling'
-        : [script.invoker ?? script.invokerType ?? 'script',script.sourceFunctionName,file && `in ${file}`].filter(Boolean).join(' ');
-      this.recordWork(name,Math.max(entry.startTime,start),Math.min(end,start+script.duration),'browser');
+      const resolvedTimer = file?.startsWith('timerWorkProbe')
+        ? resolveTimerWrapperLabel(scriptStart, scriptEnd)
+        : null;
+      const name = resolvedTimer
+        ? `${resolvedTimer} (incl. microtasks)`
+        : script.sourceFunctionName === 'performWorkUntilDeadline' || /react-dom|scheduler/i.test(file ?? '')
+          ? 'React updates and scheduling'
+          : [script.invoker ?? script.invokerType ?? 'script', script.sourceFunctionName, file && `in ${file}`].filter(Boolean).join(' ');
+      this.recordWork(name, scriptStart, scriptEnd, 'browser');
     }
     if (entry.styleAndLayoutStart && entry.styleAndLayoutStart > 0) {
       // This is the browser's rendering-phase tail, including style/layout and

@@ -78,6 +78,16 @@ const advanceAction = (seconds: number): AppAction => ({
 });
 
 describe('worldReducer day-boundary transition (time G2)', () => {
+  // Run in a daylight-saving zone as well as UTC. The stored clock is UTC
+  // even when the host repeats a local hour at the autumn transition.
+  it.each([
+    ['2026-10-25T00:59:59.000Z', '2026-10-25T01:00:00.000Z'],
+    ['2026-10-25T01:00:00.000Z', '2026-10-25T01:00:01.000Z'],
+  ])('advances one exact second from %s independently of host time zone', (from, expected) => {
+    const base = createMockGameState({ gameTime: new Date(from) });
+    expect(worldReducer(base, advanceAction(1)).gameTime?.toISOString()).toBe(expected);
+    expect(base.gameTime.toISOString()).toBe(from);
+  });
   it('crosses a game-day boundary when the clock ticks past UTC midnight', () => {
     const baseState = createMockGameState({ gameTime: new Date(DAY_END) });
     const result = worldReducer(baseState, advanceAction(ONE_HOUR));

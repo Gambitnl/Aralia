@@ -53,6 +53,7 @@ import {
   CombatEventClass,
   CombatMessageType,
   getEventRouting,
+  MessageChannel,
   getStatusDiscriminator,
 } from '../../types/combatMessages';
 
@@ -256,6 +257,7 @@ export function deriveEventClass(entry: CombatLogEntry): CombatEventClass {
     // useTurnManager reuses one record type for initialization, turn changes, round
     // transitions and mid-combat joins, so these are still separated by text.
     case 'turn_start': {
+      if (isOpeningInitiativeRoster(entry)) return CombatEventClass.COMBAT_ENTER;
       if (msg.includes('combat begins')) return CombatEventClass.COMBAT_ENTER;
       if (msg.includes('round')) return CombatEventClass.ROUND_START;
       if (msg.includes('joins')) return CombatEventClass.COMBAT_JOIN;
@@ -312,6 +314,10 @@ export function resolveEventClass(
   // its own. With the roster in hand, a plain STATUS_CHANGE becomes BUFF or DEBUFF when the
   // applied status says which it is.
   return refineStatusClass(eventClass, getStatusDiscriminator(resolveStatusKind(entry, characters)));
+}
+
+function isOpeningInitiativeRoster(entry: CombatLogEntry): boolean {
+  return entry.type === 'turn_start' && entry.data?.turnOrder !== undefined;
 }
 
 /**
@@ -516,7 +522,7 @@ function deriveTitle(entry: CombatLogEntry, mapping: MessageMapping): string {
     // "Combat begins! Turn order: A → B → C" → "Combat begins!"
     // "X joins the combat! (Init: 15)" → "X joins the combat!"
     case CombatMessageType.COMBAT_ENTER: {
-      if (entry.message.toLowerCase().includes('combat begins')) return 'Combat begins!';
+      if (isOpeningInitiativeRoster(entry) || entry.message.toLowerCase().includes('combat begins')) return 'Combat begins!';
       return entry.message.split('!')[0] + '!';
     }
     // "Round 3 begins!" → "Round 3"
@@ -599,7 +605,11 @@ export function convertLogEntryToMessage(
     type: mapping.type,
     priority: mapping.priority,
     timestamp: entry.timestamp,
-    channels: mapping.channels,
+    // Initiative has a dedicated strip and the complete roster stays in the
+    // combat log. Don't paint the same full roster over the action toolbar.
+    channels: isOpeningInitiativeRoster(entry)
+      ? mapping.channels.filter(channel => channel !== MessageChannel.NOTIFICATION)
+      : mapping.channels,
     title,
     description: entry.message,  // Full original message preserved as the description.
     sourceEntityId,

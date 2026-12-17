@@ -1,0 +1,668 @@
+<!doctype html>
+<!--
+  LIVE AGORA COLONY - milestone 1 greybox.
+
+  Read-only projection of real Aralia development work, drawn as a top-down
+  cutaway: Tactical Combat rooms on the left, the Agora transit hub on the right.
+  The map is the page. The right rail is deliberately slim: a handoff queue and
+  one inspector, not a card wall.
+
+  Honesty contract: this page fetches nothing. Every status-looking thing is
+  either structural (rooms = stable subsystems) or labelled DEMO (handoff rows).
+  The header badge and the legend both say the live binding is off.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Live Agora Colony | Agora</title>
+  <style>
+    /* A ground-and-lantern palette: this is a place, not a dashboard panel. */
+    :root {
+      color-scheme: dark;
+      --bg: #0c1110;
+      --bg-2: #101715;
+      --surface: #141c1a;
+      --surface-2: #182220;
+      --line: #2a3531;
+      --line-2: #36433e;
+      --text: #e3e9e4;
+      --dim: #8fa09a;
+      --faint: #6b7a75;
+      --cyan: #4fd1c5;
+      --amber: #e5a33d;
+      --mono: ui-monospace, "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+      --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; }
+    body {
+      background:
+        radial-gradient(900px 420px at 12% -10%, #17231f, transparent 60%),
+        radial-gradient(700px 380px at 96% 4%, #1a2422, transparent 62%),
+        var(--bg);
+      color: var(--text);
+      font: 13px/1.5 var(--sans);
+      min-height: 100vh;
+    }
+    a { color: var(--cyan); }
+    :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+
+    /* ---------- Top bar ---------- */
+    .topbar {
+      display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+      padding: 10px 18px;
+      border-bottom: 1px solid var(--line);
+      background: linear-gradient(180deg, rgba(20,29,26,.96), rgba(12,17,16,.96));
+      position: sticky; top: 0; z-index: 20;
+    }
+    .brand {
+      font: 700 13px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase;
+      color: var(--dim); text-decoration: none; padding-right: 14px;
+      border-right: 1px solid var(--line);
+    }
+    .brand:hover { color: var(--cyan); }
+    .titles { min-width: 0; }
+    .titles h1 {
+      margin: 0; font: 700 15px/1.2 var(--mono);
+      letter-spacing: .18em; text-transform: uppercase;
+    }
+    .titles p { margin: 2px 0 0; color: var(--faint); font-size: 11px; letter-spacing: .04em; }
+    .badges { display: flex; gap: 6px; align-items: center; margin-left: auto; flex-wrap: wrap; }
+    .badge {
+      font: 700 10px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase;
+      padding: 4px 7px; border-radius: 4px; border: 1px solid var(--line-2); color: var(--dim);
+      white-space: nowrap;
+    }
+    .badge.mode { color: #cfe9e2; border-color: #3c5a52; background: #16211e; }
+    .badge.demo { color: var(--amber); border-color: #6b4f1e; border-style: dashed; background: #1f1809; }
+    .badge.live[data-status="live"] { color: #8ff7ec; border-color: #3f7f75; background: #0f2320; }
+    .badge.live[data-status="offline"] {
+      color: var(--amber); border-color: #6b4f1e; border-style: dashed; background: #1f1809;
+    }
+    .badge.live[data-status="connecting"] { color: var(--dim); border-style: dotted; }
+    .badge.live[data-status="fixture"] {
+      color: #ffc9e8; border-color: #7a3560; border-style: dashed; background: #241220;
+    }
+    .topnav { display: flex; gap: 14px; font-size: 12px; }
+    .topnav a { color: var(--dim); text-decoration: none; }
+    .topnav a:hover { color: var(--text); }
+
+    /* ---------- Shell ---------- */
+    .shell {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 302px;
+      gap: 16px;
+      padding: 12px 18px 24px;
+      align-items: start;
+      max-width: 1560px;
+      margin: 0 auto;
+    }
+    .mode-line {
+      grid-column: 1 / -1;
+      margin: 0;
+      padding: 6px 10px;
+      border: 1px dashed #3a4a44;
+      border-radius: 5px;
+      color: var(--dim);
+      font-size: 11.5px;
+      background: rgba(22, 33, 29, .5);
+    }
+    .mode-line b { color: #cfe9e2; font-weight: 600; }
+
+    /* ---------- Plates ---------- */
+    .world { min-width: 0; }
+    .plates { display: flex; gap: 14px; align-items: flex-start; justify-content: center; }
+    .plate { min-width: 0; }
+    /* Widths follow the tile columns (34:20) so both plates keep ONE tile scale:
+       a 3-tile pad is the same size on both maps. */
+    .plate[data-plate="tactical"] { flex: 34 1 0; }
+    .plate[data-plate="hub"] { flex: 20 1 0; }
+    /* The two new plates are square, so cap them by the available height
+       instead of letting a wide pane stretch them past the viewport. */
+    .plate[data-plate="world"], .plate[data-plate="creator"] {
+      flex: 0 1 auto;
+      width: min(100%, calc(100vh - 300px));
+    }
+    .plate-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+    .plate-head h2 {
+      margin: 0; font: 700 11.5px/1 var(--mono);
+      letter-spacing: .14em; text-transform: uppercase; color: #d6e3dd;
+    }
+    .plate-tag { font: 10px/1 var(--mono); color: var(--faint); letter-spacing: .08em; }
+    .plate-count { font: 10px/1 var(--mono); color: var(--faint); margin-left: auto; }
+
+    /* The stage is the actual map: tiles, walls, pad. Overlay children are
+       percentage-anchored to the same tile grid. */
+    .plate-stage {
+      position: relative;
+      width: 100%;
+      border: 1px solid var(--line-2);
+      border-radius: 6px;
+      overflow: hidden;
+      background: #101614;
+      box-shadow: 0 14px 32px rgba(0, 0, 0, .38), inset 0 0 0 1px rgba(255, 255, 255, .02);
+    }
+    .plate-canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
+    .overlay { position: absolute; inset: 0; }
+
+    /* Building tags sit on the top wall like a carved sign. */
+    .building-tag {
+      position: absolute;
+      left: var(--tag-left);
+      transform: translate(2px, calc(-100% - 4px));
+      display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
+      padding: 2px 6px;
+      border-left: 3px solid var(--accent);
+      background: rgba(9, 14, 13, .9);
+      border-radius: 0 3px 3px 0;
+      pointer-events: none;
+      max-width: 48%;
+    }
+    /* A tag whose text would run past the plate edge hangs from the building's
+       right corner instead of being clipped. The name never shrinks or wraps;
+       only the secondary line wraps onto a second row. */
+    .building-tag.is-right {
+      left: auto;
+      right: var(--tag-right);
+      transform: translate(-2px, calc(-100% - 4px));
+      border-left: 0;
+      border-right: 3px solid var(--accent);
+      border-radius: 3px 0 0 3px;
+      justify-content: flex-end;
+      text-align: right;
+    }
+    .building-tag strong {
+      font: 700 10px/1.4 var(--mono); letter-spacing: .1em;
+      text-transform: uppercase; white-space: nowrap;
+    }
+    .building-tag span { font: 9.5px/1.4 var(--mono); color: var(--faint); white-space: normal; }
+
+    .room {
+      position: absolute;
+      display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start;
+      gap: 1px;
+      padding: 4px 5px;
+      margin: 0;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 3px;
+      cursor: pointer;
+      text-align: left;
+      color: inherit;
+      font: inherit;
+      transition: background .12s ease, box-shadow .12s ease;
+    }
+    .room:hover { background: rgba(127, 245, 232, .07); border-color: rgba(127, 245, 232, .35); }
+    .room[aria-pressed="true"] {
+      background: rgba(79, 209, 197, .1);
+      box-shadow: inset 0 0 0 2px var(--accent, var(--cyan));
+    }
+    .room-name {
+      font: 700 11px/1.25 var(--mono);
+      letter-spacing: .02em;
+      color: #e8f0ec;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, .9), 0 0 8px rgba(0, 0, 0, .6);
+      pointer-events: none;
+    }
+    .room-files { font: 9px/1.2 var(--mono); color: #9db0a9; text-shadow: 0 1px 2px #000; pointer-events: none; }
+
+    /* The pad label is pinned under the pad, not over the sigil. */
+    .pad-tag {
+      position: absolute;
+      transform: translate(-50%, 3px);
+      padding: 2px 6px;
+      border: 1px solid rgba(79, 209, 197, .55);
+      border-radius: 3px;
+      background: rgba(7, 20, 19, .9);
+      color: #8ff7ec;
+      font: 700 9px/1.3 var(--mono);
+      letter-spacing: .12em;
+      white-space: nowrap;
+            pointer-events: none;
+    }
+    .pad-tag[data-align="left"] { transform: translate(0, 3px); }
+
+    .exit-tag {
+      position: absolute;
+      transform: translate(-100%, 0);
+      padding: 2px 6px;
+      border: 1px dashed rgba(79, 209, 197, .45);
+      border-radius: 3px;
+      background: rgba(7, 20, 19, .88);
+      color: #8ff7ec;
+      font: 9px/1.3 var(--mono);
+      white-space: nowrap;
+      pointer-events: none;
+    }
+    .plate-caption { margin: 6px 0 0; color: var(--faint); font-size: 11px; line-height: 1.4; }
+
+    /* ---------- Replay bar ---------- */
+    .replay-bar {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      margin: 0 0 10px; padding: 6px 10px;
+      border: 1px dashed #3a5a54; border-radius: 5px;
+      background: rgba(14, 26, 24, .72);
+      font-size: 11.5px; color: var(--dim);
+    }
+    .replay-chip {
+      font: 700 9px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase;
+      color: var(--dim); border: 1px solid var(--line-2); border-radius: 3px; padding: 3px 5px;
+      background: #141d1b; white-space: nowrap;
+    }
+    /* The bar chip names the mode the map is actually in. */
+    .replay-chip[data-mode="live"] { color: #8ff7ec; border-color: #3c5a52; background: #16211e; }
+    .replay-chip[data-mode="fixture"] {
+      color: #ffc9e8; border-color: #7a3560; border-style: dashed; background: #241220;
+    }
+    .replay-chip[data-mode="live claim"] {
+      color: #ffe8b0; border-color: #7a5a1d; background: #221a08;
+    }
+    .replay-chip[data-mode="demo"] { color: var(--amber); border-color: #6b4f1e; background: #1f1809; }
+    .replay-chip[data-mode="recorded"] { color: #c9b6ff; border-color: #4a3c72; background: #1a1626; }
+    .replay-chip[data-mode="offline"] {
+      color: var(--amber); border-color: #6b4f1e; border-style: dashed; background: #1f1809;
+    }
+    .replay-chip[data-mode="connecting"] { color: var(--dim); border-style: dotted; }
+    /* Served by a static host: never live, and it says which daemon state it sees. */
+    .replay-chip[data-mode="static"] {
+      color: #ffd9a0; border-color: #7a5a1d; border-style: dashed; background: #221a08;
+    }
+    .replay-bar b { color: #dbe7e1; font-weight: 600; }
+
+    /* ---------- Work rail ---------- */
+    .work {
+      position: sticky; top: 62px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: linear-gradient(180deg, rgba(21,30,27,.96), rgba(15,22,20,.96));
+      padding: 12px;
+      max-height: calc(100vh - 78px);
+      overflow: auto;
+    }
+    .work-head { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
+    .work-head h2 {
+      margin: 0; font: 700 12px/1 var(--mono);
+      letter-spacing: .16em; text-transform: uppercase;
+    }
+    .work-sub { margin: 4px 0 10px; color: var(--faint); font-size: 10.5px; }
+    .chip.live-chip {
+      font: 700 8.5px/1 var(--mono); letter-spacing: .1em;
+      color: #8ff7ec; border: 1px solid #3c5a52; border-radius: 3px; padding: 3px 4px;
+      background: #16211e;
+    }
+    .chip.live-chip[data-status="offline"] {
+      color: var(--amber); border-color: #6b4f1e; border-style: dashed; background: #1f1809;
+    }
+    .chip.live-chip[data-status="connecting"] { color: var(--dim); border-style: dotted; }
+    .chip.live-chip[data-status="static"] {
+      color: #ffd9a0; border-color: #7a5a1d; border-style: dashed; background: #221a08;
+    }
+    .chip.live-chip[data-status="fixture"] { color: #ffc9e8; border-color: #7a3560; border-style: dashed; background: #241220; }
+    /* A claim observed this session, highlighted without moving anything. */
+    .live-row[data-observed="true"] {
+      border-color: #7a5a1d;
+      background: linear-gradient(180deg, rgba(48,38,14,.55), rgba(24,21,12,.55));
+    }
+    .live-row[data-observed="true"] .state-chip { box-shadow: 0 0 0 1px #7a5a1d; }
+
+    /* ---------- Live work rows ---------- */
+    .live-row {
+      margin: 0 0 7px; padding: 7px 8px;
+      border: 1px solid var(--line); border-radius: 5px;
+      background: #15201d;
+    }
+    .live-row[data-state="in-progress"] { border-left: 3px solid #58c78a; }
+    .live-row[data-state="claimed"] { border-left: 3px solid #c9a4f0; }
+    .live-row[data-state="stale"] { border-left: 3px solid var(--amber); }
+    .live-row[data-state="blocked"] { border-left: 3px solid #e2564a; }
+    .live-row[data-state="waiting"] { border-left: 3px solid #6aa9ff; }
+    .live-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .live-id {
+      font: 700 10px/1 var(--mono); color: #9fd7cd; text-decoration: none;
+      border-bottom: 1px dotted #3f5f59;
+    }
+    .live-id:hover { color: #d6fff8; }
+    .live-age { margin-left: auto; font: 9.5px/1 var(--mono); color: var(--faint); }
+    .live-title { margin: 5px 0 0; font-size: 11.5px; line-height: 1.35; font-weight: 600; color: #dce7e1; }
+    .live-where { margin: 4px 0 0; font: 10px/1.4 var(--mono); color: #a9bab3; }
+    .live-why { margin: 3px 0 0; font-size: 10px; line-height: 1.4; color: var(--faint); }
+    .live-pick {
+      margin-top: 6px; padding: 4px 7px; cursor: pointer;
+      border: 1px solid var(--line-2); border-radius: 3px; background: #182523; color: #cfe9e2;
+      font: 700 9px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase;
+    }
+    .live-pick:hover { border-color: #4f8f85; background: #1d2c29; }
+    .counts {
+      margin: 2px 0 0; padding: 6px 8px; border-radius: 4px;
+      background: #101917; color: var(--faint); font: 9.5px/1.5 var(--mono);
+    }
+
+    .state-chip {
+      font: 700 8.5px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase;
+      padding: 3px 5px; border-radius: 3px; border: 1px solid var(--line-2);
+      color: var(--c, var(--dim)); border-color: color-mix(in srgb, var(--c, #888) 55%, transparent);
+      background: color-mix(in srgb, var(--c, #888) 12%, #0f1614);
+    }
+    .state-chip[data-state="in-progress"] { --c: #58c78a; }
+    .state-chip[data-state="claimed"] { --c: #c9a4f0; }
+    .state-chip[data-state="stale"] { --c: #e5a33d; }
+    .state-chip[data-state="blocked"] { --c: #e2564a; }
+    .state-chip[data-state="waiting"] { --c: #6aa9ff; }
+
+    .live-claims { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+    .live-claims li {
+      border: 1px solid var(--line); border-radius: 4px; padding: 5px 6px; background: #101917;
+      font-size: 10.5px; line-height: 1.4; color: #c3d0ca;
+    }
+
+    /* ---------- Recorded handoffs ---------- */
+    .recorded { border-top: 1px dashed #3a4a44; margin-top: 12px; padding-top: 8px; }
+    .rec-head { display: flex; align-items: baseline; gap: 6px; }
+    .rec-head h3 {
+      margin: 0; font: 700 9.5px/1 var(--mono); letter-spacing: .12em;
+      text-transform: uppercase; color: var(--faint);
+    }
+    .rec-note { margin: 4px 0 6px; font-size: 10px; line-height: 1.4; color: var(--faint); }
+    .rec-row {
+      border: 1px solid var(--line); border-radius: 4px; padding: 5px 6px; margin-bottom: 5px;
+      background: #121a18;
+    }
+    .rec-row code { font: 10px/1.4 var(--mono); color: #cbb98f; }
+    .rec-steps { margin: 3px 0 4px; font: 9.5px/1.4 var(--mono); color: var(--dim); }
+    .rec-trace {
+      padding: 3px 6px; cursor: pointer; border-radius: 3px;
+      border: 1px solid #6b4f1e; background: #1f1809; color: var(--amber);
+      font: 700 9px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase;
+    }
+
+    /* Numbered stop chips for a recorded handoff, anchored like room labels. */
+    .recorded-stop {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      width: 18px; height: 18px; border-radius: 50%;
+      display: flex; align-items: center; justify-content: center;
+      font: 700 10px/1 var(--mono);
+      color: #1c1405; background: var(--amber); border: 1px solid #2a1d08;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, .5);
+      pointer-events: none; opacity: .55;
+    }
+    .recorded-stop[data-active="true"] { opacity: 1; box-shadow: 0 0 0 3px rgba(229, 163, 61, .28); }
+    .recorded-stop[data-off="true"] { opacity: .18; }
+    .dot {
+      width: 7px; height: 7px; border-radius: 50%;
+      background: var(--c, var(--faint)); flex: 0 0 auto;
+      box-shadow: 0 0 5px color-mix(in srgb, var(--c, #888) 60%, transparent);
+    }
+    .dot.dashed { background: transparent; border: 1px dashed var(--c); }
+
+    .replay-panel { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; }
+    .replay-head { display: flex; align-items: center; gap: 6px; }
+    .replay-head h2 { margin: 0; font: 700 12px/1 var(--mono); letter-spacing: .16em; text-transform: uppercase; }
+    .replay-head .replay-chip { margin-left: auto; }
+    .replay-route { margin: 5px 0 8px; font: 10px/1.4 var(--mono); color: var(--dim); }
+    .replay-go {
+      width: 100%; padding: 7px 9px; border-radius: 5px; cursor: pointer;
+      border: 1px solid #3c5a52; background: #17302c; color: #cdf6ef;
+      font: 700 10.5px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase;
+    }
+    .replay-go:hover { background: #1c3b36; border-color: #4f8f85; }
+    .replay-go[data-running="true"] { border-style: dashed; color: var(--dim); background: #142523; }
+    .replay-status { margin: 8px 0 0; font-size: 11px; line-height: 1.45; color: #c3d0ca; min-height: 30px; }
+
+    /* The inspector sits directly under the live counts: on the world map it is
+       the primary reading, not a panel to scroll for. */
+    .inspector { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; }
+    .inspector h2 { margin: 0 0 2px; font: 700 13px/1.3 var(--sans); }
+    .inspector h3 {
+      margin: 12px 0 4px; font: 700 9.5px/1 var(--mono);
+      letter-spacing: .12em; text-transform: uppercase; color: var(--faint);
+    }
+    .crumb { margin: 0 0 8px; color: var(--faint); font: 10px/1.35 var(--mono); }
+    .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 8px 0; }
+    .facts div { border: 1px solid var(--line); border-radius: 4px; padding: 5px 7px; background: #121a18; }
+    .facts span { display: block; color: var(--faint); font: 9px/1.4 var(--mono); text-transform: uppercase; letter-spacing: .08em; }
+    .facts strong { display: block; font-size: 11px; font-weight: 600; }
+    .room-note { margin: 6px 0 0; font-size: 11.5px; color: #c3d0ca; line-height: 1.45; }
+    .files { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+    .files li {
+      border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px;
+      background: #0f1614;
+    }
+    .files code { font: 10px/1.4 var(--mono); color: #9fd7cd; overflow-wrap: anywhere; }
+    .caveat {
+      margin: 10px 0 0; padding: 6px 8px; border-left: 3px solid #6b4f1e;
+      background: rgba(229, 163, 61, .06); color: #c9b48f; font-size: 10.5px; line-height: 1.45;
+    }
+    .muted { color: var(--faint); font-size: 11px; }
+
+    .legend { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 10px; }
+    .legend h2 { margin: 0 0 4px; font: 700 9.5px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--faint); }
+    .legend-row { display: flex; align-items: center; gap: 7px; padding: 3px 0; font-size: 11px; color: #c2cfc9; }
+    .legend-row em { margin-left: auto; font: 9px/1 var(--mono); color: var(--faint); font-style: normal; letter-spacing: .06em; }
+
+    .provenance {
+      border-top: 1px solid var(--line); margin-top: 14px; padding-top: 8px;
+      color: var(--faint); font: 9.5px/1.5 var(--mono);
+    }
+    .provenance b { color: var(--dim); font-weight: 600; }
+
+    /* ---------- Macro world map ---------- */
+    .world-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 0 0 8px; }
+    .world-head h2 { margin: 0; font: 700 12px/1 var(--mono); letter-spacing: .16em; text-transform: uppercase; }
+    .world-stage {
+      position: relative;
+      /* Keep the 46:30 stage short enough that its caption and legend stay on screen. */
+      width: min(100%, calc((100vh - 260px) * 46 / 30));
+      border: 1px solid var(--line-2); border-radius: 6px; overflow: hidden;
+      background: #0c1a20;
+      box-shadow: 0 14px 32px rgba(0, 0, 0, .42), inset 0 0 0 1px rgba(255, 255, 255, .02);
+    }
+    .world-canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
+
+    /* A region tag is a carved sign on the province, not a card in a list. */
+    .region {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      display: grid; gap: 1px;
+      padding: 4px 7px;
+      max-width: 210px;
+      background: rgba(9, 14, 13, .84);
+      border: 1px solid var(--line-2);
+      border-left: 3px solid var(--accent);
+      border-radius: 4px;
+      color: var(--text);
+      text-align: left; cursor: pointer;
+      font: inherit;
+      transition: background .12s ease, box-shadow .12s ease;
+    }
+    .region strong { font: 700 10.5px/1.2 var(--mono); letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
+    .region span { font: 9px/1.3 var(--mono); color: var(--faint); white-space: nowrap; }
+    .region:hover { background: rgba(22, 34, 30, .96); border-color: var(--accent); }
+    .region[aria-pressed="true"] {
+      background: rgba(26, 40, 36, .97);
+      box-shadow: 0 0 0 2px var(--accent), 0 8px 20px rgba(0, 0, 0, .4);
+    }
+    .region.is-hub { border-style: dashed; border-left: 3px dashed var(--accent); }
+    .region.is-hub strong { color: #8ff7ec; }
+
+    /* Roads are numbered and clickable: the chip is the way into the evidence. */
+    .road-chip {
+      position: absolute; transform: translate(-50%, -50%);
+      min-width: 24px; height: 19px; padding: 0 4px;
+      border: 1px dashed #8a7448; border-radius: 4px;
+      background: rgba(12, 18, 15, .95); color: #dfcaa0;
+      font: 700 9px/1 var(--mono); letter-spacing: .04em;
+      cursor: pointer;
+    }
+    .road-chip:hover { border-color: var(--amber); color: #ffe8b0; }
+    .road-chip[aria-pressed="true"] {
+      border-style: solid; color: #ffe8b0; box-shadow: 0 0 0 2px rgba(229, 163, 61, .45);
+    }
+
+    .world-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0 0; color: var(--faint); font-size: 10.5px; }
+    .world-legend div { display: flex; align-items: center; gap: 6px; }
+    .world-legend .swatch { width: 14px; height: 0; border-top: 2px solid var(--c, #6b7a75); }
+    .world-legend .swatch.is-hollow { border-top: 1px dashed #8a7448; }
+    .world-legend .swatch.is-road { border-top: 2px solid #a98f63; }
+
+    /* The map admits what it leaves out. Closed by default so it never competes
+       with the province; open, it names each missing domain and its doc. */
+    .world-unmapped { margin: 7px 0 0; color: var(--faint); font-size: 10.5px; line-height: 1.5; }
+    .world-unmapped summary { cursor: pointer; color: #9aaba4; letter-spacing: .02em; }
+    .world-unmapped ul { margin: 5px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+    .world-unmapped li { padding: 4px 6px; border: 1px dashed #333f3b; border-radius: 4px; background: rgba(13, 20, 18, .6); }
+    .world-unmapped b { color: #c2cfc9; font-weight: 600; }
+    .world-unmapped code { display: block; margin-top: 2px; font: 9px/1.4 var(--mono); color: #8fb8ae; overflow-wrap: anywhere; }
+
+    .interiors-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 10px; }
+    .interiors-head h2 { margin: 0; font: 700 11.5px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: #d6e3dd; }
+    .back-world {
+      padding: 5px 9px; border-radius: 4px; cursor: pointer;
+      border: 1px solid #3c5a52; background: #17302c; color: #cdf6ef;
+      font: 700 9.5px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase;
+    }
+    .back-world:hover { background: #1c3b36; border-color: #4f8f85; }
+
+    .owns { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+    .owns li {
+      border: 1px solid var(--line); border-radius: 4px; padding: 5px 7px;
+      background: #0f1614; color: #c3d0ca; font-size: 10.5px; line-height: 1.4;
+    }
+    .road-read { margin: 0 0 6px; font-size: 12px; line-height: 1.45; color: #dce7e1; }
+    .evidence { border: 1px solid #3a4a44; border-radius: 5px; padding: 6px 8px; background: #0d1513; }
+    .evidence code { display: block; font: 10px/1.4 var(--mono); color: #9fd7cd; overflow-wrap: anywhere; }
+    .evidence pre {
+      margin: 4px 0 3px; padding: 5px 6px; border-radius: 3px; background: #111a17;
+      color: #e0d4b4; font: 9.5px/1.4 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+    .evidence span { font: 9.5px/1.4 var(--mono); color: var(--faint); }
+    .evidence b { color: #c9b6ff; font-weight: 600; }
+    .open-interiors {
+      width: 100%; margin-top: 10px; padding: 7px 9px; border-radius: 5px; cursor: pointer;
+      border: 1px solid #3c5a52; background: #17302c; color: #cdf6ef;
+      font: 700 10px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase;
+    }
+    .open-interiors:hover { background: #1c3b36; border-color: #4f8f85; }
+
+    #world-view[hidden], #interiors-view[hidden] { display: none; }
+
+    @media (max-width: 1180px) {
+      .shell { grid-template-columns: minmax(0, 1fr); }
+      .work { position: static; max-height: none; }
+    }
+    /* Narrow desktop pane: smaller province signs and chips so R# anchors and
+       labels keep their own space instead of overlapping. */
+    @media (max-width: 1320px) {
+      .region { max-width: 172px; padding: 3px 6px; }
+      .region strong { font-size: 9.5px; letter-spacing: .05em; }
+      .region span { font-size: 8px; }
+      .road-chip { min-width: 21px; height: 17px; padding: 0 3px; font-size: 8px; }
+    }
+    /* Very narrow desktop pane (the requested 700-750px proof): shrink the
+       signs again so the ninth label and R6 keep their own space. */
+    @media (max-width: 780px) {
+      .region { max-width: 150px; padding: 3px 5px; }
+      .region strong { font-size: 9px; letter-spacing: .02em; }
+      .region span { font-size: 7.5px; }
+      .road-chip { min-width: 19px; height: 16px; font-size: 7.5px; }
+    }
+    @media (max-width: 860px) {
+      .plates { flex-direction: column; }
+      .plate[data-plate] { flex: 1 1 auto; width: 100%; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .room, .handoff { transition: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">Agora</a>
+    <div class="titles">
+      <h1>Live Agora Colony</h1>
+      <p>Aralia · architecture domains · four explorable interiors</p>
+    </div>
+    <div class="badges">
+      <span class="badge mode" id="mode-badge">MILESTONE 4 · READ-ONLY</span>
+      <span class="badge live" id="live-badge" data-status="connecting">CONNECTING</span>
+    </div>
+    <nav class="topnav" aria-label="Agora surfaces">
+      <a href="/">Board</a>
+      <a href="/dashboard/workflow.html">Workflow</a>
+    </nav>
+  </header>
+
+  <main class="shell">
+    <p class="mode-line" id="mode-line" role="status">
+      Nine regions from docs/architecture/domains and src. Roads are one recorded source line each; World Exploration, Character Creation, Tactical Combat and Time &amp; World Events have interior plans.
+    </p>
+
+    <section class="world" aria-label="Colony maps">
+      <div class="replay-bar">
+        <span class="replay-chip" data-mode="live">Live</span>
+        <span id="replay-bar-text">Waiting for a snapshot from the Agora feed</span>
+      </div>
+      <div id="world-view">
+        <div class="world-head">
+          <h2 id="world-title">Aralia</h2>
+          <span class="plate-tag" id="world-tag">REPOSITORY ATLAS</span>
+          <span class="plate-count" id="world-count"></span>
+        </div>
+        <div class="world-stage" id="world-stage" style="aspect-ratio: 46 / 30"></div>
+        <p class="plate-caption" id="world-caption"></p>
+        <div class="world-legend" id="world-legend"></div>
+        <div class="world-unmapped" id="world-unmapped"></div>
+      </div>
+
+      <div id="interiors-view" hidden>
+        <div class="interiors-head">
+          <button type="button" class="back-world" id="back-world">← World map</button>
+          <h2 id="interiors-title">Tactical Combat · interiors</h2>
+          <span class="plate-tag" id="interiors-subtitle">movement · initiative · reactions</span>
+        </div>
+        <div class="plates" id="plates"></div>
+      </div>
+    </section>
+
+    <aside class="work" aria-label="Work panel">
+      <div class="work-head">
+        <h2>Live work</h2>
+        <span class="chip live-chip" id="live-chip">LIVE</span>
+      </div>
+      <p class="work-sub">
+        Reads <code>/tasks</code>, <code>/agents</code>, <code>/locks</code> and <code>/events</code>.
+        <br><span id="live-age">no snapshot yet</span>
+      </p>
+      <div id="live-rows"></div>
+      <p class="counts" id="live-counts"></p>
+      <div class="inspector" id="inspector" aria-live="polite"></div>
+      <div class="replay-panel">
+        <div class="replay-head">
+          <h2>Demo replay</h2>
+          <span class="replay-chip" data-mode="demo">Demo</span>
+        </div>
+        <p class="replay-route">Demo: Intake Desk → Pad Hall → sending pad → receiving pad → Step Planner</p>
+        <button type="button" class="replay-go" id="replay-go" data-running="false">Play demo handoff</button>
+        <p class="replay-status" id="replay-status">Opt-in demonstration. Nothing here reads or changes the board.</p>
+        <div class="recorded" id="recorded"></div>
+      </div>
+      <div class="legend" id="legend"></div>
+      <footer class="provenance">
+        <div>Packet <b id="packet-id">–</b> · campaign <b>agora-3122</b></div>
+        <div>Read-only projection · no Agora writes · milestone 6</div>
+      </footer>
+    </aside>
+  </main>
+
+  <!-- Relative on purpose: the daemon serves /dashboard/colony.html AND the
+       checkout's static host serves /tools/agora/dashboard/colony.html, so an
+       absolute /dashboard/ path would 404 the whole page on that copy. -->
+  <script type="module" src="colony.mjs"></script>
+  <noscript>
+    <p class="muted" style="padding:0 18px 24px">
+      The colony is drawn from tools/agora/dashboard/colony-data.mjs, which is plain data a reader can open without JavaScript.
+    </p>
+  </noscript>
+</body>
+</html>

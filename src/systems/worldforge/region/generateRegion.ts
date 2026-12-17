@@ -99,11 +99,11 @@
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
- * SHARED UTILITY: Multiple systems rely on these exports.
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 28/10/2026, 11:26:15
- * Dependents: components/DesignPreview/steps/sidebyside/sideBySideTerrainJob.ts, components/Worldforge/AtlasDemo.tsx, systems/worldforge/bridge/legacySubmapBridge.ts, systems/worldforge/bridge/seamProbe.ts, systems/worldforge/leaf3d/atlasGroundRestore.ts, systems/worldforge/travel/localGroundJourney.ts
- * Imports: 16 files
+ * Last Sync: 14/12/2026, 00:29:06
+ * Dependents: components/DesignPreview/steps/sidebyside/sideBySideTerrainJob.ts, systems/worldforge/bridge/seamProbe.ts, systems/worldforge/region/terrainSource.ts
+ * Imports: 18 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -144,7 +144,7 @@ import { makeAtlasNaturalHeight } from './regionTerrainField';
 // its shared math directly, avoiding the former reverse import cycle.
 export { computeIdwRadiusFt, makeMountainRidgeField } from './regionTerrainField';
 import { buildWindowComposite, type CompositeHeightField } from './regionCompositeField';
-import { normalizedFromFt, riverGradeFt, valleyCutWeight, valleyReachFt, valleyTargetFt, VALLEY_REACH_CAP_FT, VALLEY_SIDE_SLOPE } from './riverValley';
+import { FLOODPLAIN_WIDTHS, normalizedFromFt, riverGradeFt, valleyCutWeight, valleyReachFt, valleyTargetFt, VALLEY_REACH_CAP_FT, VALLEY_SIDE_SLOPE } from './riverValley';
 import { bakeAtlasErosion, type AtlasErosionField } from '../erosion/atlasErosionBake';
 import {
   buildRiverAttractors,
@@ -329,6 +329,8 @@ export interface GenerateRegionOptions {
   /** Survey windows have no settlement at their camera center. Existing entry
    * callers keep the original dry-land guarantee unless they explicitly opt out. */
   applySettlementFloor?: boolean;
+  /** Retained sources 2 and 4 averaged the carved valley back into the town. */
+  legacyTownGrading?: boolean;
 }
 
 /**
@@ -482,6 +484,10 @@ export function generateRegion(
   // GG-582: each river's full course and the distance a road keeps from it,
   // filled by the river pass and read by the road pass below.
   const roadReaches: RoadRiverReach[] = [];
+  // Track river influence while the full course is in hand. A clipped town
+  // centerline would miss the floodplain just outside the settlement.
+  const valleyProtection = opts.world && !opts.legacyTownGrading && pack.rivers?.length
+    ? new Float32Array(heightfield.samples.length) : undefined;
   const rivers = generateRiverBanks(
     pack.rivers ?? [],
     {
@@ -507,6 +513,7 @@ export function generateRegion(
     riverAttractors,
     courseGround,
     roadReaches,
+    valleyProtection,
   );
 
   // ── Town sites + roads (C2) ─────────────────────────────────────────
@@ -522,6 +529,7 @@ export function generateRegion(
     bounds,
     heightfield,
     roadReaches,
+    valleyProtection,
   );
   // Crossings are Region facts, not renderer guesses. Derive them only after
   // both independently generated source networks have their final smoothed,
@@ -548,6 +556,7 @@ export function generateRegion(
     layer: 'region',
     schemaVersion: WORLDFORGE_SCHEMA_VERSION,
     seedPath: regionPath,
+    ...(opts.legacyTownGrading ? {} : { terrainSourceRevision: 5 as const }),
     bounds,
     heightfield,
     rivers,
@@ -855,6 +864,7 @@ function generateRiverBanks(
   riverAttractors: Map<number, RiverAttractor[]>,
   courseGround: { key: object; scope: string; ftAt: (x: Feet, y: Feet) => number },
   roadReaches: RoadRiverReach[] = [],
+  valleyProtection?: Float32Array,
 ): RegionRiverBank[] {
   const banks: RegionRiverBank[] = [];
   let grades = riverGradeCache.get(courseGround.key);
@@ -955,6 +965,7 @@ function generateRiverBanks(
       grade,
       heightfield,
       bounds,
+      valleyProtection,
     );
   }
 
@@ -982,6 +993,7 @@ function carveRiverChannel(
   floodFtAt: ArrayLike<number>,
   heightfield: RegionHeightfield,
   bounds: BoundsFt,
+  valleyProtection?: Float32Array,
 ): void {
   // THE DEPTH FOLLOWS THE RIVER (2026-10-27, agora-257c). A fixed 0.04
   // normalized cut is 80 ft (24 m) in the lowlands: in 3D every river ran at
@@ -1109,6 +1121,15 @@ function carveRiverChannel(
           cutFt = Math.max(cutFt, s.depth * falloff);
         }
         const target = valleyTargetFt(dist, s.floodA + (s.floodB - s.floodA) * t, s.half, s.core, s.depth, s.width);
+        if (valleyProtection) {
+          // Leave both the channel and the full floodplain alone, including
+          // naturally low shelves where no cut was needed. Ease town grading
+          // back in over two terrain intervals on the valley sides. At a
+          // confluence the nearer bank wins regardless of river order.
+          const side = dist - s.half - FLOODPLAIN_WIDTHS * s.width;
+          const u = Math.max(0, Math.min(1, side / (2 * heightfield.resolutionFt)));
+          valleyProtection[idx] = Math.max(valleyProtection[idx], 1 - u * u * (3 - 2 * u));
+        }
         if (target >= groundFt) continue;
         const w = valleyCutWeight(Math.max(0, dist - s.half), s.reach, s.capped);
         valleyFt = Math.min(valleyFt, groundFt - w * (groundFt - target));
@@ -1136,6 +1157,7 @@ function generateCivData(
   bounds: BoundsFt,
   heightfield: RegionHeightfield,
   roadReaches: readonly RoadRiverReach[] = [],
+  valleyProtection?: Float32Array,
 ): { townSites: RegionTownSite[]; roads: RegionRoad[] } {
   // Atlas-only mode: no civilization data
   if (!world || !world.pack.burgs || !world.pack.routes || !cellBurg) {
@@ -1265,7 +1287,7 @@ function generateCivData(
   }
 
   // ── Heightfield interaction: flatten gently under town envelopes ───────
-  flattenUnderTowns(townSites, heightfield, bounds);
+  flattenUnderTowns(townSites, heightfield, bounds, valleyProtection);
 
   return { townSites, roads };
 }
@@ -1508,6 +1530,7 @@ function flattenUnderTowns(
   townSites: RegionTownSite[],
   heightfield: RegionHeightfield,
   bounds: BoundsFt,
+  valleyProtection?: Float32Array,
 ): void {
   const { width, height, resolutionFt, samples } = heightfield;
   const FLATTEN_STRENGTH = 0.5; // blend toward mean (0=no flatten, 1=full flatten)
@@ -1538,7 +1561,7 @@ function flattenUnderTowns(
     for (let r = row0; r <= row1; r++) {
       for (let c = col0; c <= col1; c++) {
         const idx = r * width + c;
-        samples[idx] = samples[idx] + (mean - samples[idx]) * FLATTEN_STRENGTH;
+        samples[idx] = samples[idx] + (mean - samples[idx]) * FLATTEN_STRENGTH * (1 - (valleyProtection?.[idx] ?? 0));
       }
     }
   }

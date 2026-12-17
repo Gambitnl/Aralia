@@ -95,8 +95,9 @@ export function installRenderWorkProbe(renderer: object, enabled: () => boolean,
           } catch { /* Diagnostic context cannot hide a submission or native error. */ }
         }
         name += scene?.overrideMaterial?.isShadowNodeMaterial ? ' [shadow]' : '';
-        // An unnamed explosion cannot make the diagnostics grow without bound.
-        const key = rows.has(name) || rows.size < 96 ? name : 'other object submissions';
+        // An unnamed explosion cannot make the diagnostics grow without bound, but
+        // keep enough slots (256) so per-species vegetation groups don't spill.
+        const key = rows.has(name) || rows.size < 256 ? name : 'other object submissions';
         const row = rows.get(key) ?? { name: key, ms: 0, calls: 0 };
         row.ms += own; row.calls++; rows.set(key, row);
       } catch { /* Optional telemetry never changes a successful or failed draw. */ }

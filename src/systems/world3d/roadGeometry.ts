@@ -33,11 +33,11 @@
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 28/10/2026, 22:42:33
- * Dependents: components/World3D/World3DScene.tsx, systems/world3d/chunkBundle.ts, systems/worldforge/bridge/groundChunkLoader.ts
- * Imports: 6 files
+ * Last Sync: 13/12/2026, 17:21:30
+ * Dependents: components/World3D/World3DScene.tsx, components/World3D/WorldDeveloperTools.tsx, systems/world3d/chunkBundle.ts, systems/world3d/footingMeshJob.ts, systems/worldforge/bridge/groundChunkLoader.ts
+ * Imports: 8 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -60,6 +60,8 @@ import {
 } from '../worldforge/town/streetRibbons';
 import { ROAD_3D_TIERS } from '../worldforge/travel/roadTunables';
 import earcut from 'earcut';
+import { nativeWaterTerrainDetail } from '../worldforge/bridge/groundRibbonBed';
+import { bridgeApproachFootprint } from './bridgeApproachProfile';
 
 const M = WORLD3D_CONFIG.METERS_PER_CELL;
 const S = WORLD3D_CONFIG.CHUNK_WORLD_SIZE;
@@ -438,13 +440,54 @@ export function buildRoadVergeMesh(data: ChunkData): RoadMesh {
  * Flat chunks retain their compact historical buffers.
  */
 function drapeRoadTriangles(data: ChunkData, mesh: RoadMesh): RoadMesh {
+  const draped = drapeCoarseRoad(data, mesh);
+  if (!draped.indices.length) return draped;
+  const detail = nativeWaterTerrainDetail(data);
+  if (!detail) return draped;
+  const size = WORLD3D_CONFIG.CHUNK_WORLD_SIZE;
+  const refined = refineRoadMeshForFooting(draped, { x: data.cx * size, z: data.cy * size }, detail);
+  return { ...refined, colors: refined.colors!, road: refined.road! };
+}
+
+// At mixed junctions the paved road owns its footprint. Neither road's
+// shoulder belongs inside the other road. Stop both at the actual ribbon
+// edge, even where near-foot projection reduces their vertical separation.
+function junctionCuts(data: ChunkData) {
+  const runs = data.roads.filter(r=>r.points.length>=2).map(r=>{
+    const tier=streetTierByColorHex(r.colorHex);
+    const layers=tier?streetRibbonLayers(tier):LEGACY_SINGLE_LAYER(r.colorHex ?? DEFAULT_ROAD_HEX);
+    const paved=layers.some((_,i)=>PAVED_KINDS.has(surfaceKindOf(tier,layers,i,r.colorHex)));
+    return {paved, lane:tier?.tier==='lane', r};
+  });
+  const mixedPaving = runs.some(r=>r.paved) && runs.some(r=>!r.paved);
+  const mixedDirt = runs.some(r=>r.lane) && runs.some(r=>!r.lane && !r.paved);
+  if (!mixedPaving && !mixedDirt) return [];
+  return runs.flatMap(({paved,lane,r})=>{
+    const pts=r.points.map(p=>{
+      const l=gridPointToLocal(p.x,p.y,data.cx,data.cy);
+      return [l.x,l.z] as const;
+    });
+    const edges=ribbonEdgeOffsets(pts,i=>((r.width[i]??.04)*M)/2);
+    return edges.slice(1).map((b,i)=>{
+      const a=edges[i];
+      const corners:RoadPoint[]=[[a.rx,a.rz],[a.lx,a.lz],[b.lx,b.lz],[b.rx,b.rz]];
+      const xs=corners.map(p=>p[0]), zs=corners.map(p=>p[1]);
+      return {paved,lane,minX:Math.min(...xs),maxX:Math.max(...xs),minZ:Math.min(...zs),maxZ:Math.max(...zs),
+        sides:cutSides(corners)};
+    });
+  });
+}
+
+function drapeCoarseRoad(data: ChunkData, mesh: RoadMesh): RoadMesh {
   // Retain the original draw offsets as derived mesh metadata. A render-only
   // near-foot projection can then keep the same layer ordering on source land.
   const terrainLift = new Float32Array(mesh.positions.length / 3);
   for (let i = 0; i < terrainLift.length; i++) terrainLift[i] = mesh.positions[i * 3 + 1]
     - surfaceHeightAt(data, (mesh.positions[i * 3] + data.cx * S) / M, (mesh.positions[i * 3 + 2] + data.cy * S) / M);
   mesh = { ...mesh, terrainLift };
-  if (data.resolution < 2 || data.heights.every(h => h === data.heights[0])) return mesh;
+  const cuts = bridgeRoadCuts(data);
+  const junctions = junctionCuts(data);
+  if (data.resolution < 2 || (!junctions.length && !cuts.length && data.heights.every(h => h === data.heights[0]))) return mesh;
   type Point = [number, number];
   const positions: number[] = [], indices: number[] = [], normals: number[] = [], colors: number[] = [], road: number[] = [], lifts: number[] = [];
   const step = S / (data.resolution - 1);
@@ -459,6 +502,18 @@ function drapeRoadTriangles(data: ChunkData, mesh: RoadMesh): RoadMesh {
     const [ta, tb, tc] = triangle;
     const area = (tb[0] - ta[0]) * (tc[1] - ta[1]) - (tb[1] - ta[1]) * (tc[0] - ta[0]);
     const ia = mesh.indices[t] * 4, ib = mesh.indices[t + 1] * 4, ic = mesh.indices[t + 2] * 4;
+    const kind = mesh.road[ia+3];
+    const dirt = kind===ROAD_SURFACE.lane || kind===ROAD_SURFACE.rutStripe || kind===ROAD_SURFACE.road
+      || kind===ROAD_SURFACE.trail || kind===ROAD_SURFACE.path || kind===ROAD_SURFACE.vergeDirt;
+    // A regional trail can run along the final stretch of a town lane.
+    // They both have zero tier lift. Keep the town's ruts, and stop the
+    // regional surface (including its grass) at the lane's footprint.
+    const regional = kind===ROAD_SURFACE.trail || kind===ROAD_SURFACE.path || kind===ROAD_SURFACE.road;
+    const boundaries = dirt || kind===ROAD_SURFACE.vergePaved
+      ? cuts.concat(junctions.filter(j=>(j.paved===dirt || (regional && j.lane)) &&
+        !triangle.every(([x])=>x<=j.minX) && !triangle.every(([x])=>x>=j.maxX) &&
+        !triangle.every(([,z])=>z<=j.minZ) && !triangle.every(([,z])=>z>=j.maxZ)).map(j=>j.sides))
+      : cuts;
     const roadAt = (p: Point): number[] => {
       const w1 = area === 0 ? 0 : ((p[0] - ta[0]) * (tc[1] - ta[1]) - (p[1] - ta[1]) * (tc[0] - ta[0])) / area;
       const w2 = area === 0 ? 0 : ((tb[0] - ta[0]) * (p[1] - ta[1]) - (tb[1] - ta[1]) * (p[0] - ta[0])) / area;
@@ -476,18 +531,26 @@ function drapeRoadTriangles(data: ChunkData, mesh: RoadMesh): RoadMesh {
       cell = clip(cell, p => p[1] - z * step);
       cell = clip(cell, p => (z + 1) * step - p[1]);
       for (const side of [-1, 1]) {
-        const poly = clip(cell, p => side * (p[0] + p[1] - (x + z + 1) * step));
-        for (let i = 1; i + 1 < poly.length; i++) {
+        const patch = clip(cell, p => side * (p[0] + p[1] - (x + z + 1) * step));
+        if (patch.length < 3) continue;
+        for (const poly of boundaries.length ? outsideLandings(patch,boundaries) : [patch]) for (let i = 1; i + 1 < poly.length; i++) {
           const points = [poly[0], poly[i], poly[i + 1]];
           const [a, b, c] = points;
           if (Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) < 1e-8) continue;
           for (const p of points) {
             indices.push(positions.length / 3);
-            positions.push(p[0], height(p[0], p[1]) + lift, p[1]);
+            // Taper the drawing offset down to a joint a few millimetres
+            // above the landing, preserving the original layer order.
+            let offset = lift;
+            for (const cut of cuts) {
+              const gap = Math.max(...cut.map(side => -side(p)));
+              if (gap < 1.5) offset = Math.min(offset,lift*(.04+.96*Math.max(0,gap)/1.5));
+            }
+            positions.push(p[0], height(p[0], p[1]) + offset, p[1]);
             normals.push(0, 1, 0);
             colors.push(mesh.colors[first], mesh.colors[first + 1], mesh.colors[first + 2]);
             road.push(...roadAt(p));
-            lifts.push(lift);
+            lifts.push(offset);
           }
         }
       }
@@ -506,7 +569,7 @@ function drapeRoadTriangles(data: ChunkData, mesh: RoadMesh): RoadMesh {
  * (ribbon edges overhanging the clip box) clamp to the border row, which the
  * edge-weld pass keeps consistent with the neighbouring chunk.
  */
-function surfaceHeightAt(data: ChunkData, gx: number, gy: number): number {
+export function surfaceHeightAt(data: Pick<ChunkData, 'cx' | 'cy' | 'heights' | 'resolution'>, gx: number, gy: number): number {
   const res = data.resolution;
   const span = WORLD3D_CONFIG.CHUNK_WORLD_SIZE / M;
   if (res < 2 || span === 0) return heightToMeters(data.heights[0] ?? 0);
@@ -529,6 +592,49 @@ function surfaceHeightAt(data: ChunkData, gx: number, gy: number): number {
 
 
 type RoadPoint = [number, number];
+
+// Subtract each fitted landing from the paving AND verge before interpolating
+// the road attributes. Each cut gives the dry side to the street and carries
+// only its inside fragment forward to the next edge of the rectangle.
+function bridgeRoadCuts(data: ChunkData) {
+  return (data.decks ?? []).flatMap(d => {
+    const profile = d.approachProfile;
+    if (!profile || !profile.sourceKey.endsWith('/bank-connection')) return [];
+    const corners = bridgeApproachFootprint(profile).map(p =>
+      [p.x-data.cx*S, p.z-data.cy*S] as RoadPoint);
+    return [cutSides(corners)];
+  });
+}
+
+function cutSides(corners: RoadPoint[]) {
+    return corners.map(([x,z],i) => {
+      const [u,v] = corners[(i+1)%corners.length];
+      const length = Math.hypot(u-x,v-z);
+      if (!length) return () => 0; // A collapsed edge cannot bound a cut.
+      const cross = ([px,pz]: RoadPoint) => ((px-x)*(v-z)-(pz-z)*(u-x))/length;
+      const sign = Math.sign(cross(corners[(i+2)%corners.length]));
+      return (p: RoadPoint) => sign*cross(p);
+    });
+}
+
+function outsideLandings(poly: RoadPoint[], cuts: ReturnType<typeof bridgeRoadCuts>): RoadPoint[][] {
+  let pieces = [poly];
+  for (const cut of cuts) {
+    pieces = pieces.flatMap(piece => {
+      if (cut.some(side => piece.every(p => side(p) <= 0))) return [piece];
+      const outside: RoadPoint[][] = [];
+      let rest = piece;
+      for (const side of cut) {
+        const dry = clipRoadPolygon(rest, p => -side(p));
+        if (dry.length >= 3) outside.push(dry);
+        rest = clipRoadPolygon(rest,side);
+        if (rest.length < 3) break;
+      }
+      return outside;
+    });
+  }
+  return pieces;
+}
 
 function clipRoadPolygon(poly: RoadPoint[], distance: (p: RoadPoint) => number): RoadPoint[] {
     const out: RoadPoint[] = [];
@@ -673,7 +779,8 @@ function refineRoadPartitions(mesh: FootingRoadMesh, origin: {x: number; z: numb
         + sourceLift[vertices[1]] * ws[1]) + sourceLift[vertices[2]] * ws[2];
       const radius = Math.max(Math.abs(x - detail.centerX), Math.abs(z - detail.centerZ));
       const fraction = Math.max(0, Math.min(1, (detail.outerRadius - radius) / (detail.outerRadius - detail.innerRadius)));
-      const blend = fraction * fraction * (3 - 2 * fraction);
+      const blend = radius >= detail.outerRadius ? 0
+        : detail.blendAt?.(x, z) ?? fraction * fraction * (3 - 2 * fraction);
       if (blend > 0) {
         const column = groundSamples.get(x);
         let ground = column?.get(z);
@@ -690,7 +797,9 @@ function refineRoadPartitions(mesh: FootingRoadMesh, origin: {x: number; z: numb
         // curbs cross the stones above them in the played Sedanes square.
         // The highest ordinary plaza layer remains below one centimeter;
         // this is drawing separation, not a new physical walking surface.
-        const target = ground + .003 + (originalLift - ROAD_LIFT_M) * .05;
+        // A bridge joint already tapers its lift. Do not compress it twice
+        // or the last course will drop below the bank.
+        const target = ground + Math.max(.001, .003 + (originalLift - ROAD_LIFT_M) * .05);
         return rememberHeight(px, pz, originalY + (target - originalY) * blend);
       }
       return rememberHeight(px, pz, originalY);

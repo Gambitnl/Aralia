@@ -302,3 +302,47 @@ describe('receiving worker ownership', () => {
     live.dispose();
   });
 });
+
+describe('live river startup owns every partially created resource',()=>{
+  it.each(['mapper constructor','channel constructor','mapper port send','solver start send'] as const)('rolls back after a failed %s',failure=>{
+    workers.length=0;
+    const event=Error('fixture '+failure);
+    const closeA=vi.fn(),closeB=vi.fn(),terminated:FakeWorker[]=[];
+    const page=new EventTarget() as EventTarget & {hidden:boolean};
+    page.hidden=false;
+    const subscribe=vi.spyOn(page,'addEventListener');
+    vi.stubGlobal('document',page);
+    vi.stubGlobal('MessageChannel',class{
+      readonly port1={close:closeA};
+      readonly port2={close:closeB};
+      constructor(){ if(failure==='channel constructor')throw event; }
+    });
+    vi.stubGlobal('Worker',class extends FakeWorker{
+      constructor(){
+        if(failure==='mapper constructor'&&workers.length===1)throw event;
+        super();
+      }
+      override postMessage(message:{type:string},transfer:Transferable[]=[]){
+        if((failure==='mapper port send'&&message.type==='port')||
+          (failure==='solver start send'&&message.type==='live-start'))throw event;
+        super.postMessage(message,transfer);
+      }
+      override terminate(){terminated.push(this);}
+    });
+    const onSnapshot=vi.fn(),onError=vi.fn();
+    let rejected: unknown;
+    try {
+      new RiverLiveClient({seed:1,edit:{shape:getRiverShape(), course:null},speed:'auto',field:null},{onSnapshot,onError});
+    } catch (error) { rejected=error; }
+    expect(rejected).toBe(event);
+    expect(terminated).toHaveLength(workers.length);
+    expect(new Set(terminated)).toEqual(new Set(workers));
+    expect(workers.every(worker=>worker.onmessage===null&&worker.onerror===null)).toBe(true);
+    const createdPorts=failure==='mapper port send'||failure==='solver start send';
+    expect(closeA).toHaveBeenCalledTimes(createdPorts?1:0);
+    expect(closeB).toHaveBeenCalledTimes(createdPorts?1:0);
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(onSnapshot).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+});

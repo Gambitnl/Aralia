@@ -70,6 +70,21 @@ import {
   type QualityGateReport,
   evaluateMeshQualityGates,
 } from './acceptanceFixtures';
+import { ClothGarment } from '../three/cloth/clothGarment';
+import { capePanel } from '../three/cloth/garmentPanels';
+import {
+  SHOWCASE_SLUNG_GEAR_ITEMS,
+  buildEngine6ClothColliders,
+  buildExtraShowcaseGarments,
+  buildSkinnedSlungGearMeshes,
+  cloneClothShowcaseConfig,
+  createDefaultClothShowcaseConfig,
+  engine6BoneResolver,
+  hasExtraShowcaseCloth,
+  showcaseConfigSignature,
+  type ClothShowcaseConfig,
+  type SlungGearAssembly,
+} from './showcaseClothAndGear';
 
 export * from './anatomicalContract';
 export * from './bodyGeometry';
@@ -84,6 +99,7 @@ export * from './motionBricks/motionBricksClient';
 export * from './motionBricks/stageProps';
 export * from './acceptanceFixtures';
 export * from './wildkinMetaHumanAdapter';
+export * from './showcaseClothAndGear';
 
 // ============================================================================
 // ENGINE REQUEST, TIMING & HANDLE CONTRACTS
@@ -165,6 +181,16 @@ export interface ProceduralCharacterHandle {
   dispose(): void;
   /** Optional post-physics/collision hook to sync external skeletons (e.g. Wildkin M5). */
   syncExternalRig?: () => void;
+  /** Toggle showcase cloth garments (`cloak`, `robe`, `hood`, `tabard`, `skirt`) and chest-skinned slung gear. */
+  setClothShowcase?: (cfg: ClothShowcaseConfig) => void;
+  /** Read active Multi-Garment Showcase & Slung Gear configuration. */
+  getClothShowcase?: () => ClothShowcaseConfig;
+  /** Returns active simulated cloth handles (`ClothGarment` / `JoltClothGarment` / NeDO) for inspection or 3D cloth tug. */
+  getActiveClothHandles?: () => Array<{
+    mesh: THREE.Mesh;
+    readPositions(): Float32Array | null;
+    stepBeforeRender?: () => void;
+  }>;
 }
 
 // ============================================================================
@@ -589,6 +615,48 @@ function finalizeCharacterHandle(
   let elapsedSec = 0;
   let currentDebugOpts: CharacterDebugOverlayOptions = {};
 
+  // Multi-Garment Cloth Showcase & Slung Gear state for procedural biped characters.
+  let showcaseConfig = createDefaultClothShowcaseConfig(false);
+  let showcaseSig = showcaseConfigSignature(showcaseConfig);
+  let slungGearAssembly: SlungGearAssembly | null = null;
+  let showcaseGarments: ClothGarment[] = [];
+
+  const clearProceduralShowcase = () => {
+    for (const g of showcaseGarments) {
+      root.remove(g.mesh);
+      g.dispose();
+    }
+    showcaseGarments = [];
+    if (slungGearAssembly) {
+      for (const m of slungGearAssembly.meshes) root.remove(m);
+      slungGearAssembly.dispose();
+      slungGearAssembly = null;
+    }
+  };
+
+  /** Temporarily reset driver bones to neutral bind pose while cutting & seeding cloth panels. */
+  const withProceduralBindPose = <T>(fn: () => T): T => {
+    const savedPos = body.rig.bones.map((b) => b.position.clone());
+    const savedQuat = body.rig.bones.map((b) => b.quaternion.clone());
+    try {
+      for (const j of contract.joints) {
+        const b = body.rig.boneByName.get(j.name);
+        if (b) {
+          b.position.set(j.localOffset[0], j.localOffset[1], j.localOffset[2]);
+          b.quaternion.identity();
+        }
+      }
+      root.updateMatrixWorld(true);
+      return fn();
+    } finally {
+      body.rig.bones.forEach((b, idx) => {
+        b.position.copy(savedPos[idx]);
+        b.quaternion.copy(savedQuat[idx]);
+      });
+      root.updateMatrixWorld(true);
+    }
+  };
+
   const timing: CharacterGenerationTiming = {
     contractMs,
     bodyGeometryMs,
@@ -735,10 +803,100 @@ function finalizeCharacterHandle(
     },
 
     dispose(): void {
+      clearProceduralShowcase();
       disposeGroupMeshes(wardrobe.group);
       disposeGroupMeshes(debugGroup);
       body.bodyMesh.geometry.dispose();
       body.bodyMaterial.dispose();
+    },
+
+    getClothShowcase(): ClothShowcaseConfig {
+      return cloneClothShowcaseConfig(showcaseConfig);
+    },
+
+    getActiveClothHandles() {
+      return showcaseGarments;
+    },
+
+    setClothShowcase(nextCfg: ClothShowcaseConfig): void {
+      const nextSig = showcaseConfigSignature(nextCfg);
+      if (nextSig === showcaseSig) return;
+      showcaseSig = nextSig;
+      showcaseConfig = cloneClothShowcaseConfig(nextCfg);
+      clearProceduralShowcase();
+
+      if (contract.bodyPlan !== 'biped' || !body.bodyMesh.isSkinnedMesh) return;
+      const anyCloth = showcaseConfig.garments.cloak || hasExtraShowcaseCloth(showcaseConfig);
+      const activeGearIds = SHOWCASE_SLUNG_GEAR_ITEMS
+        .filter((item) => showcaseConfig.slungGear[item.id])
+        .map((item) => item.id);
+      if (!anyCloth && activeGearIds.length === 0) return;
+
+      withProceduralBindPose(() => {
+        const hM = contract.measurements.heightM;
+        const colliders = buildEngine6ClothColliders(body.bodyMesh, contract);
+        const chestIdx = body.rig.boneIndexByName.get('chest') ?? 0;
+
+        slungGearAssembly = buildSkinnedSlungGearMeshes(
+          activeGearIds,
+          body.bodyMesh,
+          chestIdx,
+          hM,
+          colliders,
+        );
+        for (const m of slungGearAssembly.meshes) root.add(m);
+
+        const colliderMeshes: THREE.SkinnedMesh[] = [body.bodyMesh, ...slungGearAssembly.meshes];
+        for (const item of wardrobe.items) {
+          if ((item.mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+            colliderMeshes.push(item.mesh as THREE.SkinnedMesh);
+          }
+        }
+
+        const innerActive = Boolean(
+          showcaseConfig.garments.robe || showcaseConfig.garments.skirt || showcaseConfig.garments.tabard,
+        );
+        if (showcaseConfig.garments.cloak) {
+          const capeCols = innerActive
+            ? colliders.map((c) =>
+                c.id.startsWith('torso.') || c.id.startsWith('leg')
+                  ? { ...c, hx: c.hx.map((v) => v + 0.005), hz: c.hz.map((v) => v + 0.005) }
+                  : c,
+              )
+            : colliders;
+          const cloakGarment = new ClothGarment(
+            capePanel(capeCols, hM, { length: 'calf', hemSpread: 1.55, slack: 1.12, spacingFactor: 0.022 }),
+            body.bodyMesh,
+            capeCols,
+            root,
+            {
+              colorHex: '#5c2f33',
+              liningHex: '#31181b',
+              colliderMeshes,
+              liveClothMargin: innerActive ? 0.011 : 0.006,
+              boneNameOf: engine6BoneResolver,
+            },
+          );
+          cloakGarment.mesh.name = 'cloth:showcase:cloak';
+          cloakGarment.mesh.renderOrder = 2;
+          cloakGarment.mesh.castShadow = true;
+          root.add(cloakGarment.mesh);
+          showcaseGarments.push(cloakGarment);
+        }
+
+        const extras = buildExtraShowcaseGarments(showcaseConfig, {
+          bodyMesh: body.bodyMesh,
+          colliders,
+          colliderMeshes,
+          ground: root,
+          heightM: hM,
+          boneNameOf: engine6BoneResolver,
+        });
+        for (const g of extras) {
+          root.add(g.mesh);
+          showcaseGarments.push(g);
+        }
+      });
     },
   };
 

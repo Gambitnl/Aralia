@@ -23,6 +23,11 @@ import React, { useState, useMemo } from 'react';
 import { useGameState } from '../../state/GameContext';
 import { attemptIdentification, attemptHarvest, IdentificationResult, HarvestingResult } from '../../systems/crafting/gatheringSystem';
 import { GatherableResource, Biome } from '../../systems/crafting/gatheringData';
+import { BIOMES } from '../../data/biomes';
+import { LOCATIONS } from '../../data/world/locations';
+import { resolveBiomeId } from '../../state/reducers/worldReducer';
+import type { GameState } from '../../types/state';
+import { GATHERABLE_ITEMS } from '../../data/gatherableItems';
 import { resolveCraftingCrafter, NO_CRAFTER_MESSAGE } from './crafterAdapter';
 // GG-378: shared button style and control roles.
 import { Button } from '../ui/Button';
@@ -42,6 +47,60 @@ function getBiomeFromLocation(locationId: string): Biome {
     return 'Grassland'; // Default
 }
 
+// Canonical world-biome id (BIOMES / resolveBiomeId vocabulary) -> the
+// gathering Biome vocabulary. It reads existing BIOMES family/variant data
+// instead of inventing a second biome table; unknown ids stay unmapped so the
+// caller can keep the legacy location-id fallback.
+const GATHER_BIOME_BY_WORLD_FAMILY: Record<string, Biome> = {
+    forest: 'Forest',
+    plains: 'Grassland',
+    wetland: 'Swamp',
+    jungle: 'Forest',
+    coastal: 'Coast',
+    desert: 'Desert',
+    mountain: 'Mountain',
+    tundra: 'Arctic',
+    volcanic: 'Volcano',
+    blight: 'Blightshore',
+};
+
+const GATHER_BIOME_BY_SPECIAL_WORLD_ID: Record<string, Biome> = {
+    cave: 'Underground',
+    dungeon: 'Underground',
+    ocean: 'Underwater',
+};
+
+function getGatherBiomeFromWorldBiomeId(worldBiomeId: string | undefined): Biome | undefined {
+    if (!worldBiomeId) return undefined;
+    const worldBiome = BIOMES[worldBiomeId];
+    if (!worldBiome) return undefined;
+    if (worldBiome.variant === 'fey') return 'Feywild';
+    if (worldBiome.variant === 'savanna') return 'Savannah';
+    if (worldBiome.variant === 'glacier') return 'Arctic';
+    if (worldBiome.variant === 'plateau' || worldBiome.variant === 'vale') return 'Hill';
+    if (worldBiome.family && GATHER_BIOME_BY_WORLD_FAMILY[worldBiome.family]) {
+        return GATHER_BIOME_BY_WORLD_FAMILY[worldBiome.family];
+    }
+    return GATHER_BIOME_BY_SPECIAL_WORLD_ID[worldBiome.id];
+}
+
+function getBiomeForState(state: GameState): Biome {
+    const currentLocationId = state.currentLocationId;
+    const authoredLocation =
+        LOCATIONS[currentLocationId] ?? state.dynamicLocations?.[currentLocationId];
+    // Authored locations carry their real biomeId; cell-native wilderness gets
+    // its biome from the canonical resolveBiomeId lookup. The legacy id-text
+    // parser remains only for unknown/synthetic ids with no canonical biome.
+    const hasCanonicalBiome =
+        Boolean(authoredLocation?.biomeId) || state.playerCell?.cellId != null;
+    if (hasCanonicalBiome) {
+        const worldBiomeId = authoredLocation?.biomeId ?? resolveBiomeId(state);
+        const gatherBiome = getGatherBiomeFromWorldBiomeId(worldBiomeId);
+        if (gatherBiome) return gatherBiome;
+    }
+    return getBiomeFromLocation(currentLocationId);
+}
+
 interface GatheringPanelProps {
     onClose?: () => void;
 }
@@ -56,7 +115,10 @@ export const GatheringPanel: React.FC<GatheringPanelProps> = ({ onClose }) => {
     const [isHarvesting, setIsHarvesting] = useState(false);
     const [timeMultiplier, setTimeMultiplier] = useState(1);
 
-    const currentBiome = useMemo(() => getBiomeFromLocation(state.currentLocationId), [state.currentLocationId]);
+    const currentBiome = useMemo(
+        () => getBiomeForState(state),
+        [state.currentLocationId, state.dynamicLocations, state.playerCell?.cellId, state.worldSeed]
+    );
     const crafterResolution = useMemo(
         () => resolveCraftingCrafter(state, {
             selectedCharacter: state.characterSheetModal.character,
@@ -80,6 +142,7 @@ export const GatheringPanel: React.FC<GatheringPanelProps> = ({ onClose }) => {
     }
 
     const crafter = crafterResolution.crafter;
+    const selectedCatalogItem = selectedResource ? GATHERABLE_ITEMS[selectedResource.id] : undefined;
 
     const handleIdentify = () => {
         setIsIdentifying(true);
@@ -93,18 +156,26 @@ export const GatheringPanel: React.FC<GatheringPanelProps> = ({ onClose }) => {
     };
 
     const handleHarvest = () => {
-        if (!selectedResource) return;
+        if (!selectedResource || !selectedCatalogItem) return;
 
+        const resource = selectedResource;
+        const catalogItem = selectedCatalogItem;
         setIsHarvesting(true);
         setTimeout(() => {
-            const result = attemptHarvest(crafter, selectedResource, timeMultiplier);
+            const result = attemptHarvest(crafter, resource, timeMultiplier);
             setHarvestResults(prev => [...prev, result]);
 
-            // Add to inventory on success
+            // Add to inventory on success. GIVE_ITEM preserves the catalog
+            // reagent identity and stack quantity. Generic ADD_ITEM assigns
+            // fresh instance UUIDs, which the Alchemy Bench cannot count or
+            // consume as recipe ingredients (same pattern as SalvageModal).
             if (result.success && result.yield > 0) {
-                for (let i = 0; i < result.yield; i++) {
-                    dispatch({ type: 'ADD_ITEM', payload: { itemId: selectedResource.id, count: 1 } });
-                }
+                dispatch({
+                    type: 'GIVE_ITEM',
+                    payload: {
+                        item: { ...catalogItem, id: resource.id, quantity: result.yield }
+                    }
+                });
             }
 
             setIsHarvesting(false);
@@ -190,13 +261,18 @@ export const GatheringPanel: React.FC<GatheringPanelProps> = ({ onClose }) => {
                         <h3>Selected: {selectedResource.name}</h3>
                         <p>Harvest DC: {selectedResource.harvestDC}</p>
                         <p>Expected Yield: {selectedResource.baseYield}</p>
+                        {!selectedCatalogItem && (
+                            <p className="harvest-unavailable" role="alert">
+                                {selectedResource.name} has no item definition in the catalog and cannot be harvested.
+                            </p>
+                        )}
                     </div>
 
                     <Button
                         variant="action"
                         className="w-full mt-3"
                         onClick={handleHarvest}
-                        disabled={isHarvesting}
+                        disabled={isHarvesting || !selectedCatalogItem}
                     >
                         {isHarvesting ? '🌱 Harvesting...' : '🌱 Harvest (Herbalism Kit Check)'}
                     </Button>

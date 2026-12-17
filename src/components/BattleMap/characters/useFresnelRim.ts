@@ -77,6 +77,12 @@ import { useEffect, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { flickerTintStrength, type ActorTintFlicker } from './actorStatusShading';
+import {
+  POISON_SKIN_VEINS,
+  isSkinMaterial,
+  skinVeinVertexGate,
+  type SkinVeinAppearance,
+} from '../../../systems/entities3d/three/skinVeins';
 
 /** Live shader inputs for one actor. Values are written in place, so a change
  * updates the drawn body without recompiling the program. */
@@ -87,6 +93,12 @@ interface RimUniforms {
   uActorTintColor: { value: THREE.Color };
   uActorTintStrength: { value: number };
   uActorDesat: { value: number };
+  uActorVeinPurple: { value: THREE.Color };
+  uActorVeinGreen: { value: THREE.Color };
+  uActorVeinDark: { value: THREE.Color };
+  uActorVeinStrength: { value: number };
+  uActorVeinScale: { value: number };
+  uActorVeinWidth: { value: number };
 }
 
 /** What a caller asks for; see `actorStatusShading.ts` for the values used. */
@@ -105,6 +117,8 @@ export interface FresnelRimOptions {
   desaturate?: number;
   /** Per-frame swing for `tintStrength` (burning), or null for a steady tint. */
   flicker?: ActorTintFlicker | null;
+  /** Exposed-skin Poisoned vein recipe, or null/undefined for none. */
+  skinVeins?: SkinVeinAppearance | null;
 }
 
 /** Defaults match the pre-2026-09-09 constants, so an options-less caller gets
@@ -125,7 +139,7 @@ const DEFAULTS = {
  * for all of them, and three keeps uniforms per material instance, so one
  * program serves every actor while each keeps its own tint.
  */
-const CACHE_KEY = 'aralia-actor-rim-tint-v2';
+const CACHE_KEY = 'aralia-actor-rim-tint-v3';
 
 /** True for the material types whose fragment shader ends in `gl_FragColor`
  * and includes a `<dithering_fragment>` hook — i.e. everything we can patch. */
@@ -159,6 +173,12 @@ export function useFresnelRim(
       uActorTintColor: { value: new THREE.Color(DEFAULTS.tintColor) },
       uActorTintStrength: { value: DEFAULTS.tintStrength },
       uActorDesat: { value: DEFAULTS.desaturate },
+      uActorVeinPurple: { value: new THREE.Color(POISON_SKIN_VEINS.purple) },
+      uActorVeinGreen: { value: new THREE.Color(POISON_SKIN_VEINS.green) },
+      uActorVeinDark: { value: new THREE.Color(POISON_SKIN_VEINS.dark) },
+      uActorVeinStrength: { value: 0 },
+      uActorVeinScale: { value: POISON_SKIN_VEINS.scale },
+      uActorVeinWidth: { value: POISON_SKIN_VEINS.width },
     };
   }
   const uniforms = uniformsRef.current;
@@ -172,6 +192,15 @@ export function useFresnelRim(
   uniforms.uActorTintColor.value.set(options.tintColor ?? DEFAULTS.tintColor);
   uniforms.uActorTintStrength.value = options.tintColor == null ? 0 : (options.tintStrength ?? 0);
   uniforms.uActorDesat.value = options.desaturate ?? DEFAULTS.desaturate;
+  const skinVeins = options.skinVeins ?? null;
+  uniforms.uActorVeinStrength.value = skinVeins ? skinVeins.strength : 0;
+  if (skinVeins) {
+    uniforms.uActorVeinPurple.value.setHex(skinVeins.purple);
+    uniforms.uActorVeinGreen.value.setHex(skinVeins.green);
+    uniforms.uActorVeinDark.value.setHex(skinVeins.dark);
+    uniforms.uActorVeinScale.value = skinVeins.scale;
+    uniforms.uActorVeinWidth.value = skinVeins.width;
+  }
 
   // --- animated tint (agora-6ab9) ----------------------------------------
   // The frame callback must not close over `options`, or it would pin the
@@ -184,16 +213,9 @@ export function useFresnelRim(
   animatedRef.current.base = uniforms.uActorTintStrength.value;
   animatedRef.current.flicker = options.tintColor == null ? null : options.flicker ?? null;
 
-  useFrame((state) => {
-    const { base, flicker } = animatedRef.current;
-    // No flicker: the render write above already holds the steady value, so
-    // there is nothing to do and nothing to undo.
-    if (!flicker) return;
-    uniforms.uActorTintStrength.value = flickerTintStrength(base, flicker, state.clock.elapsedTime);
-  });
-
-  // --- shader patch ------------------------------------------------------
-  useEffect(() => {
+  const patchedChildRef = useRef<THREE.Object3D | null>(null);
+  const patchRef = useRef<() => void>(() => undefined);
+  patchRef.current = () => {
     const root = groupRef.current;
     // jsdom/test environments mock R3F primitives as DOM nodes — no traverse.
     // (Caught by CharacterActor.defense.test.tsx; the guard is also correct
@@ -207,6 +229,7 @@ export function useFresnelRim(
         if (!mat || !isPatchable(mat)) continue;
         if (mat.userData.araliaRimPatched) continue;
         mat.userData.araliaRimPatched = true;
+        const skin = isSkinMaterial(mat);
 
         // Chain, do not clobber: toonMaterial() already owns this callback for
         // the base entity rim. Losing it would delete the shipping look.
@@ -219,6 +242,25 @@ export function useFresnelRim(
           shader.uniforms.uActorTintColor = uniforms.uActorTintColor;
           shader.uniforms.uActorTintStrength = uniforms.uActorTintStrength;
           shader.uniforms.uActorDesat = uniforms.uActorDesat;
+          shader.uniforms.uActorVeinPurple = uniforms.uActorVeinPurple;
+          shader.uniforms.uActorVeinGreen = uniforms.uActorVeinGreen;
+          shader.uniforms.uActorVeinDark = uniforms.uActorVeinDark;
+          shader.uniforms.uActorVeinStrength = uniforms.uActorVeinStrength;
+          shader.uniforms.uActorVeinScale = uniforms.uActorVeinScale;
+          shader.uniforms.uActorVeinWidth = uniforms.uActorVeinWidth;
+          shader.uniforms.uActorVeinSkin = { value: skin ? 1 : 0 };
+          shader.uniforms.uActorVeinVertexGate = { value: skinVeinVertexGate(mat) ? 1 : 0 };
+          shader.vertexShader = shader.vertexShader
+            .replace(
+              '#include <common>',
+              `#include <common>
+               varying vec3 vAraliaSkinPos;`,
+            )
+            .replace(
+              '#include <begin_vertex>',
+              `#include <begin_vertex>
+               vAraliaSkinPos = position;`,
+            );
           shader.fragmentShader = shader.fragmentShader
             .replace(
               '#include <common>',
@@ -228,7 +270,33 @@ export function useFresnelRim(
                uniform float uActorRimPower;
                uniform vec3 uActorTintColor;
                uniform float uActorTintStrength;
-               uniform float uActorDesat;`,
+               uniform float uActorDesat;
+               uniform vec3 uActorVeinPurple;
+               uniform vec3 uActorVeinGreen;
+               uniform vec3 uActorVeinDark;
+               uniform float uActorVeinStrength;
+               uniform float uActorVeinScale;
+               uniform float uActorVeinWidth;
+               uniform float uActorVeinSkin;
+               uniform float uActorVeinVertexGate;
+               varying vec3 vAraliaSkinPos;
+               float araliaVeinBand(float f) {
+                 return 1.0 - smoothstep(0.0, uActorVeinWidth, abs(f));
+               }
+               float araliaVeinMask(vec3 p) {
+                 float wx = sin(p.y * 1.7 + p.z * 0.9);
+                 float wy = sin(p.z * 1.3 + p.x * 1.1);
+                 float wz = sin(p.x * 1.5 + p.y * 1.2);
+                 float a1 = araliaVeinBand(sin(p.x * 2.1 + wx * 1.4));
+                 float a2 = araliaVeinBand(sin(p.y * 2.3 + wy * 1.4));
+                 float a3 = araliaVeinBand(sin(p.z * 2.5 + wz * 1.4));
+                 float coarse = max(a1 * a2, max(a2 * a3, a3 * a1));
+                 float b1 = araliaVeinBand(sin(p.x * 4.7 + wz * 1.2));
+                 float b2 = araliaVeinBand(sin(p.y * 5.1 + wx * 1.2));
+                 float b3 = araliaVeinBand(sin(p.z * 4.3 + wy * 1.2));
+                 float fine = max(b1 * b2, max(b2 * b3, b3 * b1)) * 0.55;
+                 return clamp(max(coarse, fine), 0.0, 1.0);
+               }`,
             )
             .replace(
               // Final color stage. `normal` (view-space) and `vViewPosition`
@@ -242,6 +310,23 @@ export function useFresnelRim(
                  float aralia_lum = dot(aralia_c, vec3(0.2126, 0.7152, 0.0722));
                  aralia_c = mix(aralia_c, vec3(aralia_lum), uActorDesat);
                  aralia_c = mix(aralia_c, uActorTintColor * max(aralia_lum, 0.18), uActorTintStrength);
+                 // Poisoned skin veins: skin-tagged materials only. Armor
+                 // materials carry uActorVeinSkin = 0 and stay untouched.
+                 if (uActorVeinStrength > 0.0 && uActorVeinSkin > 0.5) {
+                   float aralia_gate = 1.0;
+                   if (uActorVeinVertexGate > 0.5) {
+                     #ifdef USE_COLOR
+                       aralia_gate = smoothstep(0.55, 0.72, dot(vColor.rgb, vec3(0.333333)));
+                     #endif
+                   }
+                   vec3 aralia_p = vAraliaSkinPos * uActorVeinScale;
+                   float aralia_mask = araliaVeinMask(aralia_p) * aralia_gate;
+                   float aralia_tone = 0.5 + 0.5 * sin(aralia_p.x * 1.7 + aralia_p.y * 2.3 + aralia_p.z * 1.9);
+                   vec3 aralia_vein = mix(uActorVeinPurple, uActorVeinGreen, smoothstep(0.55, 0.9, aralia_tone));
+                   aralia_vein = mix(aralia_vein, uActorVeinDark, smoothstep(0.72, 1.0, aralia_mask));
+                   float aralia_dose = clamp(aralia_mask * uActorVeinStrength, 0.0, 1.0);
+                   aralia_c = mix(aralia_c, aralia_c * 0.45 + aralia_vein * 0.55, aralia_dose);
+                 }
                  // G9 silhouette stage: rim goes on TOP of the tint so a
                  // defeated or poisoned body keeps its edge separation.
                  vec3 aralia_n = normalize(normal);
@@ -256,6 +341,31 @@ export function useFresnelRim(
         mat.needsUpdate = true;
       }
     });
+  };
+
+  // --- shader patch ------------------------------------------------------
+  useEffect(() => {
+    patchRef.current();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- deps is the caller's rebuild key (for example [blueprint]); the body reads only refs and ref-held uniforms (C9).
   }, deps);
+
+  useFrame((state) => {
+    const { base, flicker } = animatedRef.current;
+    // No flicker: the render write above already holds the steady value, so
+    // there is nothing to do and nothing to undo.
+    if (flicker) {
+      uniforms.uActorTintStrength.value = flickerTintStrength(base, flicker, state.clock.elapsedTime);
+    }
+    // O(1) child-reference check: when the async Wildkin M5 handle (or a
+    // rebuilt fallback body) swaps in under the model group, patch the new
+    // materials once. No traversal and no allocation on steady frames.
+    const root = groupRef.current;
+    if (root && typeof root.traverse === 'function') {
+      const child = root.children[0] ?? null;
+      if (child !== patchedChildRef.current) {
+        patchedChildRef.current = child;
+        patchRef.current();
+      }
+    }
+  });
 }

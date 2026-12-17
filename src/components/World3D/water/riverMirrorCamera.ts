@@ -36,7 +36,8 @@ export function mirrorCameraInPlane(
   rc.position.copy(view);
   rc.up.set(0, 1, 0).applyMatrix4(rot).reflect(normal);
   rc.lookAt(target);
-  rc.far = cam.far;
+  // Cap planar reflection far distance to 200 m so distant chunks aren't re-drawn every mirror pass.
+  rc.far = Math.min(cam.far, 200);
   rc.near = cam.near;
   rc.updateMatrixWorld();
   rc.projectionMatrix.copy(cam.projectionMatrix);
@@ -143,6 +144,13 @@ export class RiverMirror {
   mipTarget: THREE.RenderTarget;
   private width = 1;
   private height = 1;
+  // Frame-skip and idle-reuse cache so the expensive mirror scene pass does not redraw every frame.
+  private hasRendered = false;
+  private frameCount = 0;
+  private readonly lastCamPos = new THREE.Vector3();
+  private readonly lastCamQuat = new THREE.Quaternion();
+  private lastPlaneY = Number.NaN;
+  private lastUnderwater: number | null = null;
 
   constructor() {
     this.camera.coordinateSystem = THREE.WebGPUCoordinateSystem;
@@ -154,6 +162,7 @@ export class RiverMirror {
   setSize(w: number, h: number): void {
     this.width = w;
     this.height = h;
+    this.hasRendered = false;
     this.target.dispose();
     this.mipTarget.dispose();
     this.target = createMirrorTarget(w, h, this.scale, this.samples);
@@ -162,12 +171,14 @@ export class RiverMirror {
 
   setSamples(n: number): void {
     this.samples = n;
+    this.hasRendered = false;
     this.target.dispose();
     this.target = createMirrorTarget(this.width, this.height, this.scale, this.samples);
   }
 
   setScale(s: number): void {
     this.scale = Math.max(0.1, Math.min(1, s));
+    this.hasRendered = false;
     this.target.dispose();
     this.mipTarget.dispose();
     this.target = createMirrorTarget(this.width, this.height, this.scale, this.samples);
@@ -188,6 +199,19 @@ export class RiverMirror {
    */
   draw(r: THREE.WebGPURenderer, cam: THREE.PerspectiveCamera, underwaterPlane: number | null, host: RiverMirrorHost): void {
     this.update(cam, underwaterPlane);
+
+    // Reuse the cached reflection target when the camera is stationary, and throttle
+    // redraws to every 6th frame during active camera motion to keep walking smooth.
+    const planeChanged =
+      underwaterPlane !== this.lastUnderwater || Math.abs(this.planeY - this.lastPlaneY) > 1e-3;
+    const moved = cam.position.distanceToSquared(this.lastCamPos) > 0.08 * 0.08;
+    const rotated = 1 - Math.abs(cam.quaternion.dot(this.lastCamQuat)) > 0.00015;
+    if (this.hasRendered && !planeChanged) {
+      if (!moved && !rotated) return;
+      this.frameCount += 1;
+      if (this.frameCount % 6 !== 0) return;
+    }
+
     const oblique = this.camera.projectionMatrix.clone();
     this.camera.projectionMatrix.copy(cam.projectionMatrix);
     r.setRenderTarget(this.target);
@@ -202,9 +226,16 @@ export class RiverMirror {
     this.camera.projectionMatrix.copy(oblique);
     host.drawScene(this.camera);
     host.blit(this.target.texture, this.mipTarget);
+
+    this.hasRendered = true;
+    this.lastCamPos.copy(cam.position);
+    this.lastCamQuat.copy(cam.quaternion);
+    this.lastPlaneY = this.planeY;
+    this.lastUnderwater = underwaterPlane;
   }
 
   dispose(): void {
+    this.hasRendered = false;
     this.target.dispose();
     this.mipTarget.dispose();
   }

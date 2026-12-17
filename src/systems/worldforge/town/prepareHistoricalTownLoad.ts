@@ -157,7 +157,7 @@ function prepareForTerrainSource(state:GameState,terrainRevision:TerrainSourceRe
       buildings[source.plotId]={plan:blueprintForPlot(buildingPlotInput(artifact,plot,seed,{
         cultureType:getBurgCultureType(state.worldSeed,burgId),climate:climateForBiomeId(biome),
         eventLog:JSON.parse(source.historySignature)??undefined,
-      }),seed),site:{xM:building.xM,zM:building.zM,surfaceY:groundSurfaceY(ground,building.xM,building.zM),
+      }),seed),site:{xM:building.xM,zM:building.zM,surfaceY:(building.waterfront?.baseY ?? groundSurfaceY(ground,building.xM,building.zM)),
         ...siteOrientationFromQuad(building.cornersM)}};
     }
     candidates.push({revision,worldSeed:state.worldSeed,burgId,cellId,plotIds:artifact.plots.map(p=>p.id),

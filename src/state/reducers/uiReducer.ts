@@ -357,6 +357,21 @@ export function uiReducer(state: GameState, action: AppAction): Partial<GameStat
         isDevMenuVisible: false,
       };
 
+    case 'TOGGLE_ORGANIZATION_DASHBOARD':
+      return {
+        isOrganizationDashboardVisible: !state.isOrganizationDashboardVisible,
+        isDevMenuVisible: false,
+      };
+
+    case 'UPDATE_ORGANIZATION':
+      return {
+        organizations: {
+          ...(state.organizations ?? {}),
+          [action.payload.id]: action.payload,
+        },
+        activeOrganizationId: action.payload.id,
+      };
+
     case 'SET_VISUAL_DICE_ENABLED':
       return { visualDiceEnabled: action.payload };
 

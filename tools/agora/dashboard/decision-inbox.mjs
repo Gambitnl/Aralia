@@ -3,6 +3,47 @@
  * The dashboard reads existing Agora tasks; this is not a second decision store.
  * Legacy blockers remain visible, but dependency-only waits are not new questions.
  */
+import { parseA2H, parseA2HReply } from './a2h-feed.mjs';
+
+/**
+ * Read-only evidence audit. Absence and recency are only reportable when the
+ * caller supplies complete relevant message/role history. A human reply is
+ * evidence of contact, not a ruling or proof of a missed follow-up.
+ */
+export function auditBlockedDecisionEvidence(tasks, messages, { agents = [], completeHistory = false } = {}) {
+  const roleById = new Map(agents.map(({ id, role }) => [id, role]));
+  const questions = new Map(), replies = new Map(), unknown = new Set();
+  for (const { body, seq, from } of messages) {
+    if (!Number.isSafeInteger(seq) || seq <= 0) continue;
+    const role = roleById.get(from);
+    const question = parseA2H(body);
+    if (question?.need === 'decision' && role !== 'human') {
+      if (!role) unknown.add(question.ref);
+      else if (seq > (questions.get(question.ref) || 0)) questions.set(question.ref, seq);
+    }
+    const reply = parseA2HReply(body);
+    if (reply && seq > reply.seq) {
+      if (!role) unknown.add(reply.ref);
+      else if (role === 'human') {
+        // Match both task reference and specific earlier question sequence.
+        const key = JSON.stringify([reply.ref, reply.seq]);
+        if (seq > (replies.get(key) || 0)) replies.set(key, seq);
+      }
+    }
+  }
+  return tasks.filter(task => task.state === 'blocked'
+    && ![task.category, ...(task.categories || [])].includes('human-action')
+    && humanRequestKind(task) === 'decision').map(({ id: taskId }) => {
+    if (completeHistory !== true || unknown.has(taskId)) return { taskId, status: 'history-unknown' };
+    const questionSeq = questions.get(taskId);
+    if (!questionSeq) return { taskId, status: 'no-linked-question' };
+    const replySeq = replies.get(JSON.stringify([taskId, questionSeq]));
+    return replySeq
+      ? { taskId, status: 'reply-present-task-still-blocked-verify-follow-up', questionSeq, replySeq }
+      : { taskId, status: 'question-no-linked-human-reply', questionSeq };
+  });
+}
+
 export function blockedReason(task) {
   const transition = [...(task.history || [])].reverse().find((entry) => entry.action === 'state' && entry.state === 'blocked');
   return String(transition?.reason || '').trim();

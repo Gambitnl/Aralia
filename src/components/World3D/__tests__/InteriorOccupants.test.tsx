@@ -47,6 +47,7 @@ import * as marketDetours from '../residentMarketDetour';
 import * as routineDebugLog from '../../../utils/debugLog';
 import * as physicalStreet from '../residentStreetProgress';
 import {groundWalkHeight} from '../groundBuildingMotion';
+import * as groundBuildingMotion from '../groundBuildingMotion';
 import { streetOwnedAgentNodes } from "../streetOwnedAgents";
 import * as groundMotion from '@/systems/worldforge/bridge/groundAgentMotion';
 import {buildStreetGraph,frontDoorForPlot} from '@/systems/worldforge/roster/agentPath';
@@ -1009,7 +1010,8 @@ describe('contact with the current street-owned resident body',()=>{
   figure.occ.stationsByHour=Array(24).fill({xFt:10,yFt:10,level:0,activity:'home'});
   figure.frame.floorLevels=new Map([[0,[{x:0,z:0,w:8,d:8,h:.1}]]]);
   ledger.accept(figure.key,accepted);
-  const body={radiusM:.4,heightM:1.7};marketTestBody.current=body;
+  const body={radiusM:.4,heightM:1.7,footprint:{minXM:-.2,maxXM:.2,minZM:-.3,maxZM:.3,yawRad:0}};marketTestBody.current=body;
+  const turn=vi.spyOn(groundBuildingMotion,'canGroundBodyTurn').mockReturnValue(false);
   const space=new Map([['resident:'+figure.key,{...accepted,...body}]]);
   const log=vi.spyOn(routineDebugLog,'appendDebugLog').mockImplementation(()=>{});
   // The proposed ordinary step is outside the real destination slab, so its
@@ -1030,7 +1032,12 @@ describe('contact with the current street-owned resident body',()=>{
     }));
     expect(ledger.read(figure.key)).toEqual(accepted);
     expect(space.get('resident:'+figure.key)).toMatchObject({xM:2,yM:0,zM:2});
-  }finally{rendered.unmount();log.mockRestore();marketTestBody.current=null;}
+    expect(turn).not.toHaveBeenCalled();
+    (group as unknown as { rotation: {y:number} }).rotation.y = .5;
+    act(()=>frame({clock:{elapsedTime:8}},.1));
+    expect(turn).toHaveBeenCalledOnce();
+    expect(ledger.read(figure.key)).toEqual({...accepted,yawRad:.5});
+  }finally{rendered.unmount();turn.mockRestore();log.mockRestore();marketTestBody.current=null;}
  });
  it('holds both bodies while an occupied intermediate route is replanned and waits for acknowledgement',()=>{
   const point=(xM:number)=>({xM,yM:0,zM:0});
@@ -1151,22 +1158,25 @@ describe('contact with the current street-owned resident body',()=>{
 // A label follows a real body, but distance and floor still matter. Merely
 // framing a neighbor from outside must not advertise an immediately usable Meet.
 it('keeps an out-of-reach resident named without offering Meet until actual player feet approach',()=>{
- const select=vi.fn(),space=new Map<string,any>([['player',{xM:8,yM:0,zM:0,radiusM:.3,heightM:1.8}]]);
+ const select=vi.fn(),read=vi.fn(()=>null),space=new Map<string,any>([['player',{xM:108,yM:0,zM:200,radiusM:.3,heightM:1.8}]]);
  const figure={key:'675:b4:child:0',siteId:'wf-plot-675-4',occ:{id:17,burgId:675,name:'Dob Ironstead',householdMemberId:'b4:child:0',ageBand:'child',body:{},
   stationsByHour:Array(24).fill({xFt:10,yFt:10,level:0,activity:'home'})},frame:{widthFt:20,depthFt:20},placement:{gx:0,gz:0,rotationY:0,doorZSign:-1},surfaceY:0,doorPosition:{x:0,y:0,z:0}} as React.ComponentProps<typeof InteriorOccupantActor>['figure'];
  const ground={buildings:[],rosters:[]} as never;
- const rendered=render(<ActorPersonalSpaceContext.Provider value={space}><GroundFurnishingContext.Provider value={{origin:{x:0,z:0},onResident:select}}>
+ const rendered=render(<ActorPersonalSpaceContext.Provider value={space}><GroundFurnishingContext.Provider value={{origin:{x:100,z:200},onResident:select,marketLife:{read,paused:()=>false,permitted:()=>true,prepare:vi.fn(),stepPreparation:vi.fn(),publish:()=>false,replan:()=>false}}}>
   <InteriorOccupantActor figure={figure} clockRef={{current:10}} ground={ground}/>
  </GroundFurnishingContext.Provider></ActorPersonalSpaceContext.Provider>);
  const group=rendered.container.querySelector('group')!;Object.assign(group,{visible:true,position:{x:0,y:0,z:0}});
  const label=screen.getByTestId('interior-occupant-name-17'),sample=()=>act(()=>frameSubscriptions.at(-1)!.callback());
- sample();expect(label).not.toHaveAttribute('hidden');expect(label).toBeDisabled();expect(label).toHaveAccessibleName('Dob Ironstead');
+ sample();expect(read).not.toHaveBeenCalled();expect(label).not.toHaveAttribute('hidden');expect(label).toBeDisabled();expect(label).toHaveAccessibleName('Dob Ironstead');
  fireEvent.click(label);expect(select).not.toHaveBeenCalled();
- space.set('player',{xM:2,yM:0,zM:0,radiusM:.3,heightM:1.8});sample();expect(label).toBeEnabled();expect(label).toHaveAccessibleName('Meet Dob Ironstead');
+ space.set('player',{xM:102.5,yM:.75,zM:200,radiusM:.3,heightM:1.8});sample();expect(read).toHaveBeenCalledOnce();expect(label).toBeEnabled();expect(label).toHaveAccessibleName('Meet Dob Ironstead');
  fireEvent.click(label);expect(select).toHaveBeenCalledOnce();
  fireEvent.pointerOver(group);expect(document.body.style.cursor).toBe('pointer');
- space.set('player',{xM:2,yM:3.048,zM:0,radiusM:.3,heightM:1.8});sample();expect(label).toBeDisabled();
+ read.mockClear();space.set('player',{xM:102,yM:3.048,zM:200,radiusM:.3,heightM:1.8});sample();expect(label).toBeDisabled();expect(read).not.toHaveBeenCalled();
  expect(document.body.style.cursor).toBe('auto');
- space.delete('player');sample();expect(label).toBeDisabled();
+ space.delete('player');sample();expect(label).toBeDisabled();expect(read).not.toHaveBeenCalled();
+ space.set('player',{xM:102,yM:0,zM:200,radiusM:.3,heightM:1.8});
+ Object.assign(group,{position:{x:Number.NaN,y:0,z:0}});sample();expect(label).toBeDisabled();expect(read).not.toHaveBeenCalled();
+ Object.assign(group,{visible:false,position:{x:0,y:0,z:0}});sample();expect(label).toHaveAttribute('hidden');expect(read).not.toHaveBeenCalled();
  rendered.unmount();
 });

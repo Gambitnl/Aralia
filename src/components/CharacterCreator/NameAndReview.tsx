@@ -37,7 +37,7 @@
  * 
  * @file src/components/CharacterCreator/NameAndReview.tsx
  */
-import React, { useState, useContext, useEffect, useMemo, useRef } from 'react';
+import React, { Suspense, lazy, useState, useContext, useEffect, useMemo, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { PlayerCharacter, DraconicAncestryInfo } from '../../types';
 import { RACES_DATA, WEAPONS_DATA, MASTERY_DATA, DRAGONBORN_ANCESTRIES } from '../../constants';
@@ -50,12 +50,44 @@ import SpellContext from '../../context/SpellContext';
 import Tooltip from '../ui/Tooltip';
 import { CreationStepLayout } from './ui/CreationStepLayout';
 import { SplitPaneLayout } from '../ui/SplitPaneLayout';
-import { Shield, Zap, BookOpen } from 'lucide-react';
+import { Shield, Zap, BookOpen, Package } from 'lucide-react';
 import { Button } from '../ui/Button';
+import { getStartingKitSummary } from '../../systems/character/buildStartingLoadout';
 import { ClassIcon } from '../../utils/classIcons';
 import { findSubclass } from '../../data/classes/subclasses';
 import { getAgeAdjustmentSummary } from './hooks/useCharacterAssembly';
 import type { PortraitGenerationStatus } from './state/characterCreatorState';
+import { recipeFromCharacter } from '../../systems/entities3d/recipeFromCharacter';
+import { generateEntityBlueprint } from '../../systems/entities3d/generateEntityBlueprint';
+
+const AppearancePreview3D = lazy(() => import('./AppearancePreview3D'));
+
+function canUseWebGl(): boolean {
+  if (typeof document === 'undefined') return false;
+  try {
+    const canvas = document.createElement('canvas');
+    return Boolean(canvas.getContext('webgl2') || canvas.getContext('webgl'));
+  } catch {
+    return false;
+  }
+}
+
+class ReviewPreviewErrorBoundary extends React.Component<{ children: React.ReactNode }, { hasError: boolean }> {
+  state = { hasError: false };
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+  render(): React.ReactNode {
+    if (this.state.hasError) {
+      return (
+        <div className="flex items-center justify-center h-full text-xs text-gray-500 italic">
+          3D preview unavailable on this renderer.
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 interface NameAndReviewProps {
   characterPreview: PlayerCharacter;
@@ -143,6 +175,11 @@ const NameAndReview: React.FC<NameAndReviewProps> = ({
   const isGeneratingPortrait = portrait.status === 'requesting' || portrait.status === 'polling';
   const hasSeededDescriptionRef = useRef(false);
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const webGlAvailable = useMemo(() => canUseWebGl(), []);
+  const previewBlueprint = useMemo(
+    () => generateEntityBlueprint(recipeFromCharacter(characterPreview)),
+    [characterPreview],
+  );
 
   const fallbackPortraitGlyph = useMemo(() => {
     switch (charClass.id) {
@@ -406,7 +443,7 @@ const NameAndReview: React.FC<NameAndReviewProps> = ({
           }
           preview={
             <div className="flex flex-col h-full">
-              <div className="flex justify-between items-end mb-6 border-b border-gray-700 pb-4">
+              <div className="flex justify-between items-end mb-4 border-b border-gray-700 pb-4">
                 <div>
                   <h2 className="text-3xl font-bold text-amber-400 font-cinzel">{name || 'Unnamed Hero'}</h2>
                   <p className="text-gray-400 font-medium flex items-center gap-1.5">
@@ -431,148 +468,234 @@ const NameAndReview: React.FC<NameAndReviewProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 overflow-y-auto pr-2 custom-scrollbar">
-                {/* Attributes Column */}
-                <section>
-                  <h3 className="text-xs font-black text-gray-400 uppercase tracking-widest mb-3 flex items-center gap-2">
-                    <Shield size={14} /> Core Attributes
-                  </h3>
-                  <div className="grid grid-cols-3 gap-2">
-                    {Object.entries(finalAbilityScores).map(([ability, value]) => (
-                      <div key={ability} className="bg-gray-900/40 border border-gray-700/50 rounded-lg p-2 text-center">
-                        <div className="text-[9px] text-gray-400 uppercase font-bold mb-0.5">{ability.substring(0, 3)}</div>
-                        <div className="text-lg font-bold text-white leading-none">{value}</div>
-                        <div className="text-xs font-medium text-gray-400 mt-0.5">{getAbilityModifierString(value as number)}</div>
-                      </div>
-                    ))}
-                  </div>
-
-                  {ageAdjustment && (ageAdjustment.statPenalty !== 0 || ageAdjustment.sizeModifier) && (
-                    <p className="mt-2 text-[11px] leading-tight text-amber-300/80">
-                      {ageAdjustment.statPenalty !== 0 && (
-                        <>
-                          These scores include a{' '}
-                          <span className="font-semibold">
-                            {ageAdjustment.statPenalty > 0 ? '+' : ''}{ageAdjustment.statPenalty}
-                          </span>{' '}
-                          {ageAdjustment.band} age {ageAdjustment.statPenalty < 0 ? 'penalty' : 'bonus'} to every
-                          ability score (age {characterPreview.age}).
-                        </>
-                      )}
-                      {ageAdjustment.sizeModifier && (
-                        <>
-                          {ageAdjustment.statPenalty !== 0 ? ' ' : `As a ${ageAdjustment.band} (age ${characterPreview.age}), `}
-                          {ageAdjustment.statPenalty !== 0 ? 'Your' : 'your'} size is reduced to {ageAdjustment.sizeModifier}.
-                        </>
-                      )}
-                    </p>
-                  )}
-
-                  <h3 className="text-xs font-black text-gray-400 uppercase tracking-widest mt-6 mb-3 flex items-center gap-2">
-                    <Zap size={14} /> Proficiencies
-                  </h3>
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap gap-1.5">
-                      {skills.map(s => (
-                        <span key={s.id} className="text-[11px] bg-sky-900/30 text-sky-300 px-2 py-0.5 rounded border border-sky-700/30">
-                          {s.name}
-                        </span>
+              {/* Two-column review layout: stats & features stacked on the left, tall 3D character showcase on the right. */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 flex-1 min-h-0">
+                {/* Left column: Core Attributes + Class & Racial Features stacked vertically */}
+                <div className="flex flex-col gap-6 overflow-y-auto pr-2 custom-scrollbar min-h-0">
+                  {/* Attributes Column */}
+                  <section>
+                    <h3 className="text-xs font-black text-gray-400 uppercase tracking-widest mb-3 flex items-center gap-2">
+                      <Shield size={14} /> Core Attributes
+                    </h3>
+                    <div className="grid grid-cols-3 gap-2">
+                      {Object.entries(finalAbilityScores).map(([ability, value]) => (
+                        <div key={ability} className="bg-gray-900/40 border border-gray-700/50 rounded-lg p-2 text-center">
+                          <div className="text-[9px] text-gray-400 uppercase font-bold mb-0.5">{ability.substring(0, 3)}</div>
+                          <div className="text-lg font-bold text-white leading-none">{value}</div>
+                          <div className="text-xs font-medium text-gray-400 mt-0.5">{getAbilityModifierString(value as number)}</div>
+                        </div>
                       ))}
-                      {selectedWeaponMasteries?.map(id => {
-                        const w = WEAPONS_DATA[id];
-                        return w ? (
-                          <span key={id} className="text-[11px] bg-amber-900/20 text-amber-200 px-2 py-0.5 rounded border border-amber-700/30">
-                            {w.name} ({MASTERY_DATA[w.mastery!]?.name})
+                    </div>
+
+                    {ageAdjustment && (ageAdjustment.statPenalty !== 0 || ageAdjustment.sizeModifier) && (
+                      <p className="mt-2 text-[11px] leading-tight text-amber-300/80">
+                        {ageAdjustment.statPenalty !== 0 && (
+                          <>
+                            These scores include a{' '}
+                            <span className="font-semibold">
+                              {ageAdjustment.statPenalty > 0 ? '+' : ''}{ageAdjustment.statPenalty}
+                            </span>{' '}
+                            {ageAdjustment.band} age {ageAdjustment.statPenalty < 0 ? 'penalty' : 'bonus'} to every
+                            ability score (age {characterPreview.age}).
+                          </>
+                        )}
+                        {ageAdjustment.sizeModifier && (
+                          <>
+                            {ageAdjustment.statPenalty !== 0 ? ' ' : `As a ${ageAdjustment.band} (age ${characterPreview.age}), `}
+                            {ageAdjustment.statPenalty !== 0 ? 'Your' : 'your'} size is reduced to {ageAdjustment.sizeModifier}.
+                          </>
+                        )}
+                      </p>
+                    )}
+
+                    <h3 className="text-xs font-black text-gray-400 uppercase tracking-widest mt-6 mb-3 flex items-center gap-2">
+                      <Zap size={14} /> Proficiencies
+                    </h3>
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap gap-1.5">
+                        {skills.map(s => (
+                          <span key={s.id} className="text-[11px] bg-sky-900/30 text-sky-300 px-2 py-0.5 rounded border border-sky-700/30">
+                            {s.name}
                           </span>
+                        ))}
+                        {selectedWeaponMasteries?.map(id => {
+                          const w = WEAPONS_DATA[id];
+                          return w ? (
+                            <span key={id} className="text-[11px] bg-amber-900/20 text-amber-200 px-2 py-0.5 rounded border border-amber-700/30">
+                              {w.name} ({MASTERY_DATA[w.mastery!]?.name})
+                            </span>
+                          ) : null;
+                        })}
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* Features & Spells Section */}
+                  <section>
+                    <h3 className="text-xs font-black text-gray-400 uppercase tracking-widest mb-3 flex items-center gap-2">
+                      <BookOpen size={14} /> Class & Racial Features
+                    </h3>
+                    <div className="space-y-2 text-sm">
+                      {selectedSpeciesSize && (
+                        <div className="text-gray-300">
+                          <span className="text-amber-500/80 font-semibold mr-2">Species Size:</span>
+                          {selectedSpeciesSize}
+                        </div>
+                      )}
+                      {selectedDraconicAncestry && (
+                        <div className="text-gray-300">
+                          <span className="text-amber-500/80 font-semibold mr-2">Draconic Ancestry:</span>
+                          {selectedDraconicAncestry.type} ({selectedDraconicAncestry.damageType})
+                        </div>
+                      )}
+                      {elvenLineageDetails && (
+                        <div className="text-gray-300">
+                          <span className="text-amber-500/80 font-semibold mr-2">Elven Lineage:</span> {elvenLineageDetails.name}
+                        </div>
+                      )}
+                      {gnomeSubraceDetails && (
+                        <div className="text-gray-300">
+                          <span className="text-amber-500/80 font-semibold mr-2">Gnome Subrace:</span> {gnomeSubraceDetails.name}
+                        </div>
+                      )}
+                      {selectedFightingStyle && (
+                        <div className="text-gray-300">
+                          <span className="text-amber-500/80 font-semibold mr-2">Fighting Style:</span> {selectedFightingStyle.name}
+                        </div>
+                      )}
+                      {feats && feats.length > 0 && feats.map(featId => {
+                        const feat = FEATS_DATA.find(f => f.id === featId);
+                        return feat ? (
+                          <div key={featId} className="text-gray-300">
+                            <span className="text-amber-500/80 font-semibold mr-2">Feat:</span> {feat.name}
+                          </div>
                         ) : null;
                       })}
-                    </div>
-                  </div>
-                </section>
-
-                {/* Features & Spells Column */}
-                <section>
-                  <h3 className="text-xs font-black text-gray-400 uppercase tracking-widest mb-3 flex items-center gap-2">
-                    <BookOpen size={14} /> Class & Racial Features
-                  </h3>
-                  <div className="space-y-2 text-sm">
-                    {selectedSpeciesSize && (
-                      <div className="text-gray-300">
-                        <span className="text-amber-500/80 font-semibold mr-2">Species Size:</span>
-                        {selectedSpeciesSize}
-                      </div>
-                    )}
-                    {selectedDraconicAncestry && (
-                      <div className="text-gray-300">
-                        <span className="text-amber-500/80 font-semibold mr-2">Draconic Ancestry:</span>
-                        {selectedDraconicAncestry.type} ({selectedDraconicAncestry.damageType})
-                      </div>
-                    )}
-                    {elvenLineageDetails && (
-                      <div className="text-gray-300">
-                        <span className="text-amber-500/80 font-semibold mr-2">Elven Lineage:</span> {elvenLineageDetails.name}
-                      </div>
-                    )}
-                    {gnomeSubraceDetails && (
-                      <div className="text-gray-300">
-                        <span className="text-amber-500/80 font-semibold mr-2">Gnome Subrace:</span> {gnomeSubraceDetails.name}
-                      </div>
-                    )}
-                    {selectedFightingStyle && (
-                      <div className="text-gray-300">
-                        <span className="text-amber-500/80 font-semibold mr-2">Fighting Style:</span> {selectedFightingStyle.name}
-                      </div>
-                    )}
-                    {feats && feats.length > 0 && feats.map(featId => {
-                      const feat = FEATS_DATA.find(f => f.id === featId);
-                      return feat ? (
-                        <div key={featId} className="text-gray-300">
-                          <span className="text-amber-500/80 font-semibold mr-2">Feat:</span> {feat.name}
+                      {selectedDivineOrder && <div className="text-gray-300"><span className="text-purple-400 font-semibold mr-2">Divine Order:</span> {selectedDivineOrder}</div>}
+                      {selectedDruidOrder && <div className="text-gray-300"><span className="text-emerald-400 font-semibold mr-2">Primal Order:</span> {selectedDruidOrder}</div>}
+                      {subclassSummary && (
+                        <div className="text-gray-300">
+                          <span className="text-pink-400 font-semibold mr-2">{subclassSummary.label}:</span>
+                          {subclassSummary.name}
                         </div>
-                      ) : null;
-                    })}
-                    {selectedDivineOrder && <div className="text-gray-300"><span className="text-purple-400 font-semibold mr-2">Divine Order:</span> {selectedDivineOrder}</div>}
-                    {selectedDruidOrder && <div className="text-gray-300"><span className="text-emerald-400 font-semibold mr-2">Primal Order:</span> {selectedDruidOrder}</div>}
-                    {subclassSummary && (
-                      <div className="text-gray-300">
-                        <span className="text-pink-400 font-semibold mr-2">{subclassSummary.label}:</span>
-                        {subclassSummary.name}
+                      )}
+                    </div>
+
+                    {(allKnownCantrips.length > 0 || allKnownSpells.length > 0) && (
+                      <>
+                        <h3 className="text-xs font-black text-gray-400 uppercase tracking-widest mt-6 mb-3">Magic Manifest</h3>
+                        <div className="space-y-3">
+                          {allKnownCantrips.length > 0 && (
+                            <div>
+                              <span className="text-[10px] text-gray-400 uppercase font-bold block mb-1">Cantrips</span>
+                              <div className="flex flex-wrap gap-1">
+                                {allKnownCantrips.map(s => (
+                                  <span key={s.id} className="text-[10px] bg-purple-900/20 text-purple-300 px-1.5 py-0.5 rounded border border-purple-700/30">
+                                    {s.name}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                          {allKnownSpells.length > 0 && (
+                            <div>
+                              <span className="text-[10px] text-gray-400 uppercase font-bold block mb-1">1st Level Spells</span>
+                              <div className="flex flex-wrap gap-1">
+                                {allKnownSpells.map(s => (
+                                  <span key={s.id} className="text-[10px] bg-indigo-900/20 text-indigo-300 px-1.5 py-0.5 rounded border border-indigo-700/30">
+                                    {s.name}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    )}
+
+                    {(() => {
+                      const kit = getStartingKitSummary(charClass.id);
+                      if (kit.equipped.length === 0 && kit.carried.length === 0) return null;
+                      return (
+                        <div className="mt-6" data-testid="starting-class-kit-summary">
+                          <h3 className="text-xs font-black text-gray-400 uppercase tracking-widest mb-3 flex items-center gap-2">
+                            <Package size={14} /> Starting Class Kit
+                            <span className="ml-auto text-[11px] font-bold text-amber-400 normal-case">{kit.gold} gp</span>
+                          </h3>
+                          <div className="bg-gray-900/40 border border-gray-700/50 rounded-lg p-3 space-y-2.5">
+                            {kit.equipped.length > 0 && (
+                              <div>
+                                <span className="text-[10px] text-emerald-300/80 uppercase font-bold block mb-1">Equipped</span>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {kit.equipped.map((entry) => (
+                                    <span
+                                      key={entry.id}
+                                      className="text-[11px] bg-emerald-950/40 text-emerald-200 px-2 py-0.5 rounded border border-emerald-700/40"
+                                    >
+                                      {entry.name}
+                                      {entry.equippedSlot ? ` (${entry.equippedSlot})` : ''}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                            {kit.carried.length > 0 && (
+                              <div>
+                                <span className="text-[10px] text-gray-400 uppercase font-bold block mb-1">Carried Pack &amp; Tools</span>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {kit.carried.map((entry) => (
+                                    <span
+                                      key={entry.id}
+                                      className="text-[11px] bg-gray-800/70 text-gray-300 px-2 py-0.5 rounded border border-gray-700/50"
+                                    >
+                                      {entry.quantity > 1 ? `${entry.quantity}× ` : ''}
+                                      {entry.name}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </section>
+                </div>
+
+                {/* Right column: Full-height 3D character showcase */}
+                <div
+                  data-testid="review-3d-preview"
+                  className="flex flex-col rounded-xl border border-amber-500/25 bg-gray-950/75 overflow-hidden min-h-[360px] lg:min-h-0 lg:h-full"
+                >
+                  <div className="flex items-center justify-between px-3 py-1.5 bg-gray-900/80 border-b border-gray-800">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                      3D Character &amp; Starting Kit
+                    </span>
+                    <span className="text-[10px] text-gray-400">
+                      {characterPreview.visuals?.gender ?? 'Male'} {getCharacterRaceDisplayString(characterPreview)}
+                    </span>
+                  </div>
+                  <div className="relative flex-1 min-h-[320px] w-full bg-gradient-to-b from-slate-900/80 to-gray-950">
+                    {webGlAvailable ? (
+                      <ReviewPreviewErrorBoundary>
+                        <Suspense
+                          fallback={
+                            <div className="flex items-center justify-center h-full text-xs text-gray-500">
+                              Loading 3D character...
+                            </div>
+                          }
+                        >
+                          <AppearancePreview3D blueprint={previewBlueprint} />
+                        </Suspense>
+                      </ReviewPreviewErrorBoundary>
+                    ) : (
+                      <div className="flex items-center justify-center h-full text-xs text-gray-400 px-3 text-center">
+                        Wildkin 3D character ready ({characterPreview.visuals?.gender ?? 'Male'}{' '}
+                        {getCharacterRaceDisplayString(characterPreview)} {charClass.name})
                       </div>
                     )}
                   </div>
-
-                  {(allKnownCantrips.length > 0 || allKnownSpells.length > 0) && (
-                    <>
-                      <h3 className="text-xs font-black text-gray-400 uppercase tracking-widest mt-6 mb-3">Magic Manifest</h3>
-                      <div className="space-y-3">
-                        {allKnownCantrips.length > 0 && (
-                          <div>
-                            <span className="text-[10px] text-gray-400 uppercase font-bold block mb-1">Cantrips</span>
-                            <div className="flex flex-wrap gap-1">
-                              {allKnownCantrips.map(s => (
-                                <span key={s.id} className="text-[10px] bg-purple-900/20 text-purple-300 px-1.5 py-0.5 rounded border border-purple-700/30">
-                                  {s.name}
-                                </span>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                        {allKnownSpells.length > 0 && (
-                          <div>
-                            <span className="text-[10px] text-gray-400 uppercase font-bold block mb-1">1st Level Spells</span>
-                            <div className="flex flex-wrap gap-1">
-                              {allKnownSpells.map(s => (
-                                <span key={s.id} className="text-[10px] bg-indigo-900/20 text-indigo-300 px-1.5 py-0.5 rounded border border-indigo-700/30">
-                                  {s.name}
-                                </span>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    </>
-                  )}
-                </section>
+                </div>
               </div>
             </div>
           }

@@ -185,6 +185,59 @@ describe('atlas worker cache and cleanup', () => {
     await retry;
   });
 
+  it.each(['silent', 'atlas-only', 'model-only'] as const)('ends a %s worker attempt without installing partial data and permits retry', async (kind) => {
+    clearResponsiveAtlasPreparationCacheForTests();
+    const canonical = getBridgeAtlas(CONTROLLED_SEED);
+    const baseline = liveWorkerCount();
+    const worker = new AtlasTestWorker();
+    const request = { seed: CONTROLLED_SEED };
+    vi.useFakeTimers();
+    try {
+      const first = prepareResponsiveAtlas(request, () => worker.asWorker());
+      const lateCallback = worker.onmessage!;
+      let result: 'pending' | 'resolved' | Error = 'pending';
+      const handled = first.then(
+        () => { result = 'resolved'; },
+        error => { result = error; },
+      );
+      if (kind === 'atlas-only') {
+        worker.emit({ type: 'atlas', atlas: prepared.atlas, transferProperties: prepared.transferProperties });
+      } else if (kind === 'model-only') {
+        worker.emit({ type: 'model', model: prepared.model });
+      }
+      const unexpectedFactory = vi.fn(() => new AtlasTestWorker().asWorker());
+      expect(prepareResponsiveAtlas(request, unexpectedFactory)).toBe(first);
+      expect(unexpectedFactory).not.toHaveBeenCalled(); // closing/reopening joins the original safe attempt
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(result).toBe('pending');
+      expect(worker.terminate).not.toHaveBeenCalled();
+      expect(peekBridgeAtlas(CONTROLLED_SEED)).toBe(canonical);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(result).toBeInstanceOf(Error);
+      expect(String(result)).toMatch(/atlas.*(timed out|taking too long|did not finish)/i);
+      expect(worker.terminate).toHaveBeenCalledOnce();
+      expect(liveWorkerCount()).toBe(baseline);
+      expect(peekBridgeAtlas(CONTROLLED_SEED)).toBe(canonical);
+
+      const replacement = new AtlasTestWorker();
+      const retry = prepareResponsiveAtlas(request, () => replacement.asWorker());
+      expect(retry).not.toBe(first);
+      lateCallback({ data: { type: 'atlas', atlas: prepared.atlas, transferProperties: prepared.transferProperties } } as MessageEvent<ResponsiveAtlasResponse>);
+      lateCallback({ data: { type: 'model', model: prepared.model } } as MessageEvent<ResponsiveAtlasResponse>);
+      expect(peekBridgeAtlas(CONTROLLED_SEED)).toBe(canonical);
+      expect(replacement.terminate).not.toHaveBeenCalled();
+      replacement.complete();
+      expect((await retry).atlas).toBe(peekBridgeAtlas(CONTROLLED_SEED));
+      await handled;
+    } finally {
+      // The unpatched worker remains pending in RED; do not leak it or poison other tests.
+      worker.onerror?.({ message: 'disposing baseline test worker' });
+      vi.useRealTimers();
+      clearResponsiveAtlasPreparationCacheForTests();
+    }
+  });
+
+
   it('does not cache a constructor failure', async () => {
     clearResponsiveAtlasPreparationCacheForTests();
     const first = prepareResponsiveAtlas({ seed: CONTROLLED_SEED }, () => { throw new Error('spawn failed'); });

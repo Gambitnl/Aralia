@@ -354,6 +354,8 @@ const GRAPH_SAMPLES = 120;
 
 interface Recording {
   startedAt: number;
+  excludedGapCount: number;
+  longestExcludedGapMs: number;
   frames: number[];
   gpuFrames: number[];
   cpuFrames: number[];
@@ -473,8 +475,14 @@ export class PerfSession {
     // A visible one-second gap can be a real freeze. Retain its evidence even
     // when it is too ambiguous for rolling FPS (sleep/debugger suspension can
     // look identical). Explicit hidden/resumed intervals were excluded above.
-    if (unclassifiedGap) notes.push('Gap over one second: possible suspension or page stall; excluded from rolling FPS.');
-    else {
+    if (unclassifiedGap) {
+      notes.push('Gap over one second: possible suspension or page stall; excluded from rolling FPS.');
+      const rec = this.recording;
+      if (rec && previous >= rec.startedAt && Number.isFinite(delta)) {
+        rec.excludedGapCount++;
+        rec.longestExcludedGapMs = Math.max(rec.longestExcludedGapMs, delta);
+      }
+    } else {
       this.attribution.recordFrame(previous, nowMs);
       this.frames.push(delta);
       if (this.recording) this.recording.frames.push(delta);
@@ -933,6 +941,8 @@ export class PerfSession {
   startRecording(): void {
     this.recording = {
       startedAt: performance.now(),
+      excludedGapCount: 0,
+      longestExcludedGapMs: 0,
       frames: [],
       gpuFrames: [],
       cpuFrames: [],
@@ -1134,7 +1144,10 @@ export class PerfSession {
 
   private reportFor(rec: Recording): string {
     const frames = rec.frames;
-    if (frames.length === 0) return `${this.label} — capture ended with no frames.`;
+    const gapCount = rec.excludedGapCount;
+    const excluded = `  gaps     ${gapCount} visible interval${gapCount === 1 ? '' : 's'} over ${IMPLAUSIBLE_FRAME_MS} ms excluded` +
+      (gapCount ? `; longest ${rec.longestExcludedGapMs.toFixed(1)} ms; cause unknown (possible suspension or page stall)` : '');
+    if (frames.length === 0) return `${this.label} — capture ended with no frames accepted.\n${excluded}`;
 
     const sorted = frames.slice().sort((a, b) => a - b);
     const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))];
@@ -1144,7 +1157,8 @@ export class PerfSession {
     const c = rec.worstCounters;
 
     return [
-      `${this.label} [${this.api}] — capture of ${(total / 1000).toFixed(1)} s, ${frames.length} frames`,
+      `${this.label} [${this.api}] — capture of ${(total / 1000).toFixed(1)} s of accepted frame time, ${frames.length} frame${frames.length === 1 ? '' : 's'}`,
+      excluded,
       `  fps      ${(1000 / mean).toFixed(1)} mean · ${(1000 / at(0.95)).toFixed(1)} at the 5% worst frames`,
       `  frame    ${mean.toFixed(1)} ms mean · ${at(0.5).toFixed(1)} median · ${at(0.95).toFixed(1)} p95 · ${at(0.99).toFixed(1)} p99 · ${sorted[sorted.length - 1].toFixed(1)} worst`,
       `  stalls   ${stalls} frames over ${STALL_MS.toFixed(0)} ms (${((stalls / frames.length) * 100).toFixed(1)}%)`,

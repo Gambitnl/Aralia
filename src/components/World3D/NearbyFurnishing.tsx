@@ -27,6 +27,7 @@ import {siteOrientationFromQuad,sitePartScenePosition,worldOffsetToSiteLocal} fr
 import {groundSurfaceYM} from './terrain/groundSurfaceYM';
 import {GroundFurnishingContext} from './GroundFurnishingContext';
 import {furnishingReachError,type AvatarFootfall,type FurnishingPick} from './groundFurnishingInteraction';
+import {beginWorld3DWork,endWorld3DWork} from '@/devtools/perf/world3dLivePerf';
 
 type Candidate={id:string;name:string;pick:FurnishingPick};
 export type NearbyFurnishingAction={id:string;name:string;detail?:string;activate:()=>void};
@@ -39,7 +40,7 @@ export function mountedFurnishings(ground:GroundWorld|null,loaded:LoadedChunk[])
   const mounted=new Set(loaded.flatMap(chunk=>chunk.bundle.sites.map(site=>site.id)));
   return ground.buildings.flatMap(building=>{
     if(!mounted.has(building.id)||!/^wf-plot-\d+-\d+$/.test(building.id)||building.cornersM.length<4)return [];
-    const transform={groupX:building.xM,groupZ:building.zM,surfaceY:groundSurfaceYM(ground,building.xM,building.zM),...siteOrientationFromQuad(building.cornersM)};
+    const transform={groupX:building.xM,groupZ:building.zM,surfaceY:(building.waterfront?.baseY ?? groundSurfaceYM(ground,building.xM,building.zM)),...siteOrientationFromQuad(building.cornersM)};
     const seen=new Set<string>();
     return building.parts.flatMap(part=>{
       const f=part.furnishing;
@@ -92,6 +93,8 @@ export function NearbyFurnishing({ground,loaded,readFootfall,resolvePlan,enabled
   useEffect(()=>{plans.current=new Map();last.current='reset';},[candidates,resolvePlan]);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;onChange?.([]);};},[onChange]);
   useFrame((_,delta)=>{
+    const _furnT0=beginWorld3DWork();
+    try {
     elapsed.current+=delta;if(elapsed.current<.1)return;elapsed.current=0;
     const c=current.current,feet=c.readFootfall();
     const nearby=c.enabled&&c.context?.onSelect&&c.resolvePlan?nearbyFurnishingCandidates(c.candidates,feet):[];
@@ -119,6 +122,9 @@ export function NearbyFurnishing({ground,loaded,readFootfall,resolvePlan,enabled
       if(!now||!plan||furnishingReachError(plan,now.pick,live.readFootfall()))return;
       live.context.onSelect(now.pick);
     }})));
+    } finally {
+      endWorld3DWork('gameplay: nearby probes',_furnT0);
+    }
   });
   return null;
 }

@@ -51,7 +51,7 @@ import type { ClothClearance } from './clothGarment';
 import type { ClothPanel } from './garmentPanels';
 import type { ClothSdfColliderSet } from './sdfColliders';
 import type { BipedBoneName } from '../skeletonBuilder';
-import { clothWind } from './clothSystem';
+import { clothGrab, resolveEffectiveClothWind } from './clothSystem';
 import { JoltSurfaceCollider } from './joltSurfaceCollider';
 import { toonMaterial } from '../toon';
 
@@ -179,6 +179,7 @@ export class JoltClothGarment {
 
   private disposed = false;
   private initialized = false;
+  private skipNextOnBeforeRender = false;
   private lastStepMs = -1;
   private windYawDeg = 0;
   private windWasOn = false;
@@ -331,7 +332,13 @@ export class JoltClothGarment {
     mesh.matrixAutoUpdate = false;
     mesh.matrixWorldAutoUpdate = false;
     mesh.matrixWorld.identity();
-    mesh.onBeforeRender = () => this.stepFrame();
+    mesh.onBeforeRender = () => {
+      if (this.skipNextOnBeforeRender) {
+        this.skipNextOnBeforeRender = false;
+        return;
+      }
+      this.stepFrame();
+    };
     mesh.userData.clothGarment = this;
     this.mesh = mesh;
 
@@ -937,6 +944,15 @@ export class JoltClothGarment {
   // PER-FRAME 120 HZ SUB-STEPPED SIMULATION LOOP
   // ==========================================================================
 
+  /**
+   * Steps Jolt cloth BEFORE Three.js uploads vertex buffers in `projectObject`
+   * so cloth positions never render a frame behind the posed body.
+   */
+  stepBeforeRender(): void {
+    this.stepFrame();
+    this.skipNextOnBeforeRender = true;
+  }
+
   private stepFrame(): void {
     if (!this.initialized || this.disposed || this.clipFrozen || !this.jolt || !this.joltInterface || !this.bodyInterface || !this.softBody) {
       return;
@@ -950,10 +966,12 @@ export class JoltClothGarment {
     // while a fast catch-up rAF frame whose skeleton actually advanced is
     // NEVER skipped (preventing a striding bare leg from overtaking cloth!).
     const poseMoved = this.surfaceCollider.beginFrame(this.bones, this.boneInverses);
-    const w = clothWind();
+    const w = resolveEffectiveClothWind(now);
     const hasWind = Boolean(w && w.speed > 0.05);
+    const grab = clothGrab();
+    const hasGrab = Boolean(grab && grab.radius > 0 && grab.strength > 0);
 
-    if (elapsedMs < 11 && !poseMoved) return;
+    if (elapsedMs < 11 && !poseMoved && !hasGrab && !hasWind) return;
     this.lastStepMs = now;
 
     const dt = Math.max(1 / 180, Math.min(1 / 60, elapsedMs * 0.001));
@@ -966,8 +984,8 @@ export class JoltClothGarment {
     // True calm-air physics sleep: if the character is paused/motionless in
     // dead-still air AND the cloak has already finished its natural swing to
     // rest (`isAsleep`), hold exact static equilibrium at 0.00 mm jitter and
-    // ~0.05 ms CPU. Wakes instantaneously on ANY motion or wind!
-    if (poseMoved || hasWind) {
+    // ~0.05 ms CPU. Wakes instantaneously on ANY motion, wind, or 3D cloth tug!
+    if (poseMoved || hasWind || hasGrab) {
       this.calmFrames = 0;
       this.isAsleep = false;
     } else {
@@ -1241,7 +1259,7 @@ export class JoltClothGarment {
     //    horizontal unfurling impulses BEFORE Jolt XPBD integration so unfurling
     //    NEVER fights Jolt's edge/shear/LRA constraints!
     const spread = joltTuning.spreadStrength;
-    const needPreRead = hasWind || (spread > 0.01 && poseMoved);
+    const needPreRead = hasWind || hasGrab || (spread > 0.01 && poseMoved);
     if (needPreRead) {
       for (let i = 0; i < nVerts; i++) {
         const vert = verts.at(i);
@@ -1328,6 +1346,45 @@ export class JoltClothGarment {
     // hands/wrists (`G_wind_0`) or boots (`J_arms_overhead`)!
     if (spread > 0.01 && (poseMoved || hasWind)) {
       this.applyOpenAirUnfurling(spread, dt);
+    }
+
+    // Apply bounded spring-pull velocity from Doll Poser 2.0's 3D Cloak Tug tool
+    // inside `velBuf` BEFORE Jolt XPBD integration so Jolt's edge/bend/surface
+    // constraints deform smoothly with zero vertex explosions or skin clipping.
+    if (hasGrab && grab) {
+      const [ax, ay, az] = grab.anchor;
+      const [tx, ty, tz] = grab.target;
+      const rad = Math.max(grab.radius, 0.28);
+      const abx = tx - ax, aby = ty - ay, abz = tz - az;
+      const abLenSq = abx * abx + aby * aby + abz * abz;
+      for (let i = cols; i < nVerts; i++) {
+        if (this.invMass[i] <= 0) continue;
+        const o = i * 3;
+        const px = this.posBuf[o], py = this.posBuf[o + 1], pz = this.posBuf[o + 2];
+        // Distance to the [anchor -> target] tug corridor so sustained drags keep holding fabric.
+        const tSeg = abLenSq > 1e-6
+          ? Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / abLenSq))
+          : 0;
+        const cx = ax + abx * tSeg;
+        const cy = ay + aby * tSeg;
+        const cz = az + abz * tSeg;
+        const dist = Math.hypot(px - cx, py - cy, pz - cz);
+        if (dist >= rad) continue;
+        const uR = 1 - dist / rad;
+        const fall = uR * uR * (3 - 2 * uR) * grab.strength;
+        let dvx = (tx - px) * 18.0;
+        let dvy = (ty - py) * 18.0;
+        let dvz = (tz - pz) * 18.0;
+        const speed = Math.hypot(dvx, dvy, dvz);
+        if (speed > 4.8) {
+          const cap = 4.8 / speed;
+          dvx *= cap; dvy *= cap; dvz *= cap;
+        }
+        const blend = Math.min(0.82, 0.72 * fall);
+        this.velBuf[o] = this.velBuf[o] * (1 - blend) + dvx * blend;
+        this.velBuf[o + 1] = this.velBuf[o + 1] * (1 - blend) + dvy * blend;
+        this.velBuf[o + 2] = this.velBuf[o + 2] * (1 - blend) + dvz * blend;
+      }
     }
 
     if (needPreRead) {

@@ -63,6 +63,7 @@ import {
   HORN_STYLE_LABELS,
 } from '../../systems/entities3d/appearance';
 import { generateEntityBlueprint } from '../../systems/entities3d/generateEntityBlueprint';
+import { buildStartingLoadout } from '../../systems/character/buildStartingLoadout';
 import { CreationStepLayout } from './ui/CreationStepLayout';
 import { Button } from '../ui/Button';
 
@@ -255,6 +256,19 @@ const VisualsSelection: React.FC<VisualsSelectionProps> = ({
     if (Object.keys(fill).length > 0) onAppearanceChange(fill);
   }, [raceId, options, classId, appearance, onAppearanceChange]);
 
+  const previewEquippedItems = useMemo(
+    () => (selectedClass ? buildStartingLoadout({ classId: selectedClass.id }).equippedItems : undefined),
+    [selectedClass],
+  );
+
+  const previewAppearance = useMemo<EntityAppearance>(
+    () => ({
+      ...appearance,
+      sex: visuals.gender === 'Female' ? 'female' : 'male',
+    }),
+    [appearance, visuals.gender],
+  );
+
   const recipe = useMemo<EntityRecipe | null>(
     () =>
       raceId
@@ -263,12 +277,13 @@ const VisualsSelection: React.FC<VisualsSelectionProps> = ({
             raceId,
             classId,
             seed: `creator:${raceId}`,
-            appearance,
+            appearance: previewAppearance,
+            ...(previewEquippedItems ? { equippedItems: previewEquippedItems } : {}),
             // before the class step there is no kit to wear: the body previews bare
             ...(selectedClass ? {} : { gearOverride: [] }),
           }
         : null,
-    [raceId, classId, appearance, selectedClass],
+    [raceId, classId, previewAppearance, previewEquippedItems, selectedClass],
   );
   const blueprint = useMemo(() => (recipe ? generateEntityBlueprint(recipe) : null), [recipe]);
 
@@ -286,6 +301,7 @@ const VisualsSelection: React.FC<VisualsSelectionProps> = ({
       hairStyle: 'Hair1',
       clothing: gender === 'Male' ? 'Shirt' : 'Corset',
     });
+    onAppearanceChange({ sex: gender === 'Female' ? 'female' : 'male' });
   };
 
   const handleRandomize = useCallback(() => {

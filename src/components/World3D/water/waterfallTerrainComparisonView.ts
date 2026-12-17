@@ -46,6 +46,7 @@ import type { ContactSnapshot, ContactVec3 } from '@/systems/world3d/river/water
 import type { RiverPose } from './riverReachScene';
 import {fitWaterfallCamera} from './riverWaterfallCamera';
 import type { TerrainComparisonWorkerRequest, TerrainComparisonWorkerResponse } from '@/systems/world3d/river/waterfallTerrainComparisons';
+import { createWorkerClient, type WorkerClient } from '@/workers/workerClient';
 
 import { TERRAIN_COMPARISON_CASES, RAPIDS_WATERFALL_SEQUENCE, type TerrainComparisonId } from '@/systems/world3d/river/waterfallTerrainProfiles';
 
@@ -85,7 +86,7 @@ export class WaterfallTerrainComparisonView {
   private filmMode: AttachedFilmMode = 'native';
   private studySnapshot: ContactSnapshot | null = null;
   private displayError: string | null = null;
-  private worker: Worker | null = null;
+  private worker: WorkerClient<TerrainComparisonWorkerRequest> | null = null;
   private busy = false;
   private latestRequestId = 0;
   private active = false;
@@ -149,10 +150,12 @@ export class WaterfallTerrainComparisonView {
     this.syncLiquid();
     if (on && !this.worker) {
       this.startWall = performance.now();
-      this.worker = new Worker(new URL('../../../systems/world3d/river/waterfallTerrainComparisons.worker.ts', import.meta.url), { type: 'module' });
-      this.worker.onmessage = event => {
+      this.error = null;
+      this.worker = createWorkerClient<TerrainComparisonWorkerRequest, TerrainComparisonWorkerResponse>({
+        factory: () => new Worker(new URL('../../../systems/world3d/river/waterfallTerrainComparisons.worker.ts', import.meta.url), { type: 'module' }),
+        lazy: true,
+        onMessage: message => {
         const started = performance.now();
-        const message: TerrainComparisonWorkerResponse = event.data;
         // A fast old batch can finish just before a newer control reaches the
         // worker. Its reply must not overwrite that control or clear its busy flag.
         if (message.requestId !== this.latestRequestId) return;
@@ -194,15 +197,21 @@ export class WaterfallTerrainComparisonView {
         this.publish(true);
         this.recordOperation?.('Waterfall reply: update controls', performance.now()-applied);
         this.recordOperation?.('Waterfall reply: geometry and display', performance.now()-started);
-      };
-      this.worker.onerror = event => { this.busy = false; this.error = event.message; this.publish(true); };
-      this.pending.push({ type: 'reset' });
+        },
+        onError: message => this.releaseFailedWorker(message),
+      });
+      try {
+        this.worker.start();
+        this.pending.push({ type: 'reset' });
+      } catch (error) {
+        this.releaseFailedWorker(error instanceof Error ? error.message : String(error));
+      }
     } else if (this.worker && !on) this.pending.push({ type: 'running', running: false });
     this.publish(true);
   }
   source(on: boolean): void { if(this.display==='native'&&this.selected){this.nativeCourses.get(this.selected)?.course.setSource(on);this.publish(true);return;}this.pending.push({ type: 'source', sourceOn: on }); }
   pause(on: boolean): void { if(this.display==='native'&&this.selected){this.nativeCourses.get(this.selected)?.setRunning(!on);this.publish(true);return;}this.pending.push({ type: 'running', running: !on }); }
-  reset(): void { this.error = null; this.startWall = performance.now(); if(this.display==='native'&&this.selected){this.nativeCourses.get(this.selected)?.dispose();this.nativeCourses.delete(this.selected);this.displayError=null;this.syncLiquid();this.publish(true);return;}this.pending.push({ type: 'reset' }); }
+  reset(): void { if (!this.integrated && this.active && !this.worker && this.display !== 'native') { this.open(true); return; } this.error = null; this.startWall = performance.now(); if(this.display==='native'&&this.selected){this.nativeCourses.get(this.selected)?.dispose();this.nativeCourses.delete(this.selected);this.displayError=null;this.syncLiquid();this.publish(true);return;}this.pending.push({ type: 'reset' }); }
   tick(): void {
     if(this.integrated)return;
     if(this.active&&this.display==='native'){
@@ -221,8 +230,21 @@ export class WaterfallTerrainComparisonView {
     const ticks = Math.min(4, Math.floor((now - this.lastStepRequest) * 120 / 1000));
     const request: TerrainComparisonWorkerRequest | null = this.pending.shift() ?? (running && ticks > 0 ? { type: 'step', ticks } : null);
     if (request?.type === 'step') this.lastStepRequest = now;
-    if (request) { this.busy = true; this.worker.postMessage({ ...request, requestId: ++this.latestRequestId }); }
+    if (request) {
+      this.busy = true;
+      try { this.worker.post({ ...request, requestId: ++this.latestRequestId }); }
+      catch (error) { this.releaseFailedWorker(error instanceof Error ? error.message : String(error)); }
+    }
     this.publish(false);
+  }
+  private releaseFailedWorker(message: string): void {
+    this.worker?.dispose();
+    this.worker = null;
+    this.busy = false;
+    this.pending.length = 0;
+    this.error = message;
+    // Keep the accepted surface. Only an explicit reopen/reset starts a new epoch.
+    this.publish(true);
   }
   private publish(force: boolean): void {
     const now = performance.now();
@@ -574,7 +596,7 @@ export class WaterfallTerrainComparisonView {
   }
   dispose(): void {
     for(const view of this.nativeCourses.values())view.dispose();this.nativeCourses.clear();
-    this.worker?.terminate(); this.worker = null;
+    this.worker?.dispose(); this.worker = null;
     this.attachedFilm.dispose();
     this.liquid?.dispose(); this.liquid = null; this.water.removeFromParent(); this.water.clear();
     for (const root of [this.group, this.diagnostic]) root.traverse(object => {

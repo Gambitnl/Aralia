@@ -33,7 +33,8 @@ export class ChunkStreamer {
   private maxConcurrent: number;
 
   private loaded = new Map<string, LoadedChunk>();
-  private pending = new Set<string>();
+  /** Only the currently owned request may complete a key, even after a loader swap. */
+  private pending = new Map<string, symbol>();
   private queue: Array<{ cx: number; cy: number; upgrade?: boolean }> = [];
   /** Keys currently sitting in `queue` (dedupe guard for the per-move upgrade scan). */
   private queuedKeys = new Set<string>();
@@ -58,7 +59,7 @@ export class ChunkStreamer {
   setLoader(loader: ChunkLoader): void {
     if (this.disposed || loader === this.loader) return;
     this.loader = loader;
-    for (const key of [...this.pending]) {
+    for (const key of [...this.pending.keys()]) {
       const { cx, cy } = parseChunkKey(key);
       // A pending key that is ALSO loaded was an in-flight LOD upgrade — keep
       // the flag or pump() would drop the requeued entry as already loaded.
@@ -76,7 +77,7 @@ export class ChunkStreamer {
     this.centerCx = cx;
     this.centerCy = cy;
 
-    const loadedKeys = new Set([...this.loaded.keys(), ...this.pending]);
+    const loadedKeys = new Set([...this.loaded.keys(), ...this.pending.keys()]);
     const diff = computeChunkDiff({ cx, cy }, this.loadRadius, this.unloadRadius, loadedKeys);
 
     // Unload chunks strictly beyond hysteresis bounds
@@ -124,23 +125,30 @@ export class ChunkStreamer {
       const key = chunkKey(cx, cy);
       this.queuedKeys.delete(key);
       if (this.pending.has(key)) continue;
-      if (this.loaded.has(key) && !entry.upgrade) continue;
-
-      this.pending.add(key);
-      // Carry the requested LOD tier into the loader so it builds the chunk at
-      // the matching mesh resolution (W3D-G10 / T7). The tier is computed from
-      // the chunk's distance at request time; the final stored tier is
-      // recomputed on resolve in case the camera moved while loading.
       const requestDist = Math.max(Math.abs(cx - this.centerCx), Math.abs(cy - this.centerCy));
-      this.loader(cx, cy, selectLodTier(requestDist))
+      const requestedLod = selectLodTier(requestDist);
+      const existing = this.loaded.get(key);
+      // An upgrade queued for an earlier camera position may no longer be finer.
+      if (existing && (!entry.upgrade || !isFinerLod(requestedLod, existing.lod))) continue;
+
+      const request = Symbol();
+      this.pending.set(key, request);
+      // The loader builds at this tier. A different camera distance at
+      // completion can require a new mesh, but cannot change the finished mesh.
+      this.loader(cx, cy, requestedLod)
         .then((bundle) => {
+          if (this.pending.get(key) !== request) return;
           this.pending.delete(key);
           if (this.disposed) return;
 
           // Hysteresis boundary safety: drop results if the chunk scrolled out of bounds while loading
           const dist = Math.max(Math.abs(cx - this.centerCx), Math.abs(cy - this.centerCy));
           if (dist <= this.unloadRadius) {
-            this.loaded.set(key, { cx, cy, bundle, lod: selectLodTier(dist) });
+            this.loaded.set(key, { cx, cy, bundle, lod: requestedLod });
+            if (isFinerLod(selectLodTier(dist), requestedLod) && !this.queuedKeys.has(key)) {
+              this.queue.push({ cx, cy, upgrade: true });
+              this.queuedKeys.add(key);
+            }
             this.notify();
           }
           this.pump();
@@ -149,6 +157,7 @@ export class ChunkStreamer {
           }
         })
         .catch(() => {
+          if (this.pending.get(key) !== request) return;
           this.pending.delete(key);
           this.pump();
           if (this.pending.size === 0 && this.queue.length === 0) {

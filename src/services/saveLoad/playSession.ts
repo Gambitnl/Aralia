@@ -172,6 +172,22 @@ export function ownsSessionSave(key: string): boolean {
   const session = currentPlaySession()?.sessionId;
   return !!session && key.startsWith(`${SESSION_SAVE_PREFIX}${session}_`);
 }
+/** Extract the owning session UUID embedded in a session-scoped save key, or null. */
+export function sessionSaveOwnerId(key: string): string | null {
+  if (!isSessionSave(key)) return null;
+  const rest = key.slice(SESSION_SAVE_PREFIX.length);
+  const sep = rest.indexOf('_');
+  return sep > 0 ? rest.slice(0, sep) : null;
+}
+/** Returns true only when a different, currently open tab holds this session's Web Lock.
+ * Recovery records from closed tabs have no live lock holder and may be deleted safely. */
+export async function isAnotherSessionActiveForSave(key: string): Promise<boolean> {
+  if (!isSessionSave(key) || ownsSessionSave(key)) return false;
+  const owner = sessionSaveOwnerId(key);
+  if (!owner) return false;
+  if (!navigator.locks) return true;
+  return navigator.locks.request(sessionLock(owner), { ifAvailable: true }, async lock => !lock);
+}
 
 export function playedAt(slotId: string): number | undefined {
   try {
@@ -375,10 +391,35 @@ export async function releaseSupportingChronicle(): Promise<void> {
   });
 }
 
+const SAVE_NOTICE_KEY = 'aralia_rpg_save_notice';
+type SaveNotice = { source: 'rolling-autosave' | 'other'; message: string };
+
+function readSaveNoticeRecord(): SaveNotice | null {
+  const value = SafeSession.getItem(SAVE_NOTICE_KEY);
+  if (!value) return null;
+  try {
+    const record = JSON.parse(value) as Partial<SaveNotice> | null;
+    if (record && (record.source === 'rolling-autosave' || record.source === 'other') && typeof record.message === 'string') {
+      return { source: record.source, message: record.message };
+    }
+  } catch {
+    // Older builds stored the notice as plain text, with no claimed owner.
+  }
+  return { source: 'other', message: value };
+}
+
+export function readSaveNotice(): string | null {
+  return readSaveNoticeRecord()?.message ?? null;
+}
+
+export function clearRollingAutosaveNotice(): void {
+  if (readSaveNoticeRecord()?.source === 'rolling-autosave') SafeSession.removeItem(SAVE_NOTICE_KEY);
+}
+
 /** Keep a failure visible across the very reload that needed emergency storage.
  * Reporting must itself remain best-effort when browser storage is exhausted. */
-export function publishSaveNotice(message: string): void {
-  SafeSession.trySetItem('aralia_rpg_save_notice', message);
+export function publishSaveNotice(message: string, source: SaveNotice['source'] = 'other'): void {
+  SafeSession.trySetItem(SAVE_NOTICE_KEY, JSON.stringify({ source, message }));
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('aralia-save-failure', { detail: message }));
 }
 

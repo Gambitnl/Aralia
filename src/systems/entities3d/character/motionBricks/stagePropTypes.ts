@@ -39,7 +39,12 @@ export type HeldPropId =
   | 'axe'
   | 'staff'
   | 'sword_buckler'
-  | 'hammer';
+  | 'hammer'
+  | 'bow_arrow'
+  | 'arcane_focus'
+  | 'potion_flask'
+  | 'lute_prop'
+  | 'spellbook_prop';
 
 export interface HeldPropOption {
   id: HeldPropId;
@@ -54,6 +59,11 @@ export const HELD_PROP_OPTIONS: ReadonlyArray<HeldPropOption> = [
   { id: 'axe', label: 'Battle Axe' },
   { id: 'staff', label: 'Quarterstaff' },
   { id: 'hammer', label: 'Blacksmith War Hammer' },
+  { id: 'bow_arrow', label: 'Longbow & Arrow' },
+  { id: 'arcane_focus', label: 'Arcane Wand & Rune Orb' },
+  { id: 'potion_flask', label: 'Alchemist Potion Flask' },
+  { id: 'lute_prop', label: "Bard's Wooden Lute" },
+  { id: 'spellbook_prop', label: 'Leather-Bound Spellbook' },
 ];
 
 export interface StagePropPresetOption {

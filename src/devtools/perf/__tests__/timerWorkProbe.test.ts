@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { installTimerWorkProbe, installMicrotaskWorkProbe } from '../timerWorkProbe';
+import { installTimerWorkProbe, installMicrotaskWorkProbe, extractTimerSource, resolveTimerWrapperLabel, clearRecentTimerWrappersForTests } from '../timerWorkProbe';
 
 let release: (()=>void)|undefined;
 afterEach(()=>{release?.();release=undefined;vi.useRealTimers();});
@@ -27,6 +27,26 @@ describe('short timer callback coverage',()=>{
     release=installTimerWorkProbe(report,()=>false);
     window.setTimeout(callback,1);vi.advanceTimersByTime(1);
     expect(callback).toHaveBeenCalledTimes(1);expect(report).not.toHaveBeenCalled();
+  });
+  it('prefers application /src/ frames over Vite deps and strips query strings',()=>{
+    const stack=[
+      'Error',
+      '    at wrapped (http://localhost:3000/Aralia/src/devtools/perf/timerWorkProbe.ts:39:22)',
+      '    at scheduleTimeout (http://localhost:3000/Aralia/node_modules/.vite/deps/chunk-ABCD.js?v=2287ffda:10081:3)',
+      '    at flushLoop (http://localhost:3000/Aralia/src/components/World3D/World3DScene.tsx?t=179735:1862:11)',
+    ].join('\n');
+    expect(extractTimerSource(stack)).toBe('World3DScene.tsx:1862');
+    expect(extractTimerSource('Error\n  at anon (http://localhost:3000/assets/chunk-XYZ.js?v=1:44:9)')).toBe('chunk-XYZ.js:44');
+  });
+  it('resolves wrapped timer caller across overlapping microtask tails',()=>{
+    clearRecentTimerWrappersForTests();
+    vi.useFakeTimers(); let clock=100;
+    release=installTimerWorkProbe(()=>{},()=>true,window,()=>clock);
+    window.setTimeout(function tickTown(){ clock+=6; }, 10);
+    vi.advanceTimersByTime(10);
+    expect(resolveTimerWrapperLabel(99, 118)).toContain('setTimeout: tickTown');
+    expect(resolveTimerWrapperLabel(200, 220)).toBeNull();
+    clearRecentTimerWrappersForTests();
   });
 });
 

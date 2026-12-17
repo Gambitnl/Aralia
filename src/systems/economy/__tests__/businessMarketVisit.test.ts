@@ -125,6 +125,18 @@ describe('business market visit',()=>{
     expect(b.marketVisit!.phase).toBe('inbound');
     expect(b.stockLocations![b.marketVisit!.stallLocationId].stock).toEqual([]);expect(total(b)).toBe(29);
   });
+  it.each([[10 * 60_000 - 1, 'inbound'], [10 * 60_000, 'trading']] as const)(
+    'with %i ms remaining at observed setup, changes to %s without losing goods',
+    (remaining, phase) => {
+      const arrived=reachStall(), v=arrived.marketVisit!;
+      const b=accepted(step(arrived,plan().closesAt-remaining));
+      expect(b.marketVisit!.phase).toBe(phase);
+      expect(b.stockLocations![v.stallLocationId].stock).toHaveLength(phase==='trading'?1:0);
+      expect(b.stockLocations![v.loadLocationId].stock.reduce((quantity, line) => quantity + line.quantity, 0)).toBe(phase==='inbound'?3:0);
+      expect(total(b)).toBe(29);
+    },
+  );
+
   it('refuses replay and a different keeper after JSON reload',()=>{
     const b=begin(),v=b.marketVisit!,loaded=JSON.parse(JSON.stringify(accepted(step(b,now+MARKET_LOAD_MS)))) as WorldBusiness;
     const before=structuredClone(loaded);

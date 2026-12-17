@@ -18,9 +18,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 17/10/2026, 03:44:34
- * Dependents: components/DesignPreview/steps/water/RiverScene.tsx
- * Imports: 11 files
+ * Last Sync: 13/12/2026, 17:21:30
+ * Dependents: components/DesignPreview/steps/water/RiverScene.tsx, components/World3D/water/riverWorldSite.ts
+ * Imports: 14 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -41,6 +41,7 @@ import { spawnRiverMapWorker, spawnRiverWorker } from '@/systems/world3d/river/r
 import type { RiverWorkReading } from '@/systems/world3d/river/riverWorkMeter';
 import type { Boulder, RiverGridSpec } from '@/systems/world3d/river/riverReach';
 import type { RiverWaterExport, RiverWorldBedInit, RiverWorldCarry, WorldFineGroundPatch } from '@/systems/world3d/river/riverWorldBed';
+import type { WaterBrush, WaterChange } from '@/systems/world3d/river/riverWaterBrush';
 import type { OuterLattice } from '@/systems/world3d/river/riverLive';
 import { validateRiverCellIds, type LiveCellInspection } from '@/systems/world3d/river/riverCellInspection';
 import { RiverGpuStep, type RiverGpuInput } from '@/systems/world3d/river/riverGpuStep';
@@ -52,6 +53,8 @@ export const RIVER_CELL_INSPECTION_TIMEOUT_MS = 5000;
 
 /** The live solver's status, a few times a second. */
 export interface RiverLiveStatus {
+  floodNearEdge?: boolean;
+  balance?: { before: number; carried: number; admitted: number };
   /** Where depth/momentum actually advance; mapping and terrain remain CPU-owned. */
   backend?: 'cpu' | 'gpu-waiting' | 'gpu';
   /** Elapsed request/upload/readback spans, not isolated GPU execution time. */
@@ -259,26 +262,45 @@ export class RiverLiveClient {
     // C12: spawn through the shared river factories instead of a second copy of
     // the worker URLs. The live protocol below is unchanged.
     this.solver = spawnRiverWorker();
-    this.mapper = spawnRiverMapWorker();
-    const ch = new MessageChannel();
-    this.mapper.postMessage({ type: 'port', port: ch.port2 }, [ch.port2]);
-    this.solver.onmessage = (e: MessageEvent) => this.fromSolver(e.data as { type: string } & Record<string, unknown>);
-    this.solver.onerror = (e) => {
-      this.rejectInspections(new Error(`[river] The live solver failed: ${e.message}`));
-      cb.onError?.(`[river] The live solver failed: ${e.message}`);
-    };
-    this.mapper.onmessage = (e: MessageEvent) => this.fromMapper(e.data as { type: string } & Record<string, unknown>);
-    this.mapper.onerror = (e) => cb.onError?.(`[river] The flow-map worker failed: ${e.message}`);
-    const transfer: Transferable[] = [ch.port1];
-    if (start.field) for (const a of [start.field.h, start.field.u, start.field.v, start.field.uRms, start.field.t1]) transfer.push(a.buffer as ArrayBuffer);
-    if (start.warmState) transfer.push(start.warmState);
-    // The world terrain lattice moves to the worker (the client keeps no copy).
-    if (start.worldBed) transfer.push(start.worldBed.lattice.heights.buffer as ArrayBuffer);
-    if (start.carry) for (const a of [start.carry.h, start.carry.hu, start.carry.hv, start.carry.bed]) transfer.push(a.buffer as ArrayBuffer);
-    this.residentRequested=!!start.resident;
-    this.solver.postMessage({ type: 'live-start', ...start, gpu:!!start.gpu||!!start.resident, startSuspended: this.suspended,
-      workerRunId: this.workerRunId, mapPort: ch.port1 }, transfer);
-    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.visibilityChanged);
+    let mapper: Worker | undefined;
+    let ch: MessageChannel | undefined;
+    try {
+      this.mapper = mapper = spawnRiverMapWorker();
+      ch = new MessageChannel();
+      this.mapper.postMessage({ type: 'port', port: ch.port2 }, [ch.port2]);
+      this.solver.onmessage = (e: MessageEvent) => this.fromSolver(e.data as { type: string } & Record<string, unknown>);
+      this.solver.onerror = (e) => {
+        const message = e.message ? `[river] The live solver failed: ${e.message}` : '[river] Solver worker could not load.';
+        this.rejectInspections(new Error(message));
+        cb.onError?.(message);
+      };
+      this.mapper.onmessage = (e: MessageEvent) => this.fromMapper(e.data as { type: string } & Record<string, unknown>);
+      this.mapper.onerror = (e) => cb.onError?.(e.message ? `[river] The flow-map worker failed: ${e.message}` : '[river] Flow-map worker could not load.');
+      const transfer: Transferable[] = [ch.port1];
+      if (start.field) for (const a of [start.field.h, start.field.u, start.field.v, start.field.uRms, start.field.t1]) transfer.push(a.buffer as ArrayBuffer);
+      if (start.warmState) transfer.push(start.warmState);
+      // The world terrain lattice moves to the worker (the client keeps no copy).
+      if (start.worldBed) transfer.push(start.worldBed.lattice.heights.buffer as ArrayBuffer);
+      if (start.carry) for (const a of [start.carry.h, start.carry.hu, start.carry.hv, start.carry.bed]) transfer.push(a.buffer as ArrayBuffer);
+      this.residentRequested=!!start.resident;
+      this.solver.postMessage({ type: 'live-start', ...start, gpu:!!start.gpu||!!start.resident, startSuspended: this.suspended,
+        workerRunId: this.workerRunId, mapPort: ch.port1 }, transfer);
+      if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.visibilityChanged);
+    } catch (error) {
+      // A constructor that throws never gives the caller an owner to dispose.
+      // Keep rollback local to these workers and preserve the original error.
+      this.dead = true;
+      for (const worker of [this.solver, mapper]) {
+        if (!worker) continue;
+        worker.onmessage = null;
+        worker.onerror = null;
+        try { worker.terminate(); } catch { /* Continue retiring the other resources. */ }
+      }
+      for (const port of [ch?.port1, ch?.port2]) {
+        try { port?.close(); } catch { /* A posted port may already be detached. */ }
+      }
+      throw error;
+    }
   }
 
   private fromSolver(m: { type: string } & Record<string, unknown>): void {
@@ -314,6 +336,15 @@ export class RiverLiveClient {
       return;
     }
     if (m.type === 'live-ready' && typeof m.carried === 'number') this.carriedCells = m.carried;
+    if (m.type === 'live-brush-water-result') {
+      const pending = this.waterEdits.get(m.requestId as number);
+      if (!pending) return;
+      this.waterEdits.delete(m.requestId as number);
+      clearTimeout(pending.timer);
+      if (m.error) pending.reject(Error(String(m.error)));
+      else pending.resolve(m.change as WaterChange);
+      return;
+    }
     if (m.type === 'live-export-water-result') {
       const pending = this.exportRequests.get(m.requestId as number);
       if (!pending) return;
@@ -466,6 +497,20 @@ export class RiverLiveClient {
 
   /** Cells the solver took from a carried reach at its start (one water, step 1); null before ready. */
   carriedCells: number | null = null;
+  private waterEdits = new Map<number, { resolve: (change: WaterChange) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  editWater(edit: WaterBrush): Promise<WaterChange> {
+    if (this.dead) return Promise.reject(Error('The river is closed.'));
+    return new Promise((resolve, reject) => {
+      const requestId = ++this.exportSequence;
+      const timer = setTimeout(() => {
+        this.waterEdits.delete(requestId);
+        reject(Error('Water change unconfirmed. Check the river before repeating.'));
+      }, 30000);
+      this.waterEdits.set(requestId, { resolve, reject, timer });
+      this.solver.postMessage({ type: 'live-brush-water', edit, requestId });
+    });
+  }
+
   private exportSequence = 0;
   private exportRequests = new Map<number, { resolve: (w: RiverWaterExport) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   /**
@@ -612,6 +657,11 @@ export class RiverLiveClient {
 
   dispose(): void {
     this.dead = true;
+    for (const edit of this.waterEdits.values()) {
+      clearTimeout(edit.timer);
+      edit.reject(Error('The active river changed.'));
+    }
+    this.waterEdits.clear();
     for (const pending of this.gpuDeltas.values()) pending.reject(Error('River GPU client disposed'));
     this.gpuDeltas.clear();
     if (!this.gpuBusy) { this.gpu?.dispose(); this.resident?.dispose(); }

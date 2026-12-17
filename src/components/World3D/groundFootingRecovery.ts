@@ -74,5 +74,5 @@ export function findSeatForUnsupportedFeet(
 export function footingSeatNotice(seat: FootingSeat, name: string | null): string {
   const onto = seat.kind === 'deck' ? 'the nearest deck' : 'the nearest ground';
   const who = name ? `${name} was` : 'You were';
-  return `The ground or water here changed since this save. ${who} moved ${seat.movedM.toFixed(1)} m to ${onto} to stand.`;
+  return `There was no firm footing here. ${who} moved ${seat.movedM.toFixed(1)} m to ${onto} to stand.`;
 }

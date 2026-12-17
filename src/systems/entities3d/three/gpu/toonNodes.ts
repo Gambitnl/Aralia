@@ -28,12 +28,13 @@
  * change the art.
  */
 import { BackSide, Color, DoubleSide, type MeshToonMaterial } from 'three';
-import { MeshBasicNodeMaterial } from 'three/webgpu';
+import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
 import {
     attribute,
     cameraProjectionMatrix,
     dot,
     float,
+    frontFacing,
     int,
     max as tslMax,
     mix,
@@ -46,6 +47,7 @@ import {
     positionViewDirection,
     normalLocal,
     saturate,
+    select,
     step,
     uniform,
     uv,
@@ -54,6 +56,11 @@ import {
     smoothstep,
 } from 'three/tsl';
 import { INK_MAX_SCREEN_FRACTION } from '../toon';
+import {
+    POISON_SKIN_VEINS,
+    SKIN_SURFACE_USER_DATA_KEY,
+    SKIN_VERTEX_GATE_USER_DATA_KEY,
+} from '../skinVeins';
 
 export interface OutlineNodeParams {
     colorHex: string;
@@ -163,6 +170,16 @@ export const DEATH_FADE_UNIFORM_KEY = 'gpuDeathFade';
  */
 export const CONDITION_TINT_UNIFORM_KEY = 'gpuConditionTint';
 export const CONDITION_TINT_STRENGTH_UNIFORM_KEY = 'gpuConditionTintStrength';
+
+/**
+ * Skin-only Poisoned vein uniforms (agora-0519.53). Only baked materials built
+ * from a skin-tagged toon material receive these keys; armor/gear materials
+ * carry none, so setEntitySkinVeins skips them.
+ */
+export const SKIN_VEIN_STRENGTH_UNIFORM_KEY = 'gpuSkinVeinStrength';
+export const SKIN_VEIN_PURPLE_UNIFORM_KEY = 'gpuSkinVeinPurple';
+export const SKIN_VEIN_GREEN_UNIFORM_KEY = 'gpuSkinVeinGreen';
+export const SKIN_VEIN_DARK_UNIFORM_KEY = 'gpuSkinVeinDark';
 
 /**
  * Constant sun + hemisphere the baked entity body is lit by.
@@ -292,6 +309,9 @@ export function bakedToonNodeMaterial(
     // normals are the honest cost; the faceting is a real, small look gap.
 
     const base = source.color;
+    // Read optional inner lining tint stamped by double-sided cloth garments.
+    const liningHex = typeof source.userData?.liningHex === 'string' ? source.userData.liningHex : null;
+    const lining = liningHex ? new Color(liningHex) : null;
     const sun = new Color(light.sunColor);
     const sky = new Color(light.skyColor);
     const ground = new Color(light.groundColor);
@@ -306,7 +326,12 @@ export function bakedToonNodeMaterial(
         .mul(light.hemiIntensity);
     const irradiance = direct.add(hemi).add(vec3(light.ambient));
 
-    let lit: TSLNode = vec3(base.r, base.g, base.b).mul(irradiance);
+    // When a lining color is provided, render front faces with the outer tint and back faces with the lining tint.
+    const baseVec = vec3(base.r, base.g, base.b);
+    const surfaceColor = lining
+        ? select(frontFacing, baseVec, vec3(lining.r, lining.g, lining.b))
+        : baseVec;
+    let lit: TSLNode = surfaceColor.mul(irradiance);
     const emissive = source.emissive;
     if (emissive && (emissive.r > 0 || emissive.g > 0 || emissive.b > 0)) {
         const k = source.emissiveIntensity ?? 1;
@@ -323,10 +348,55 @@ export function bakedToonNodeMaterial(
     const conditionTintStrength = uniform(0);
     const afflicted = mix(lit, conditionTint, saturate(conditionTintStrength));
 
+    // Poisoned skin veins — only on skin-tagged surfaces, with the SAME recipe
+    // as the WebGL useFresnelRim overlay (skinVeins.ts). Armor materials never
+    // get these nodes, and death fade still sits on top so a corpse cannot
+    // keep glowing veins.
+    let veinStrength: TSLNode = null;
+    let veinPurple: TSLNode = null;
+    let veinGreen: TSLNode = null;
+    let veinDark: TSLNode = null;
+    let withVeins: TSLNode = afflicted;
+    if (source.userData?.[SKIN_SURFACE_USER_DATA_KEY] === true) {
+        const skinPos = attribute('position', 'vec3').mul(float(POISON_SKIN_VEINS.scale));
+        const wx = skinPos.y.mul(1.7).add(skinPos.z.mul(0.9)).sin();
+        const wy = skinPos.z.mul(1.3).add(skinPos.x.mul(1.1)).sin();
+        const wz = skinPos.x.mul(1.5).add(skinPos.y.mul(1.2)).sin();
+        const band = (f: TSLNode): TSLNode =>
+            oneMinus(smoothstep(float(0.0), float(POISON_SKIN_VEINS.width), f.abs()));
+        const a1 = band(skinPos.x.mul(2.1).add(wx.mul(1.4)).sin());
+        const a2 = band(skinPos.y.mul(2.3).add(wy.mul(1.4)).sin());
+        const a3 = band(skinPos.z.mul(2.5).add(wz.mul(1.4)).sin());
+        const coarse = tslMax(a1.mul(a2), tslMax(a2.mul(a3), a3.mul(a1)));
+        const b1 = band(skinPos.x.mul(4.7).add(wz.mul(1.2)).sin());
+        const b2 = band(skinPos.y.mul(5.1).add(wx.mul(1.2)).sin());
+        const b3 = band(skinPos.z.mul(4.3).add(wy.mul(1.2)).sin());
+        const fine = tslMax(b1.mul(b2), tslMax(b2.mul(b3), b3.mul(b1))).mul(0.55);
+        let mask: TSLNode = saturate(tslMax(coarse, fine));
+        if (source.userData?.[SKIN_VERTEX_GATE_USER_DATA_KEY] === true) {
+            const colorAttr = attribute('color', 'vec3');
+            const gate = smoothstep(
+                float(0.55),
+                float(0.72),
+                dot(colorAttr, vec3(1 / 3, 1 / 3, 1 / 3)),
+            );
+            mask = mask.mul(gate);
+        }
+        veinPurple = uniform(new Color(POISON_SKIN_VEINS.purple));
+        veinGreen = uniform(new Color(POISON_SKIN_VEINS.green));
+        veinDark = uniform(new Color(POISON_SKIN_VEINS.dark));
+        veinStrength = uniform(0);
+        const tone = skinPos.x.mul(1.7).add(skinPos.y.mul(2.3)).add(skinPos.z.mul(1.9)).sin().mul(0.5).add(0.5);
+        const veinColor = mix(veinPurple, veinGreen, smoothstep(float(0.55), float(0.9), tone));
+        const coreVein = mix(veinColor, veinDark, smoothstep(float(0.72), float(1.0), mask));
+        const dose = saturate(mask.mul(veinStrength));
+        withVeins = mix(afflicted, afflicted.mul(0.45).add(coreVein.mul(0.55)), dose);
+    }
+
     const death = uniform(0);
-    const luma = dot(afflicted, vec3(0.2126, 0.7152, 0.0722));
+    const luma = dot(withVeins, vec3(0.2126, 0.7152, 0.0722));
     const corpse = vec3(luma, luma, luma).mul(0.55);
-    let out: TSLNode = mix(afflicted, corpse, tslMax(0.0, death));
+    let out: TSLNode = mix(withVeins, corpse, tslMax(0.0, death));
 
     // Silhouette rim, last: a defeated body keeps its edge separation from the
     // terrain, which is the whole point of the WebGL term this rebuilds.
@@ -343,8 +413,45 @@ export function bakedToonNodeMaterial(
         [DEATH_FADE_UNIFORM_KEY]: death,
         [CONDITION_TINT_UNIFORM_KEY]: conditionTint,
         [CONDITION_TINT_STRENGTH_UNIFORM_KEY]: conditionTintStrength,
+        ...(veinStrength
+            ? {
+                [SKIN_VEIN_STRENGTH_UNIFORM_KEY]: veinStrength,
+                [SKIN_VEIN_PURPLE_UNIFORM_KEY]: veinPurple,
+                [SKIN_VEIN_GREEN_UNIFORM_KEY]: veinGreen,
+                [SKIN_VEIN_DARK_UNIFORM_KEY]: veinDark,
+            }
+            : {}),
     };
 
+    return material;
+}
+
+/**
+ * Scene-lit PBR twin for double-sided World3D cloth (`cloth:wildkin-cape:*`).
+ *
+ * Uses `MeshStandardNodeMaterial` so the cape receives real World3D directional
+ * sun, hemisphere fill, and shadows alongside the character's skin and trousers
+ * instead of BattleMap's unlit baked sun and white Fresnel rim.
+ */
+export function litDoubleSidedClothNodeMaterial(source: MeshToonMaterial): MeshStandardNodeMaterial {
+    const material = new MeshStandardNodeMaterial();
+    material.roughness = 0.86;
+    material.metalness = 0.04;
+    material.side = source.side;
+    material.transparent = source.transparent;
+    material.opacity = source.opacity;
+    material.depthWrite = source.depthWrite;
+
+    const base = source.color;
+    const liningHex = typeof source.userData?.liningHex === 'string' ? source.userData.liningHex : null;
+    const lining = liningHex ? new Color(liningHex) : null;
+    const baseVec = vec3(base.r, base.g, base.b);
+
+    // Front faces draw the outer cloak color; back faces draw the darker inner lining.
+    material.colorNode = lining
+        ? select(frontFacing, baseVec, vec3(lining.r, lining.g, lining.b))
+        : baseVec;
+    material.userData = { ...(source.userData ?? {}) };
     return material;
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */

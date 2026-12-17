@@ -23,6 +23,7 @@ import React from 'react';
 import { GameState, GamePhase } from '../../types';
 import { AppAction } from '../../state/actionTypes';
 import * as SaveLoadService from '../../services/saveLoadService';
+import {withExplicitManualSave} from '../../services/saveLoad/manualSavePriority';
 import { AddMessageFn } from './actionHandlerTypes';
 import { canUseDevTools } from '../../utils/core';
 
@@ -50,7 +51,7 @@ export async function handleSaveGame({
   }
 
   dispatch({ type: 'SET_LOADING', payload: { isLoading: true, message: "Saving your progress..." } });
-  const result = await SaveLoadService.saveGame(gameState, undefined, undefined, {captureLiveResidents:true});
+  const result = await withExplicitManualSave(() => SaveLoadService.saveGame(gameState, undefined, undefined, {captureLiveResidents:true}));
   if (result.success) {
     // agora-f821.63: keep the in-memory counter level with the one just written,
     // so the next save advances instead of rewriting the same dice stream.
@@ -60,7 +61,12 @@ export async function handleSaveGame({
     addMessage("Game Saved!", 'system');
     dispatch({ type: 'ADD_NOTIFICATION', payload: { type: 'success', message: result.message || "Game saved successfully." } });
   } else {
-    addMessage("Failed to save game. Check console or try again later.", 'system');
+    // Only the known ground-readiness refusal belongs in the durable log.
+    // Other save failures may contain technical capture or storage details.
+    const waitingForTownGround = "The party position is waiting for the town ground. Your previous save was kept.";
+    addMessage(result.message === waitingForTownGround
+      ? waitingForTownGround
+      : "Failed to save game. Check console or try again later.", 'system');
     dispatch({ type: 'ADD_NOTIFICATION', payload: { type: 'error', message: result.message || "Failed to save game." } });
   }
   dispatch({ type: 'SET_LOADING', payload: { isLoading: false } });

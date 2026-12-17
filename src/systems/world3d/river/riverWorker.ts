@@ -25,11 +25,11 @@
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
- * SHARED UTILITY: Multiple systems rely on these exports.
+ * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 17/10/2026, 03:44:34
- * Dependents: components/DesignPreview/steps/water/RiverScene.tsx, components/World3D/water/riverDroppedObjectsView.ts, components/World3D/water/riverFloatersView.ts, components/World3D/water/riverFlowBlockersView.ts, components/World3D/water/riverLiveClient.ts, components/World3D/water/riverReachScene.ts, components/World3D/water/riverReceivingRefiner.ts, components/World3D/water/riverSurfaceMirror.ts
- * Imports: 11 files
+ * Last Sync: 13/12/2026, 18:28:44
+ * Dependents: components/DesignPreview/steps/water/RiverScene.tsx, components/World3D/water/riverDroppedObjectsView.ts, components/World3D/water/riverFloatersView.ts, components/World3D/water/riverFlowBlockersView.ts, components/World3D/water/riverLiveClient.ts, components/World3D/water/riverReachScene.ts, components/World3D/water/riverReceivingRefiner.ts, components/World3D/water/riverSurfaceMirror.ts, components/World3D/water/riverWaterLayer.ts, components/World3D/water/riverWorldSite.ts, systems/world3d/river/riverWorkerSpawn.ts
+ * Imports: 13 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -43,6 +43,7 @@ import {
   buildRiverReach, getRiverShape, isDefaultRiverShape, setRiverShape, setRiverWorldBed, RIVER_RENDER_DOMAIN,
   type Boulder, type RiverGridSpec, type RiverShape,
 } from './riverReach';
+import { floodWatch, floodBalance } from './riverFloodGrid';
 import type { RiverWorldBedInit, RiverWorldCarry, WorldFineGroundPatch } from './riverWorldBed';
 import { solveReach, buildFlowMap, countEddyCells } from './riverFlowField';
 import type { RiverFlowMapStats } from './riverFlowField';
@@ -185,6 +186,7 @@ export type RiverLiveIn =
   /** The world's one ground changed (groundRecord.ts, GG-533): new fine-ground values and the river-local box. */
   | { type: 'live-world-ground'; requestId: number; patch: WorldFineGroundPatch; box: TerrainBrushBounds }
   /** Copies of the solver's water and bed, for the next reach (one water, step 1, 2026-10-30). */
+  | { type: 'live-brush-water'; requestId: number; edit: import('./riverWaterBrush').WaterBrush }
   | { type: 'live-export-water'; requestId: number }
   | { type: 'live-gpu-ready' }
   | { type: 'live-gpu-faces'; id: number; faces: RiverGpuFaces }
@@ -225,6 +227,8 @@ function runLiveRole(
   start: Extract<RiverLiveIn, { type: 'live-start' }>,
 ): { onMessage: (m: RiverLiveIn) => void } {
   const port = start.mapPort;
+  let balance: ReturnType<typeof floodBalance> | undefined;
+  let watch: ReturnType<typeof floodWatch> | undefined;
   let live: LiveRiver | null = null;
   let pendingEdit: RiverEditState | null = null;
   const workerRunId = start.workerRunId;
@@ -348,7 +352,7 @@ function runLiveRole(
       port.postMessage({ type: 'frame', frame: f }, liveFrameTransfer(f));
       work.add('transfer', performance.now() - transferStart);
       post({
-        type: 'live-status', backend: start.gpu ? (gpuReady ? 'gpu' : 'gpu-waiting') : 'cpu', gpuTiming, simTime: river.simTime, rate, stepsPerS, frameMs: f.ms, patchMs: lastPatchMs,
+        type: 'live-status', balance, floodNearEdge: watch?.(river.solver.h), backend: start.gpu ? (gpuReady ? 'gpu' : 'gpu-waiting') : 'cpu', gpuTiming, simTime: river.simTime, rate, stepsPerS, frameMs: f.ms, patchMs: lastPatchMs,
         // The latest completed wall-clock window includes idle time. It is
         // separate from render CPU and may be up to a second old.
         work: work.reading, workAgeMs: work.reading ? performance.now() - work.reading.endedAt : null,
@@ -443,7 +447,9 @@ function runLiveRole(
     // the reach is built, so the course, the ground and the keys read it.
     setRiverWorldBed(start.worldBed ?? null);
     live = new LiveRiver(start.seed, start.headwaters ?? false, start.spill ?? false,start.reconstructed??false);
-    live.warmNoise();
+    // A world reach reads the actual ground lattice. The procedural
+    // valley noise cache only pays off for the standalone course editor.
+    if (!start.worldBed) live.warmNoise();
     if (start.dryStart) {
       // The warm start, else the filled basins; the page shows which and why.
       const refused = start.warmState ? live.startWarm(start.warmState) : 'no warm-start file';
@@ -455,7 +461,15 @@ function runLiveRole(
       live.startCold();
       // One water, step 1 (2026-10-30): a reach moved along the world's river
       // takes the previous reach's water where the two boxes overlap.
-      if (start.carry && start.worldBed) carriedCells = live.overlayCarry(start.carry, start.worldBed.frame);
+      // Compare real solver depths before display smoothing. An expanded
+      // reach has a fresh reference only on the newly admitted outskirts.
+      if (start.worldBed) watch = floodWatch(live.grid, live.solver.h, {
+        offset: live.cellN, halfWidth: start.worldBed.halfW, depth: start.worldBed.channelDepthM,
+      });
+      if (start.carry && start.worldBed) {
+        carriedCells = live.overlayCarry(start.carry, start.worldBed.frame);
+        if (live.grid.dx > start.carry.grid.dx) balance = floodBalance(start.carry, live.grid, live.solver.h);
+      }
     }
     if (start.contactWaterfall) live.setContactWaterfall(true, start.contactImpactMode ?? 'absorb');
     port.postMessage({ type: 'init', init: live.mapperInit() });
@@ -528,6 +542,19 @@ function runLiveRole(
           post({ type: 'live-world-ground-result', requestId: m.requestId, patch: p }, livePatchTransfer(p));
           soon();
         } catch (error) { post({ type: 'live-world-ground-result', requestId: m.requestId, error: error instanceof Error ? error.message : String(error) }); }
+        return;
+      }
+      if (m.type === 'live-brush-water') {
+        try {
+          if (!live || !start.worldBed) throw Error('A live world river is required.');
+          const change = live.editWater(m.edit);
+          unsettle();
+          frameDue = true;
+          soon();
+          post({ type: 'live-brush-water-result', requestId: m.requestId, change });
+        } catch (error) {
+          post({ type: 'live-brush-water-result', requestId: m.requestId, error: error instanceof Error ? error.message : String(error) });
+        }
         return;
       }
       if (m.type === 'live-export-water') {

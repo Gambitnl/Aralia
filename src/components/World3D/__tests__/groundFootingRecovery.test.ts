@@ -54,8 +54,8 @@ describe('GG-537 seat for unsupported saved feet',()=>{
  });
  it('names who moved, how far and onto what',()=>{
   expect(footingSeatNotice({xM:31,zM:30,yM:2,kind:'terrain',movedM:6.53},null))
-   .toBe('The ground or water here changed since this save. You were moved 6.5 m to the nearest ground to stand.');
+   .toBe('There was no firm footing here. You were moved 6.5 m to the nearest ground to stand.');
   expect(footingSeatNotice({xM:31,zM:30,yM:11.7,kind:'deck',movedM:3.4},'Elara'))
-   .toBe('The ground or water here changed since this save. Elara was moved 3.4 m to the nearest deck to stand.');
+   .toBe('There was no firm footing here. Elara was moved 3.4 m to the nearest deck to stand.');
  });
 });

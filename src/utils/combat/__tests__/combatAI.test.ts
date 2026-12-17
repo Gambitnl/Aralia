@@ -1,6 +1,10 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { evaluateCombatTurn, evaluateSummonAbility } from '../combatAI';
+import {
+  evaluateCombatTurn,
+  evaluateSummonAbility,
+  resolveCombatAIWeights,
+} from '../combatAI';
 import { calculatePathMovementCost } from '../movementUtils';
 import {
   createMockCombatCharacter
@@ -1794,5 +1798,161 @@ describe('combatAI', () => {
 
       expect(evaluateSummonAbility(caster, concentrationSummon, [caster])).toBe(0);
     });
+  });
+
+  describe('Allied Party Tactics — Weight Policy Presets (G31 / GG-214)', () => {
+    it('keeps base weights for balanced and scales per preset or custom override', () => {
+      const base = resolveCombatAIWeights();
+      expect(resolveCombatAIWeights('balanced')).toBe(base);
+      expect(resolveCombatAIWeights({ preset: 'balanced' })).toBe(base);
+
+      const aggressive = resolveCombatAIWeights('aggressive');
+      const support = resolveCombatAIWeights('support');
+      expect(aggressive.DAMAGE).toBeGreaterThan(base.DAMAGE);
+      expect(aggressive.KILL_TARGET).toBeGreaterThan(base.KILL_TARGET);
+      expect(aggressive.HEAL).toBeLessThan(base.HEAL);
+      expect(support.DAMAGE).toBeLessThan(base.DAMAGE);
+      expect(support.HEAL).toBeGreaterThan(base.HEAL);
+      expect(support.BUFF_PROTECT_CARRY).toBeGreaterThan(base.BUFF_PROTECT_CARRY);
+
+      const protective = resolveCombatAIWeights({ preset: 'balanced', protectAllies: 1.5 });
+      expect(protective.BUFF_PROTECT_CARRY).toBe(base.BUFF_PROTECT_CARRY * 1.5);
+      const custom = resolveCombatAIWeights({ preset: 'balanced', aggression: 2 });
+      expect(custom.DAMAGE).toBe(base.DAMAGE * 2);
+      expect(custom.HEAL).toBe(base.HEAL);
+    });
+  });
+
+  describe('Allied Party Tactics — Profile Choice (G31 / GG-214)', () => {
+    it('should let aggressive and support profiles pick different actions on the same board', () => {
+      const map = createSimpleMap(6, 6);
+      const healingWord: Ability = {
+        id: 'cure_wounds',
+        name: 'Cure Wounds',
+        description: 'Heals a moderately wounded ally.',
+        type: 'spell',
+        range: 6,
+        targeting: 'single_ally',
+        cost: { type: 'action' },
+        effects: [{ type: 'heal', value: 20 }],
+        icon: 'heal',
+        tags: [],
+      };
+      const maceStrike: Ability = {
+        id: 'mace_strike',
+        name: 'Heavy Mace',
+        description: 'Strike an enemy.',
+        type: 'attack',
+        cost: { type: 'action' },
+        targeting: 'single_enemy',
+        range: 1,
+        effects: [{ type: 'damage', value: 22, damageType: 'bludgeoning' }],
+        icon: '🔨',
+      };
+
+      const cleric = createMockCombatCharacter({
+        id: 'ally-cleric',
+        name: 'Cleric',
+        team: 'player',
+        position: { x: 2, y: 2 },
+        currentHP: 30,
+        maxHP: 30,
+        armorClass: 14,
+        abilities: [healingWord, maceStrike],
+      });
+      // Moderately wounded ally (60% HP — above 50% triage bonus so heal vs attack is close)
+      const fighter = createMockCombatCharacter({
+        id: 'ally-fighter',
+        name: 'Fighter',
+        team: 'player',
+        position: { x: 1, y: 2 },
+        currentHP: 30,
+        maxHP: 50,
+        armorClass: 18,
+      });
+      const orc = createMockCombatCharacter({
+        id: 'enemy-orc',
+        name: 'Orc',
+        team: 'enemy',
+        position: { x: 3, y: 2 },
+        currentHP: 40,
+        maxHP: 40,
+      });
+
+      const aggressiveChoice = evaluateCombatTurn(cleric, [cleric, fighter, orc], map, {
+        tactics: 'aggressive',
+      });
+      const supportChoice = evaluateCombatTurn(cleric, [cleric, fighter, orc], map, {
+        tactics: 'support',
+      });
+
+      expect(aggressiveChoice.type).toBe('ability');
+      expect(aggressiveChoice.abilityId).toBe('mace_strike');
+      expect(supportChoice.type).toBe('ability');
+      expect(supportChoice.abilityId).toBe('cure_wounds');
+    });
+  });
+
+  it('routes a melee enemy around a wall corner instead of ending every turn at the wall', () => {
+    // A wall at x=3 from y=0..8 separates the wolf from the hero; the only
+    // legal walk goes south past y=8. Straight-line distance to the hero rises
+    // on that detour, so the melee enemy used to stop at the corner and end
+    // its turn for the rest of the fight.
+    const map = createSimpleMap(15, 15);
+    for (let y = 0; y <= 8; y += 1) {
+      const wallTile = map.tiles.get(`3-${y}`)!;
+      wallTile.blocksMovement = true;
+      wallTile.blocksLoS = true;
+    }
+    const bite: Ability = {
+      ...basicAttack,
+      id: 'bite',
+      name: 'Bite',
+      range: 1,
+      effects: [{ type: 'damage', dice: '1d6 + 2', damageType: 'piercing', value: 6 }],
+    };
+    const baseWolf = createMockCombatCharacter({
+      id: 'wolf',
+      name: 'Wolf',
+      team: 'enemy',
+      position: { x: 1, y: 3 },
+      abilities: [bite],
+    });
+    let wolf: CombatCharacter = {
+      ...baseWolf,
+      actionEconomy: { ...baseWolf.actionEconomy, movement: { used: 0, total: 40 } },
+    };
+    const target = createMockCombatCharacter({
+      id: 'hero',
+      name: 'Hero',
+      team: 'player',
+      position: { x: 6, y: 3 },
+      currentHP: 20,
+      maxHP: 20,
+    });
+
+    let attacked = false;
+    let turnsUsed = 0;
+    for (let turn = 0; turn < 8 && !attacked; turn += 1) {
+      turnsUsed = turn + 1;
+      let movementUsed = 0;
+      for (let step = 0; step < 3; step += 1) {
+        wolf = {
+          ...wolf,
+          actionEconomy: { ...wolf.actionEconomy, movement: { used: movementUsed, total: 40 } },
+        };
+        const action = evaluateCombatTurn(wolf, [wolf, target], map);
+        if (action.type === 'ability' && action.targetCharacterIds?.includes(target.id)) {
+          attacked = true;
+          break;
+        }
+        if (action.type !== 'move' || !action.targetPosition) break;
+        wolf = { ...wolf, position: action.targetPosition };
+        movementUsed += action.cost.movementCost ?? 0;
+      }
+    }
+
+    expect(attacked).toBe(true);
+    expect(turnsUsed).toBeLessThanOrEqual(6);
   });
 });

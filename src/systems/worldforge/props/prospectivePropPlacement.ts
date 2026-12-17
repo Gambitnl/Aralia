@@ -30,6 +30,7 @@ import { createFreshPropClearance } from './freshPropClearance';
 import { convexFootprint, type FootprintPoint } from './propFootprint';
 import { propLandConstraint } from './propLandUse';
 import { renderedPropPose } from './groundPropPose';
+import { verifyRenderedPropSupport } from './groundPropSupport';
 import { applyMatrixToPoint, type Vec3 } from './generators/plainGeometry';
 
 export interface FreshPropPlacementReport {
@@ -101,7 +102,16 @@ export function seatFreshProp(prop: Readonly<PropInstance>, probe: SurfaceProbe,
   const mean=slopes.reduce((s,v)=>s+v,0)/slopes.length;
   const variance=slopes.reduce((s,v)=>s+(v-mean)**2,0)/slopes.length;
   if(contact<TOWN_THRESHOLDS.minContactRatio||variance>TOWN_THRESHOLDS.maxSupportSlopeVarianceRad2)return;
-  result.surface!.groundYM=base;return result;
+  result.surface!.groundYM=base;
+  // A mound can intersect the middle of a log even when its endpoints and
+  // low vertices pass. Use the actual lower-hull check for the six-log recipe
+  // before the fresh search can admit this candidate. No terrain pad or retry
+  // across the owning parcel; the caller retains its existing clear-site search.
+  if(prop.defId==='woodpile'){
+    const shape=propShapeV1(result,{x:0,z:0},library);
+    if(!shape||!verifyRenderedPropSupport(result,shape,probe).passed)return;
+  }
+  return result;
 }
 
 // Each search reuses the rigid art at zero lean/yaw. Only its actual candidate

@@ -114,14 +114,24 @@ export function useResidentMarketLife(state:GameState,dispatch:Dispatch<AppActio
     read:(burgId,memberId)=>{
       if(burgId===undefined)return null;
       const s=current.current.state;
-      const matches=Object.values(s.worldBusinesses??{}).filter(b=>b.burgId===burgId&&active(b.marketVisit)
-        &&validBusinessMarketVisit(b.marketVisit!)&&b.marketVisit!.holderMemberId===memberId&&b.marketVisit!.worldSeed===s.worldSeed&&b.marketVisit!.ownerId===b.ownerId);
+      const matches=Object.values(s.worldBusinesses??{}).filter(b=>{
+        const visit=b.marketVisit;
+        // Reject unrelated identities before validating their saved route/load.
+        return b.burgId===burgId&&visit&&visit.phase!=='complete'
+          &&visit.holderMemberId===memberId&&visit.worldSeed===s.worldSeed&&visit.ownerId===b.ownerId
+          &&validBusinessMarketVisit(visit);
+      });
       return matches.length===1?matches[0].marketVisit!:null;
     },
     prepare:(burgId,read,body,surfaces)=>{
       const {state:s,paused,openDoors}=current.current,ground=groundRef.current,pick=read();
       if(paused||burgId===undefined||!ground||!pick||!ground.boundsFeet)return;
       const day=getGameDay(s.gameTime),clock=s.gameTime.getUTCHours()+s.gameTime.getUTCMinutes()/60;
+      const ownedPreparation=preparation.current;
+      // No new trip can prepare outside this window. Keep live picking above
+      // and still look up contact for an active visit or owned preparation.
+      if((clock<14||clock>=15)&&ownedPreparation?.business.burgId!==burgId
+        &&!Object.values(s.worldBusinesses??{}).some(b=>b.burgId===burgId&&active(b.marketVisit)))return;
       // Afternoon selling follows the existing noon household meal and ends
       // before the normal18:00 return-home responsibility. Stable offsets
       // spread individual preparations instead of releasing a synchronized row.
@@ -132,6 +142,12 @@ export function useResidentMarketLife(state:GameState,dispatch:Dispatch<AppActio
       if(businesses.length!==1)return;
       const business=businesses[0],npc=s.generatedNpcs?.[business.ownerId];
       if(!npc)return;
+      const visitActive=active(business.marketVisit);
+      const newCandidate=business.marketVisit?.day!==day&&!pick.streetOwned&&pick.activity==='work'
+        &&!(clock<14+(hash(pick.memberId)%30)/60||clock>=15);
+      // A dormant or completed visit has no consumer for a reconstructed
+      // contact. Never gate a saved active visit or an owned preparation.
+      if(!visitActive&&!newCandidate&&ownedPreparation?.businessId!==business.id)return;
       const town=ground.townPlans?.find(t=>t.burgId===burgId),life=s.townSim?.[burgId];
       if(!town||life?.layoutRevision===undefined)return;
       const visitFor=(plot:number)=>townBuildingVisit(s.worldSeed,burgId,plot,life.buildingEvents?.[plot],life.buildingSources?.[plot],life.layoutRevision,
@@ -148,8 +164,7 @@ export function useResidentMarketLife(state:GameState,dispatch:Dispatch<AppActio
         contacts.current.set(business.id,contact);
       }
       contacts.current.get(business.id)!.read=read;
-      if(active(business.marketVisit)||business.marketVisit?.day===day)return;
-      if(pick.streetOwned||pick.activity!=='work'||clock<14+(hash(pick.memberId)%30)/60||clock>=15)return;
+      if(visitActive||!newCandidate)return;
       if(preparation.current)return;
       // One operator may prepare per square at a time; this is not a target
       // crowd count. Other real shops continue their ordinary responsibilities.

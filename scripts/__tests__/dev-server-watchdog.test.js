@@ -252,3 +252,38 @@ describe('watchdog evidence and recovery safety', () => {
     expect(result.record.child).toBe(secondChild);
   });
 });
+
+
+describe('supervisor preflights an occupied port at the real CLI entrypoint', () => {
+  it.each([true, false])('does not spawn or own the existing listener (fresh=%s)', async (fresh) => {
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const existing = createServer((request, response) => {
+      if (request.url.includes('raw')) {
+        response.end('export default ' + JSON.stringify(fresh ? readFileSync(path.join(repoRoot, modulePath), 'utf8') : 'stale fixture') + ';');
+      } else {
+        response.end('<title>Already listening</title>');
+      }
+    });
+    const port = await listen(existing);
+    const base = `http://127.0.0.1:${port}/Aralia/`;
+    const evidence = path.join(repoRoot, '.agent', 'scratch', `wf-g393-supervise-${process.pid}-${port}.log`);
+    try {
+      // If the old CLI launches this child it can only print its version and exit.
+      // No dev process can ever bind a port in either the red or green fixture.
+      const invocation = promisify(execFile)(process.execPath, ['scripts/dev-server-watchdog.cjs', 'supervise',
+        '--base', base, '--module', modulePath, '--evidence', evidence, '--timeout-ms', '500',
+        '--consent-restart-owned-child', '--', process.execPath, 'node_modules/vite/bin/vite.js', '--version'],
+      { cwd: repoRoot, timeout: 2_500, windowsHide: true });
+      const result = await invocation.then(value => ({ ...value, code: 0 }), error => error);
+      const rows = readFileSync(evidence, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
+      expect(rows.some(row => row.event === 'owned_child_started')).toBe(false);
+      expect(rows[0]).toMatchObject({ event: 'supervise_preflight', status: fresh ? STATUS_HEALTHY : STATUS_FRESHNESS_FAILURE });
+      expect(result.code).toBe(fresh ? 0 : 2);
+      expect(result.stdout + result.stderr).toContain(fresh ? 'already healthy' : 'without starting a child');
+      expect(await (await fetch(base)).text()).toContain('Already listening');
+    } finally {
+      if (existsSync(evidence)) unlinkSync(evidence);
+    }
+  });
+});

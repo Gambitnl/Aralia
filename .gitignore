@@ -146,6 +146,10 @@ scripts/verification/*
 !scripts/verification/clothClearance.mjs
 !scripts/verification/wildkinClothClearance.mjs
 !scripts/verification/fixedClock.mjs
+!scripts/verification/ownedGameplayObservation.mjs
+!scripts/verification/ownedGameplayObservation.test.mjs
+!scripts/verification/ownedGameplayRunner.mjs
+!scripts/verification/ownedGameplayRunner.test.mjs
 
 # Generated documentation output
 docs/api/

@@ -104,6 +104,9 @@ uniform vec3 uGravity;
 // world air velocity (m/s, 0 = still air) and drag toward it (1/s)
 uniform vec3 uWind;
 uniform float uWindDrag;
+// direct 3D cloth grab & tug handle (anchor xyz + radius w, target xyz + strength w)
+uniform vec4 uGrabAnchor;
+uniform vec4 uGrabTarget;
 void main() {
   ivec2 t = self();
   vec4 meta = at(uMeta, t);
@@ -122,7 +125,18 @@ void main() {
   float wEddy = cos(p.z * 2.9 - p.y * 2.1 + p.x * 1.7);
   vec3 localWind = uWind * (1.0 + 0.14 * wWave) + vec3(uWind.z * 0.10 * wEddy, length(uWind) * 0.04 * wWave, -uWind.x * 0.10 * wEddy);
   vec3 drag = uWindDrag * uDt * (localWind * uDt - v);
-  gl_FragColor = vec4(p + v + uGravity * uDt * uDt + drag, 1.0);
+  vec3 nextP = p + v + uGravity * uDt * uDt + drag;
+  if (uGrabAnchor.w > 0.0 && uGrabTarget.w > 0.0) {
+    float gDist = length(p - uGrabAnchor.xyz);
+    if (gDist < uGrabAnchor.w) {
+      float gFall = 1.0 - smoothstep(0.0, uGrabAnchor.w, gDist);
+      vec3 gDelta = uGrabTarget.xyz - uGrabAnchor.xyz;
+      float gLen = length(gDelta);
+      if (gLen > 0.06) gDelta *= 0.06 / gLen;
+      nextP = p + v * (1.0 - 0.55 * gFall) + uGravity * uDt * uDt * (1.0 - gFall) + drag + gDelta * (gFall * uGrabTarget.w);
+    }
+  }
+  gl_FragColor = vec4(nextP, 1.0);
 }
 `;
 

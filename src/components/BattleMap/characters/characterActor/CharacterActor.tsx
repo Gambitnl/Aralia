@@ -49,6 +49,8 @@ import { type AnimationState } from './models';
 // exactly this and had no consumer until now.
 import { useFresnelRim } from '../useFresnelRim';
 import { resolveActorBodyShading } from '../actorStatusShading';
+import { isFrozenCombatant } from './frozenVisual';
+import { FrozenIceBlock } from './FrozenIceBlock';
 import { registerAllParts } from '@/systems/entities3d/parts';
 import { generateEntityBlueprint } from '@/systems/entities3d/generateEntityBlueprint';
 import { usesProceduralWater } from '@/systems/entities3d/creatureAppearance';
@@ -68,6 +70,7 @@ registerAllParts();
 // ---------------------------------------------------------------------------
 
 interface CharacterActorProps {
+  adaptBodyMaterials?: React.ComponentProps<typeof CharacterBody>['adaptMaterials'];
   character: CombatCharacter;
   allCharacters: CombatCharacter[];
   tileElevation: number;
@@ -108,6 +111,7 @@ const CharacterActor: React.FC<CharacterActorProps> = ({
   onClick,
   activeCharacterId,
   chrome = 'arena',
+  adaptBodyMaterials,
 }) => {
   const groupRef = useRef<THREE.Group>(null);
   const modelGroupRef = useRef<THREE.Group>(null);
@@ -119,6 +123,13 @@ const CharacterActor: React.FC<CharacterActorProps> = ({
   const { x, y } = character.position;
   const isPlayer = character.team === 'player';
   const isAlive = character.currentHP > 0;
+  // Shared 3D Frozen read (agora-f821.4): false at 0 HP, so death keeps
+  // precedence over the ice encasement and the held pose.
+  const isFrozen = useMemo(
+    () => isFrozenCombatant(character),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [character.currentHP, character.conditions, character.statusEffects],
+  );
   const teamKey = isPlayer ? 'player' : character.team === 'enemy' ? 'enemy' : 'neutral';
   const teamColors = TEAM_COLORS[teamKey];
   // The generated body: race/class for PCs and humanoid monsters, creature
@@ -286,14 +297,25 @@ const CharacterActor: React.FC<CharacterActorProps> = ({
       {/* Character body. The ref is forwarded so useFresnelRim above can patch
           this exact group's materials. */}
       <CharacterBody
+        adaptMaterials={adaptBodyMaterials}
         proceduralWater={usesProceduralWater(character.name, character.creatureTypes?.includes('Humanoid') ? 'Humanoid' : character.creatureTypes?.find(type => type === 'Elemental'))}
         ref={modelGroupRef}
         blueprint={blueprint}
         animState={isAlive ? animState : 'death'}
         animTimeRef={animTimeRef}
         controlPose={controlPose}
+        holdPose={isFrozen}
         facingRotation={facingRotation}
       />
+
+      {/* Frozen ice encasement (agora-f821.4). One shared read decides both
+          the block and the held pose; a 0 HP body clears it, and the existing
+          condition chip below the pip stays mounted unchanged. */}
+      {isFrozen && (
+        <group scale={MODEL_SCALE}>
+          <FrozenIceBlock frame={blueprint.frame} />
+        </group>
+      )}
 
       {/* Target reticle glow when targetable */}
       {showTargetHighlight && <CharacterTargetReticle />}

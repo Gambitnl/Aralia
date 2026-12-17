@@ -194,25 +194,28 @@ export function useOpeningSituation(
     const status = gameState.gameEntry?.status ?? 'idle';
     const statusRef = useRef(status);
     statusRef.current = status;
+    // Illustration is optional work owned by the resolved opening, not by
+    // the narrative gate. Its pending request normally outlives that gate.
+    const sceneAttemptRef = useRef<object | null>(null);
+    const situationRef = useRef(gameState.gameEntry?.situation);
+    situationRef.current = gameState.gameEntry?.situation;
 
     const run = useCallback(async (token: number) => {
         const isCurrentAttempt = () =>
             runTokenRef.current === token && statusRef.current === 'generating';
 
-        const character = buildSituationCharacter(gameState);
-        if (!character) {
-            if (isCurrentAttempt()) {
-                dispatch({ type: 'FAIL_OPENING_SITUATION', payload: 'No player character to ground the situation.' });
-            }
-            return;
-        }
-        const location = buildSituationLocation(gameState);
+        let buildingContext = true;
 
         // The model call itself is logged centrally by the Ollama client (see
         // ollamaLogSink / useOllamaLogBridge): a successful transport call records
         // the RAW response there even when the JSON below fails to parse, so the
         // unparseable output is always inspectable in the in-app viewer.
         try {
+            const character = buildSituationCharacter(gameState);
+            if (!character) throw new Error('No player character to ground the situation.');
+            const location = buildSituationLocation(gameState);
+            buildingContext = false;
+
             // Dev-only QA knob: `?openingMood=peaceful|hostile` forces the model's
             // hostility choice so a peaceful (or hostile) opening can be reliably
             // reproduced for live verification. Import.meta.env.DEV gates it out of
@@ -261,21 +264,26 @@ export function useOpeningSituation(
             // picture fades in when ready. On failure the scene area shows an honest
             // "unavailable" note (NO FALLBACK — never a stock image).
             if (enableScene) {
+                const sceneAttempt = {};
+                sceneAttemptRef.current = sceneAttempt;
+                const isCurrentScene = () => sceneAttemptRef.current === sceneAttempt &&
+                    (isCurrentAttempt() || (statusRef.current === 'in-situation' && situationRef.current === situation));
                 dispatch({ type: 'SCENE_IMAGE_REQUEST_START' });
-                void generateScene(buildOpeningScenePrompt(situation))
-                    .then((url) => {
-                        if (runTokenRef.current === token) {
-                            dispatch({ type: 'SCENE_IMAGE_REQUEST_SUCCESS', payload: { url } });
-                        }
-                    })
-                    .catch((sceneErr) => {
-                        if (runTokenRef.current === token) {
-                            dispatch({
-                                type: 'SCENE_IMAGE_REQUEST_ERROR',
-                                payload: { error: sceneErr instanceof Error ? sceneErr.message : String(sceneErr) },
-                            });
-                        }
-                    });
+                void (async () => {
+                    let result: AppAction;
+                    try {
+                        const url = await generateScene(buildOpeningScenePrompt(situation));
+                        result = { type: 'SCENE_IMAGE_REQUEST_SUCCESS', payload: { url } };
+                    } catch (sceneErr) {
+                        result = {
+                            type: 'SCENE_IMAGE_REQUEST_ERROR',
+                            payload: { error: sceneErr instanceof Error ? sceneErr.message : String(sceneErr) },
+                        };
+                    }
+                    if (!isCurrentScene()) return;
+                    sceneAttemptRef.current = null;
+                    dispatch(result);
+                })();
             }
         } catch (err) {
             // Ignore errors from a generation attempt the player already skipped.
@@ -285,16 +293,21 @@ export function useOpeningSituation(
             // "model-unavailable"; log the real error so the two are
             // distinguishable (the raw model output is in the central Ollama log).
             console.error('[opening-situation] generation failed:', err);
-            dispatch({ type: 'FAIL_OPENING_SITUATION', payload: message });
+            dispatch({
+                type: 'FAIL_OPENING_SITUATION',
+                payload: buildingContext ? 'Opening context: ' + message : message,
+            });
         }
     }, [gameState, dispatch, generate, generateScene, enableScene]);
 
     useEffect(() => () => {
         runTokenRef.current += 1;
         runningRef.current = false;
+        sceneAttemptRef.current = null;
     }, []);
 
     useEffect(() => {
+        if (status !== 'in-situation') sceneAttemptRef.current = null;
         if (status === 'generating' && !runningRef.current) {
             runningRef.current = true;
             // Start a fresh attempt token so any prior skipped promise stays ignored.

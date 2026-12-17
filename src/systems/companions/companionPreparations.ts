@@ -81,22 +81,39 @@ export function hasPreparationSupplies(inventory: readonly Item[]): boolean {
     && resourceDays(valid, WATER_ITEM_ID) >= PREPARATION_DAYS;
 }
 
+// This promise transfers existing loose lots, not drinking water from a vessel.
+function loosePreparationQuantity(item: Item): number {
+  const quantity = item.quantity ?? 1;
+  return !item.containedWater && (item.id === RATIONS_ITEM_ID || item.id === WATER_ITEM_ID)
+    && Number.isFinite(quantity) && quantity > 0 ? quantity : 0;
+}
+
+export function loosePreparationWaterDays(inventory: readonly Item[]): number {
+  return inventory.reduce((total, item) => item.id === WATER_ITEM_ID ? total + loosePreparationQuantity(item) : total, 0);
+}
+
+function canHandOverPreparationSupplies(inventory: readonly Item[]): boolean {
+  return loosePreparationWaterDays(inventory) >= PREPARATION_DAYS
+    && inventory.reduce((total, item) => item.id === RATIONS_ITEM_ID ? total + loosePreparationQuantity(item) : total, 0) >= PREPARATION_DAYS;
+}
+
 /** Split the real carried stacks, retaining their descriptions and provenance.
  * No side takes goods unless both resources are available together. */
 export function transferPreparationSupplies(inventory: readonly Item[]): { remaining: Item[]; given: Item[] } | null {
-  if (!hasPreparationSupplies(inventory)) return null;
+  if (!canHandOverPreparationSupplies(inventory)) return null;
   const need = new Map([[RATIONS_ITEM_ID, PREPARATION_DAYS], [WATER_ITEM_ID, PREPARATION_DAYS]]);
   const remaining: Item[] = [];
   const given: Item[] = [];
   for (const item of inventory) {
-    const quantity = item.quantity ?? 1;
+    const quantity = loosePreparationQuantity(item);
     const wanted = need.get(item.id) ?? 0;
-    if (!wanted || !Number.isFinite(quantity) || quantity <= 0) { remaining.push(item); continue; }
+    if (!wanted || !quantity) { remaining.push(item); continue; }
     const taken = Math.min(wanted, quantity);
     given.push({ ...item, quantity: taken });
     need.set(item.id, wanted - taken);
     if (quantity > taken) remaining.push({ ...item, quantity: quantity - taken });
   }
+  if ([...need.values()].some(quantity => quantity > 0)) return null;
   return { remaining, given };
 }
 
@@ -111,13 +128,13 @@ export function preparationChoices(state: GameState): Array<{ choice: CompanionP
       { choice: 'decline', label: 'I cannot commit to that' },
     ];
     case 'collecting': return [
-      { choice: 'deliver', label: 'Give Elara 2 rations and 2 water-days', disabled: !hasPreparationSupplies(state.inventory) },
+      { choice: 'deliver', label: 'Give Elara 2 rations and 2 water-days', disabled: !canHandOverPreparationSupplies(state.inventory) },
       { choice: 'withdraw', label: 'Tell Elara I cannot keep my promise' },
     ];
     case 'supplied': return [
       { choice: 'recall', label: 'Ask about her preparations' },
       ...(!hasPreparationSupplies(companion.inventory ?? []) && preparationResupplyRequested(companion)
-        ? [{ choice: 'resupply' as const, label: 'Give Elara 2 more rations and 2 water-days', disabled: !hasPreparationSupplies(state.inventory) }]
+        ? [{ choice: 'resupply' as const, label: 'Give Elara 2 more rations and 2 water-days', disabled: !canHandOverPreparationSupplies(state.inventory) }]
         : []),
     ];
     default: return [{ choice: 'ask', label: 'Ask how her preparations are going' }];

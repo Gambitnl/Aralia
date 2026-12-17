@@ -15,7 +15,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { scanAssetLensDirectory } from '../assetLensScanner.ts';
+import { clearScanResultCache, scanAssetLensDirectory } from '../assetLensScanner.ts';
 import { clearUsageIndexCache } from '../assetLensUsage.ts';
 
 // ============================================================================
@@ -42,6 +42,7 @@ async function writeText(rootDir: string, relPath: string, content: string) {
 
 afterEach(async () => {
   clearUsageIndexCache();
+  clearScanResultCache();
   while (tempDirs.length > 0) {
     await fs.rm(tempDirs.pop()!, { recursive: true, force: true });
   }
@@ -292,5 +293,104 @@ describe('assetLensUsage', () => {
     expect(txtRow?.count).toBe(1);
     expect(txtRow?.docCount).toBe(1);
     expect(txtRow?.unrefCount).toBe(0);
+    // Summary mode also returns the exact unreferenced file list for root-level inspection
+    expect(summaryRes.unreferencedFiles?.map((u) => u.path)).toEqual(['orphan.ts']);
+  });
+
+  it('detects multi-line ES imports and re-exports so real modules are not falsely marked unreferenced', async () => {
+    const { araliaRoot, wildkinRoot } = await makeTempFixture();
+
+    await writeText(araliaRoot, 'index.html', '<script type="module" src="/src/main.tsx"></script>');
+    await writeText(
+      araliaRoot,
+      'src/main.tsx',
+      `import {\n  alpha,\n  beta,\n} from './selectors';\nexport {\n  gamma,\n} from './reexported';\nvoid alpha; void beta;`,
+    );
+    await writeText(araliaRoot, 'src/selectors.ts', 'export const alpha = 1;\nexport const beta = 2;');
+    await writeText(araliaRoot, 'src/reexported.ts', 'export const gamma = 3;');
+    await writeText(araliaRoot, 'src/trulyUnused.ts', 'export const unused = 4;');
+
+    const res = await scanAssetLensDirectory({
+      root: 'aralia',
+      subpath: 'src',
+      araliaRoot,
+      wildkinRoot,
+      force: true,
+    });
+
+    const byPath = new Map((res.files || []).map((f) => [f.path, f.usage!]));
+    expect(byPath.get('selectors.ts')?.status).toBe('imported');
+    expect(byPath.get('reexported.ts')?.status).toBe('imported');
+    expect(byPath.get('trulyUnused.ts')?.status).toBe('unreferenced');
+  });
+
+  it('handles generic/cast/brace import.meta.glob (without comment-stripper eating /*), test snapshots, ambient .d.ts, and scan caching', async () => {
+    const { araliaRoot, wildkinRoot } = await makeTempFixture();
+
+    await writeText(araliaRoot, 'tsconfig.json', '{"include":["src"]}');
+    await writeText(araliaRoot, 'index.html', '<script type="module" src="/src/main.ts"></script>');
+    await writeText(
+      araliaRoot,
+      'src/main.ts',
+      [
+        "const leaves = import.meta.glob('./leaves/*.{ts,tsx}', { eager: true });",
+        "const extras = import.meta.glob<Record<string, unknown>>('./extras/*.ts');",
+        "const plans = import.meta.glob('/src/data/plans/*.json', { eager: true });",
+        '/** JSDoc after glob must not cause /* inside the glob string to be stripped! */',
+        "const races = (import.meta as any).glob('./races/*.ts', { eager: true });",
+        'void [leaves, extras, plans, races];',
+      ].join('\n'),
+    );
+    await writeText(araliaRoot, 'src/leaves/elf.tsx', 'export const elf = 1;');
+    await writeText(araliaRoot, 'src/leaves/dwarf.ts', 'export const dwarf = 2;');
+    await writeText(araliaRoot, 'src/extras/foam.ts', 'export const foam = 3;');
+    await writeText(araliaRoot, 'src/data/plans/beholder.json', '{"id":"beholder"}');
+    await writeText(araliaRoot, 'src/races/human.ts', 'export const human = 4;');
+    await writeText(araliaRoot, 'src/vite-env.d.ts', '/// <reference types="vite/client" />');
+    await writeText(araliaRoot, 'src/types/vendor.d.ts', 'declare module "vendor-lib";');
+    await writeText(araliaRoot, 'src/__tests__/foo.test.ts', 'export {};');
+    await writeText(araliaRoot, 'src/__tests__/__snapshots__/foo.test.ts.snap', '// Vitest Snapshot v1');
+    await writeText(araliaRoot, 'src/__tests__/stale.test.d.ts', 'export {};');
+    await writeText(araliaRoot, 'src/realOrphan.ts', 'export const unused = true;');
+
+    const first = await scanAssetLensDirectory({
+      root: 'aralia',
+      subpath: 'src',
+      araliaRoot,
+      wildkinRoot,
+    });
+    expect(first.cached).toBe(false);
+
+    const byPath = new Map((first.files || []).map((f) => [f.path, f.usage!]));
+    expect(byPath.get('leaves/elf.tsx')?.status).toBe('referenced');
+    expect(byPath.get('leaves/dwarf.ts')?.status).toBe('referenced');
+    expect(byPath.get('extras/foam.ts')?.status).toBe('referenced');
+    expect(byPath.get('data/plans/beholder.json')?.status).toBe('referenced');
+    expect(byPath.get('races/human.ts')?.status).toBe('referenced');
+    expect(byPath.get('vite-env.d.ts')?.status).toBe('referenced');
+    expect(byPath.get('types/vendor.d.ts')?.status).toBe('referenced');
+    expect(byPath.get('__tests__/__snapshots__/foo.test.ts.snap')?.status).toBe('referenced');
+    expect(byPath.get('__tests__/__snapshots__/foo.test.ts.snap')?.referencedBy).toContain('src/__tests__/foo.test.ts');
+    // Stale test declaration and real orphan code stay unreferenced
+    expect(byPath.get('__tests__/stale.test.d.ts')?.status).toBe('unreferenced');
+    expect(byPath.get('realOrphan.ts')?.status).toBe('unreferenced');
+
+    // Second scan without force should hit the server-side scan cache; force=true bypasses it
+    const second = await scanAssetLensDirectory({
+      root: 'aralia',
+      subpath: 'src',
+      araliaRoot,
+      wildkinRoot,
+    });
+    expect(second.cached).toBe(true);
+
+    const forced = await scanAssetLensDirectory({
+      root: 'aralia',
+      subpath: 'src',
+      araliaRoot,
+      wildkinRoot,
+      force: true,
+    });
+    expect(forced.cached).toBe(false);
   });
 });

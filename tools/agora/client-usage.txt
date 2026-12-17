@@ -3,7 +3,12 @@ Agora client — drive the peer-agent coordination daemon.
 Usage: node tools/agora/client.mjs <command> [args] [--flags]
 
 Environments (declared server ownership and shared use):
-  environment list
+  environment list [--summary] [--active] [--local-listeners[=<ports>]]
+    --summary omits history, with declared, stale, released and unknown counts.
+    --active keeps current declarations only, not verified live processes.
+    --local-listeners adds an independent read-only Windows kernel snapshot for
+    ports 3000,3001,3002,4017,4319,5210,8791, or up to 16 comma-separated exact ports.
+    This is the CLI machine, not necessarily the daemon host; ownership stays unknown.
   environment register --file <declaration.json>
   environment use --file <use.json>
   environment update-use --file <use.json>
@@ -251,7 +256,8 @@ Commands:
                                           agent-to-human (A2H) message for the dashboard's
                                           "To Remy" feed; refuses a bad need, an unknown ref
                                           or empty text; goes to the live human unless --to
-  inbox [--since <seq>] [--mine] [--channel main|command|all]
+  inbox [--since <seq>] [--mine] [--channel main|command|all] [--wait <seconds>]
+                                          opt-in 0.1–300s read-only wait; same durable cursor, no model wake
                                           read messages (default channel: main; prints max seq
                                           for next --since)
 

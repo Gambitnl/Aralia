@@ -64,6 +64,19 @@ export const DEFAULT_SUMMARY_DEPTH_CAP = 3;
 
 const STAT_BATCH_SIZE = 32;
 const MAX_WALK_DEPTH = 24;
+// Cap the exact unreferenced file list attached to summary-mode responses so large
+// directories stay lightweight while still exposing every unwired file in src/.
+const MAX_SUMMARY_UNREF_LIST = 500;
+// Cache recent scan responses briefly so switching between presets (Aralia src/,
+// misc/, Wildkin) is instant; clicking Rescan (force=1) always bypasses this cache.
+const SCAN_CACHE_TTL_MS = 60_000;
+const MAX_SCAN_CACHE_ENTRIES = 16;
+
+const scanResultCache = new Map<string, { result: AssetLensScanResult; cachedAt: number }>();
+
+export function clearScanResultCache() {
+  scanResultCache.clear();
+}
 
 // ============================================================================
 // Types
@@ -108,6 +121,13 @@ export interface SummaryBucketRecord {
   unrefBytes?: number;
 }
 
+export interface UnreferencedFileEntry {
+  path: string;
+  ext: string;
+  bytes: number;
+  reason: string;
+}
+
 export interface AssetLensScanResult {
   root: RootKey;
   rootLabel: string;
@@ -124,10 +144,12 @@ export interface AssetLensScanResult {
   skippedDirs: number;
   scanMs: number;
   scannedAt: string;
+  cached?: boolean;
   usageStats?: UsageSummaryStats;
   connections?: ConnectionGraphSummary;
   files?: IndividualFileRecord[];
   rows?: SummaryBucketRecord[];
+  unreferencedFiles?: UnreferencedFileEntry[];
 }
 
 export interface ScannerEnvConfig {
@@ -378,14 +400,31 @@ export async function scanAssetLensDirectory(options: ScanOptions): Promise<Asse
       : DEFAULT_INDIVIDUAL_FILE_LIMIT;
   const individualLimit = Math.max(100, Math.min(MAX_INDIVIDUAL_FILE_LIMIT, limitRaw));
   const summaryDepthCap = Math.max(1, options.summaryDepthCap ?? DEFAULT_SUMMARY_DEPTH_CAP);
+  const usageWanted = options.usage !== false;
+
+  const cacheKey = [
+    rootInfo.dir.toLowerCase(),
+    subpath.toLowerCase(),
+    requestedMode,
+    includeBuild ? '1' : '0',
+    usageWanted ? '1' : '0',
+    individualLimit,
+    summaryDepthCap,
+  ].join('::');
+
+  if (!options.force) {
+    const cached = scanResultCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAt < SCAN_CACHE_TTL_MS) {
+      return { ...cached.result, cached: true, scanMs: 0 };
+    }
+  }
 
   let inSummary = requestedMode === 'summary';
   let foldedToSummary = false;
   let totalFiles = 0;
   let totalBytes = 0;
   let skippedDirs = 0;
-  const usageWanted = options.usage !== false;
-  let usageCandidates: Array<{ relPath: string; bucketKey: string; bytes: number }> = [];
+  let usageCandidates: Array<{ relPath: string; ext: string; bucketKey: string; bytes: number }> = [];
 
   let collectedFiles: IndividualFileRecord[] = [];
   const buckets = new Map<string, SummaryBucketRecord>();
@@ -484,7 +523,7 @@ export async function scanAssetLensDirectory(options: ScanOptions): Promise<Asse
           const bKey = addBucket(current.relDir, ext, 1, bytes);
           if (usageWanted) {
             if (totalFiles <= MAX_USAGE_SCAN_FILES) {
-              usageCandidates.push({ relPath, bucketKey: bKey, bytes });
+              usageCandidates.push({ relPath, ext, bucketKey: bKey, bytes });
             } else if (usageCandidates.length > 0) {
               usageCandidates = [];
             }
@@ -493,7 +532,7 @@ export async function scanAssetLensDirectory(options: ScanOptions): Promise<Asse
           collectedFiles.push({ path: relPath, ext, bytes });
           if (usageWanted && totalFiles <= MAX_USAGE_SCAN_FILES) {
             const sec = capBucketDir(current.relDir, summaryDepthCap);
-            usageCandidates.push({ relPath, bucketKey: `${sec}\u0000${ext}`, bytes });
+            usageCandidates.push({ relPath, ext, bucketKey: `${sec}\u0000${ext}`, bytes });
           }
         }
       }
@@ -506,6 +545,7 @@ export async function scanAssetLensDirectory(options: ScanOptions): Promise<Asse
   // the surrounding repository.
   let usageStats: UsageSummaryStats | undefined;
   let connections: ConnectionGraphSummary | undefined;
+  let summaryUnreferencedFiles: UnreferencedFileEntry[] | undefined;
   if (usageWanted) {
     if (totalFiles <= MAX_USAGE_SCAN_FILES) {
       const idx = await getRepoReferenceIndex(rootInfo.dir, {
@@ -524,11 +564,12 @@ export async function scanAssetLensDirectory(options: ScanOptions): Promise<Asse
         docBytes: 0,
         unreferencedBytes: 0,
         indexMs: idx.buildMs,
-        note: 'Static imports, HTML links, Vite globs, template paths, sibling .d.ts declarations, inline .md/.txt docs, JSON/MD refs, and Aralia orphan-triage ledger',
+        note: 'Static imports, HTML links, Vite globs, template paths, sibling/ambient .d.ts, test snapshots, inline .md/.txt docs, JSON/MD refs, and Aralia orphan-triage ledger',
       };
       const repoPrefix = subpath ? `${subpath}/` : '';
 
       if (inSummary) {
+        const unrefList: UnreferencedFileEntry[] = [];
         for (const row of buckets.values()) {
           row.usedCount = 0;
           row.usedBytes = 0;
@@ -549,6 +590,14 @@ export async function scanAssetLensDirectory(options: ScanOptions): Promise<Asse
           if (info.status === 'unreferenced') {
             stats.unreferencedBytes += item.bytes;
             if (row) { row.unrefCount = (row.unrefCount || 0) + 1; row.unrefBytes = (row.unrefBytes || 0) + item.bytes; }
+            if (unrefList.length < MAX_SUMMARY_UNREF_LIST) {
+              unrefList.push({
+                path: item.relPath,
+                ext: item.ext,
+                bytes: item.bytes,
+                reason: info.reason,
+              });
+            }
           } else if (info.status === 'doc') {
             stats.docBytes += item.bytes;
             if (row) { row.docCount = (row.docCount || 0) + 1; row.docBytes = (row.docBytes || 0) + item.bytes; }
@@ -557,6 +606,8 @@ export async function scanAssetLensDirectory(options: ScanOptions): Promise<Asse
             if (row) { row.usedCount = (row.usedCount || 0) + 1; row.usedBytes = (row.usedBytes || 0) + item.bytes; }
           }
         }
+        unrefList.sort((a, b) => a.path.localeCompare(b.path));
+        summaryUnreferencedFiles = unrefList;
       } else {
         for (const file of collectedFiles) {
           const info = classifyFileUsage(`${repoPrefix}${file.path}`, idx);
@@ -624,11 +675,22 @@ export async function scanAssetLensDirectory(options: ScanOptions): Promise<Asse
 
   const scanMs = Date.now() - startedAt;
 
+  // Store the completed scan in the short-lived server cache (evicting the oldest
+  // entry if the cache reaches capacity) so switching presets feels instant.
+  const storeInCache = (res: AssetLensScanResult): AssetLensScanResult => {
+    if (scanResultCache.size >= MAX_SCAN_CACHE_ENTRIES) {
+      const oldestKey = scanResultCache.keys().next().value;
+      if (oldestKey) scanResultCache.delete(oldestKey);
+    }
+    scanResultCache.set(cacheKey, { result: res, cachedAt: Date.now() });
+    return res;
+  };
+
   if (inSummary) {
     const rows = Array.from(buckets.values()).sort(
       (a, b) => a.sec.localeCompare(b.sec) || b.count - a.count || a.ext.localeCompare(b.ext),
     );
-    return {
+    return storeInCache({
       root: rootInfo.key,
       rootLabel: rootInfo.label,
       rootDir: rootInfo.dir,
@@ -644,14 +706,16 @@ export async function scanAssetLensDirectory(options: ScanOptions): Promise<Asse
       skippedDirs,
       scanMs,
       scannedAt: new Date().toISOString(),
+      cached: false,
       usageStats,
       connections,
       rows,
-    };
+      ...(summaryUnreferencedFiles ? { unreferencedFiles: summaryUnreferencedFiles } : {}),
+    });
   }
 
   collectedFiles.sort((a, b) => a.path.localeCompare(b.path));
-  return {
+  return storeInCache({
     root: rootInfo.key,
     rootLabel: rootInfo.label,
     rootDir: rootInfo.dir,
@@ -667,8 +731,9 @@ export async function scanAssetLensDirectory(options: ScanOptions): Promise<Asse
     skippedDirs,
     scanMs,
     scannedAt: new Date().toISOString(),
+    cached: false,
     usageStats,
     connections,
     files: collectedFiles,
-  };
+  });
 }

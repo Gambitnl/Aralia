@@ -46,6 +46,18 @@ export type FurnishingPick = { siteId: string; part: SitePart; transform: SiteGr
 };
 const FT = 0.3048;
 
+/** Diagnostics only: this observation does not grant use or refresh the receipt. */
+export function furnishingFootfallTrace(actual: {ground: unknown; at: number; pose: AvatarFootfall} | null | undefined,
+  ground: unknown, now: number): {kind:'missing'|'source-mismatch'|'stale'|'nonfinite'|'fresh';ageMs?:number} {
+  if (!actual) return {kind:'missing'};
+  const age = now - actual.at;
+  const ageMs = Number.isFinite(age) ? Math.round(age) : undefined;
+  if (actual.ground !== ground) return {kind:'source-mismatch',ageMs};
+  if (!(age < 500)) return {kind:'stale',ageMs};
+  if (![actual.pose.xM,actual.pose.yM,actual.pose.zM].every(Number.isFinite)) return {kind:'nonfinite',ageMs};
+  return {kind:'fresh',ageMs};
+}
+
 export function furnishingReachError(plan: BlueprintPlan, pick: FurnishingPick, player: AvatarFootfall | null): string | null {
   const identity = pick.part.furnishing;
   const floor = plan.floors.find(f => f.level === identity?.level);

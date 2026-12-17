@@ -1114,6 +1114,8 @@ export type AppAction =
   // Dice Roller Actions
   | { type: "TOGGLE_DICE_ROLLER" }
   | { type: "TOGGLE_DIVINE_FAVOR" }
+  | { type: "TOGGLE_ORGANIZATION_DASHBOARD" }
+  | { type: "UPDATE_ORGANIZATION"; payload: import('../types/organizations').Organization }
   | { type: "SET_VISUAL_DICE_ENABLED"; payload: boolean }
   | { type: "RESTART_WITH_PROCEDURAL_PARTY"; payload: PlayerCharacter[] }
   // Journal Actions

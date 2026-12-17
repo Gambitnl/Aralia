@@ -3,6 +3,8 @@ import { act, renderHook } from '@testing-library/react';
 import { GamePhase, type GameState } from '../../types';
 import { createMockGameState, createMockPlayerCharacter } from '../../utils/core/factories';
 import { useAutoSave } from '../useAutoSave';
+import {handleSaveGame} from '../actions/handleSystemAndUi';
+import { publishSaveNotice } from '../../services/saveLoad/playSession';
 import * as SaveLoadService from '../../services/saveLoadService';
 
 /**
@@ -39,6 +41,52 @@ describe('useAutoSave checkpoint tiers', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it.each([false, true])('clears only a recovered rolling save notice (newer warning: %s)', async (hasNewerWarning) => {
+    const key = 'aralia_rpg_save_notice';
+    const failure = 'Residents are still loading.';
+    sessionStorage.removeItem(key);
+    try {
+      saveGameMock.mockResolvedValueOnce({ success: false, message: failure });
+      renderHook(() => useAutoSave(playingState(), true));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(sessionStorage.getItem(key)).toContain(failure);
+
+      // Same text, different source: even a matching message is not ours to clear.
+      if (hasNewerWarning) publishSaveNotice(failure);
+      const newerNotice = sessionStorage.getItem(key);
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(sessionStorage.getItem(key)).toBe(hasNewerWarning ? newerNotice : null);
+    } finally { sessionStorage.removeItem(key); }
+  });
+
+  it('lets an explicit Save Game finish without starting new periodic writes, but leaves safety writes active', async () => {
+    const state=playingState();
+    let finish!: (result: Awaited<ReturnType<typeof SaveLoadService.saveGame>>)=>void;
+    saveGameMock.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+    const dispatch=vi.fn(), addMessage=vi.fn();
+    // Deliberately keep props at the last committed playing state while
+    // the manual action is pending, as before React publishes SET_LOADING.
+    const manual=handleSaveGame({gameState:state,dispatch,addMessage});
+    const rolling=()=>saveGameMock.mock.calls.filter(call=>call[3]?.displayName==='Auto-Save').length;
+    const visibility=vi.spyOn(document,'visibilityState','get').mockReturnValue('hidden');
+    try{
+      renderHook(()=>useAutoSave(state,true));
+      await act(async()=>{await vi.advanceTimersByTimeAsync(1);});
+      expect(rolling()).toBe(1); // initial eligible snapshot is not periodic
+      await act(async()=>{await vi.advanceTimersByTimeAsync(30_000);});
+      expect(rolling()).toBe(1);
+      await act(async()=>{document.dispatchEvent(new Event('visibilitychange'));});
+      expect(rolling()).toBe(2); // visibility flush is still protected
+      await act(async()=>{await vi.advanceTimersByTimeAsync(30_000);});
+      expect(rolling()).toBe(2);
+      expect(saveGameMock.mock.calls.some(call=>call[1]==='aralia_rpg_checkpoint_1min')).toBe(true);
+      await act(async()=>{finish({success:true});await manual;});
+      await act(async()=>{await vi.advanceTimersByTimeAsync(10_000);});
+      expect(rolling()).toBe(3);
+      expect(addMessage).toHaveBeenCalledWith('Game Saved!', 'system');
+    } finally {visibility.mockRestore();finish({success:true});await manual;}
   });
 
   // Every normal recovery horizon requests synchronous live resident capture;

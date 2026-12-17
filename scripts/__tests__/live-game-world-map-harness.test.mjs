@@ -129,3 +129,25 @@ describe('live-game world-map route evidence', () => {
     expect(() => validatePlayingMapEvidence(validEvidence(override), 1337)).toThrow(expectedMessage);
   });
 });
+
+
+it('checks server lifecycle through the real CLI without taking over a responsive listener', async () => {
+  const { createServer } = await import('node:http');
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const { resolve } = await import('node:path');
+  const script = resolve('scripts/world-map/live-game-harness.mjs');
+  const existing = createServer((_request, response) => response.end('original listener'));
+  await new Promise(resolve => existing.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${existing.address().port}/Aralia/`;
+  try {
+    expect(parseHarnessArgs(['--check-server-lifecycle']).checkServerLifecycle).toBe(true);
+    const { stdout } = await promisify(execFile)(process.execPath, [script, '--base-url', base, '--check-server-lifecycle'],
+      { windowsHide: true, timeout: 3500 });
+    expect(stdout).toContain('reused listener left untouched');
+    expect(await (await fetch(base)).text()).toBe('original listener');
+  } finally {
+    existing.closeAllConnections();
+    await new Promise(resolve => existing.close(resolve));
+  }
+});

@@ -163,8 +163,16 @@ export const DiceRollerModal: React.FC<DiceRollerModalProps> = ({
                                 ref={containerRef}
                                 className="w-full h-full bg-gradient-to-b from-gray-900/80 to-black/90 rounded-lg border-2 border-amber-900/40 shadow-[inset_0_0_20px_rgba(0,0,0,0.8)]"
                             />
-                            {/* Decorative felt texture hint */}
-                            <div className="absolute inset-2 pointer-events-none opacity-5 mix-blend-overlay bg-[url('https://www.transparenttextures.com/patterns/felt.png')]" />
+                            {/* Decorative felt texture hint (pure CSS pattern so it never triggers external CSP blocks) */}
+                            <div
+                                className="absolute inset-2 pointer-events-none opacity-10 mix-blend-overlay rounded-lg"
+                                style={{
+                                    backgroundImage:
+                                        'radial-gradient(rgba(255,255,255,0.22) 1px, transparent 0), radial-gradient(rgba(255,255,255,0.14) 1px, transparent 0)',
+                                    backgroundSize: '6px 6px',
+                                    backgroundPosition: '0 0, 3px 3px',
+                                }}
+                            />
 
                             {error && (
                                 <div className="absolute inset-0 flex items-center justify-center bg-gray-900/90">

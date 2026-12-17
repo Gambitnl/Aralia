@@ -7,10 +7,10 @@
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
- * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 08/11/2026, 11:52:35
- * Dependents: systems/world3d/chunkBundle.ts, systems/world3d/waterGeometry.ts, systems/worldforge/bridge/groundChunkLoader.ts
+ * Last Sync: 13/12/2026, 16:41:31
+ * Dependents: systems/world3d/chunkBundle.ts, systems/world3d/roadGeometry.ts, systems/world3d/waterGeometry.ts, systems/worldforge/bridge/groundChunkLoader.ts
  * Imports: 5 files
  *
  * MULTI-AGENT SAFETY:
@@ -21,7 +21,7 @@
 // @dependencies-end
 
 import type {ChunkData,TerrainMesh} from '../../world3d/types';
-import {refineTerrainForFooting} from '../../world3d/terrainFootingDetail';
+import {refineTerrainForFooting, type TerrainFootingDetail} from '../../world3d/terrainFootingDetail';
 import type {GroundWorld} from './groundChunkLoader';
 import {GROUND_METERS_PER_CELL} from './groundWorldAdapter';
 import {WORLD3D_CONFIG,heightToMeters} from '../../world3d/config';
@@ -52,7 +52,20 @@ export function attachRibbonBed(ground:GroundWorld,data:ChunkData):CandidateChun
  const size=WORLD3D_CONFIG.CHUNK_WORLD_SIZE;
  let minX=tiles.length?data.cx*size-GROUND_METERS_PER_CELL:Infinity,minZ=tiles.length?data.cy*size-GROUND_METERS_PER_CELL:Infinity;
  let maxX=tiles.length?(data.cx+1)*size+GROUND_METERS_PER_CELL:-Infinity,maxZ=tiles.length?(data.cy+1)*size+GROUND_METERS_PER_CELL:-Infinity;
- for(const r of ribbons){const radius=Math.max(...r.width.map(w=>w*M/2));if(!Number.isFinite(radius)||radius<0)throw Error('Invalid authored ribbon width');for(const p of r.points){if(!Number.isFinite(p.x)||!Number.isFinite(p.y))throw Error('Invalid authored ribbon point');minX=Math.min(minX,p.x*M-radius);maxX=Math.max(maxX,p.x*M+radius);minZ=Math.min(minZ,p.y*M-radius);maxZ=Math.max(maxZ,p.y*M+radius);}}
+ for(const r of ribbons){const radius=Math.max(...r.width.map(w=>w*M/2))+GROUND_METERS_PER_CELL;if(!Number.isFinite(radius)||radius<0)throw Error('Invalid authored ribbon width');for(const p of r.points){if(!Number.isFinite(p.x)||!Number.isFinite(p.y))throw Error('Invalid authored ribbon point');minX=Math.min(minX,p.x*M-radius);maxX=Math.max(maxX,p.x*M+radius);minZ=Math.min(minZ,p.y*M-radius);maxZ=Math.max(maxZ,p.y*M+radius);}}
+ // Roads/verges refined by `nativeWaterTerrainDetail` can overhang the 128 m chunk
+ // border by a few meters, so expand the copied bed bounds to include them too.
+ if(tiles.length){
+  for(const r of data.roads??[]){
+   const rawHalf=r.width?.length?Math.max(...r.width.map(w=>(w??0.04)*M/2)):0.04*M/2;
+   const pad=(Number.isFinite(rawHalf)&&rawHalf>0?rawHalf:0.04*M/2)+2.5+GROUND_METERS_PER_CELL;
+   for(const p of r.points){
+    if(!Number.isFinite(p.x)||!Number.isFinite(p.y))continue;
+    minX=Math.min(minX,p.x*M-pad);maxX=Math.max(maxX,p.x*M+pad);
+    minZ=Math.min(minZ,p.y*M-pad);maxZ=Math.max(maxZ,p.y*M+pad);
+   }
+  }
+ }
  const clamp=(v:number,max:number)=>Math.max(0,Math.min(max,v));
  const originCol=clamp(Math.floor(minX/GROUND_METERS_PER_CELL),ground.cols-1),originRow=clamp(Math.floor(minZ/GROUND_METERS_PER_CELL),ground.rows-1);
  const cols=clamp(Math.floor(maxX/GROUND_METERS_PER_CELL)+1,ground.cols-1)-originCol+1,rows=clamp(Math.floor(maxZ/GROUND_METERS_PER_CELL)+1,ground.rows-1)-originRow+1;
@@ -111,6 +124,27 @@ function lakeTerrainTiles(ground:GroundWorld,data:ChunkData):GroundLakeTerrainTi
    keys.set(x+'|'+z,{x,z});if(keys.size>100)throw Error('Native lake terrain exceeds per-chunk tile capacity');
   }
  };
+ // Refine the original terrain across the WHOLE river section. The water
+ // ribbon itself is clipped per chunk, but both neighbours must choose the
+ // same detail at their border, even when the centreline stays on one side.
+ for (const river of ground.rivers ?? []) {
+  if (river.waterlineY?.length !== river.points.length) continue;
+  for (let i=1; i<river.points.length; i++) {
+   const a=river.points[i-1], b=river.points[i];
+   const half=Math.max(river.widthM,river.surfaceWidthM?.[i-1] ?? 0,river.surfaceWidthM?.[i] ?? 0)/2;
+   // The bank and its dry shoulder need to follow the same source as the bed.
+   const margin=half+8;
+   if (Math.max(a.x,b.x)+margin<minX-LAKE_OUTER_M || Math.min(a.x,b.x)-margin>minX+size+LAKE_OUTER_M
+    || Math.max(a.z,b.z)+margin<minZ-LAKE_OUTER_M || Math.min(a.z,b.z)-margin>minZ+size+LAKE_OUTER_M) continue;
+   const steps=Math.max(1,Math.ceil(Math.hypot(b.x-a.x,b.z-a.z)/LAKE_TILE_M));
+   for (let j=0; j<steps; j++) {
+    const x=a.x+(b.x-a.x)*j/steps, z=a.z+(b.z-a.z)*j/steps;
+    const dx=(b.x-a.x)/steps, dz=(b.z-a.z)/steps;
+    add(x+Math.min(0,dx)-margin,x+Math.max(0,dx)+margin,
+        z+Math.min(0,dz)-margin,z+Math.max(0,dz)+margin);
+   }
+  }
+ }
  for(const body of ground.waterBodies??[]){
   if(body.drawnByRiverRibbon||body.kind==='sea')continue;
   const xs=body.pointsM.map(p=>p.x),zs=body.pointsM.map(p=>p.z);
@@ -131,7 +165,15 @@ function lakeTerrainTiles(ground:GroundWorld,data:ChunkData):GroundLakeTerrainTi
  * packet's copied bed owns heights and the same world-space tile union owns
  * blending on both sides of a chunk seam. No second terrain sheet is added. */
 export function refineNativeLakeTerrain(data:ChunkData,mesh:TerrainMesh):TerrainMesh {
- const tiles=data.groundLakeTerrainTiles;if(!tiles?.length)return mesh;
+ const detail=nativeWaterTerrainDetail(data);
+ const size=WORLD3D_CONFIG.CHUNK_WORLD_SIZE;
+ return detail ? refineTerrainForFooting(mesh,{x:data.cx*size,z:data.cy*size},detail) : mesh;
+}
+
+// Roads and verges must follow the same refined land at the water's edge.
+// Sharing the blend also keeps the transition back to coarse ground aligned.
+export function nativeWaterTerrainDetail(data:ChunkData): TerrainFootingDetail | undefined {
+ const tiles=data.groundLakeTerrainTiles;if(!tiles?.length)return undefined;
  validateRibbonBed(data);
  const bed=data.groundRibbonBed!,size=WORLD3D_CONFIG.CHUNK_WORLD_SIZE;
  const origin={x:data.cx*size,z:data.cy*size};
@@ -146,11 +188,14 @@ export function refineNativeLakeTerrain(data:ChunkData,mesh:TerrainMesh):Terrain
  const step=GROUND_METERS_PER_CELL/2;
  const ix=Math.floor(loX/step),iz=Math.floor(loZ/step);
  const cells=Math.max(Math.ceil(hiX/step)-ix,Math.ceil(hiZ/step)-iz);
- if(cells<=0)return mesh;
+ if(cells<=0)return undefined;
  const side=cells*step,radius=side/2;
  const maxX=(bed.sourceCols-1)*bed.spacingM,maxZ=(bed.sourceRows-1)*bed.spacingM;
+ const bedMinX=bed.originCol*bed.spacingM,bedMaxX=(bed.originCol+bed.cols-1)*bed.spacingM;
+ const bedMinZ=bed.originRow*bed.spacingM,bedMaxZ=(bed.originRow+bed.rows-1)*bed.spacingM;
  const blendAt=(x:number,z:number)=>{
   if(x<0||z<0||x>maxX||z>maxZ)return 0;
+  if(x<bedMinX||x>bedMaxX||z<bedMinZ||z>bedMaxZ)return 0;
   let result=0;
   for(const p of centers){
    const r=Math.max(Math.abs(x-p.x),Math.abs(z-p.z));
@@ -159,11 +204,11 @@ export function refineNativeLakeTerrain(data:ChunkData,mesh:TerrainMesh):Terrain
   }return result;
  };
  const clamp=(v:number,hi:number)=>Math.max(0,Math.min(hi,v));
- return refineTerrainForFooting(mesh,origin,{
+ return {
   centerX:ix*step+radius,centerZ:iz*step+radius,innerRadius:0,outerRadius:radius,
   // A tiny arithmetic guard keeps the declared world lattice from gaining an
   // extra cell through ceil roundoff. The resulting step is still side/cells.
   maxEdgeM:step*Math.SQRT2*(1+1e-12),blendAt,
-  heightAt:(x,z)=>ribbonBedHeightAt(data,clamp(x,maxX)/M,clamp(z,maxZ)/M,()=>{throw Error('Native lake terrain bed unavailable');}),
- });
+  heightAt:(x,z)=>ribbonBedHeightAt(data,clamp(x,maxX)/M,clamp(z,maxZ)/M,()=>{throw Error('Native water terrain bed unavailable');}),
+ };
 }

@@ -28,6 +28,7 @@
 
 import React from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
+import { beginWorld3DWork, endWorld3DWork } from '@/devtools/perf/world3dLivePerf';
 import { Vector3, type Object3D } from 'three';
 import { Html } from '@react-three/drei';
 import { chunkOriginWorld } from '@/systems/world3d/coords';
@@ -239,6 +240,25 @@ function makeNameplates(
   return accepted;
 }
 
+interface LabelRect { left: number; top: number; right: number; bottom: number }
+
+// Move the site chip, not its world anchor, and only when it would cover a
+// player caption. Prefer the shortest move that also clears other site chips.
+function siteLabelShift(label: LabelRect, captions: readonly LabelRect[], occupied: readonly LabelRect[], view: LabelRect): number {
+  const gap = 4;
+  const intersects = (a: LabelRect, b: LabelRect) => a.left < b.right + gap && a.right > b.left - gap
+    && a.top < b.bottom + gap && a.bottom > b.top - gap;
+  if (!captions.some(caption => intersects(label, caption))) return 0;
+  const blocking = [...captions, ...occupied].filter(box => label.left < box.right + gap && label.right > box.left - gap);
+  const candidates = blocking.flatMap(box => [Math.floor(box.top - gap - label.bottom), Math.ceil(box.bottom + gap - label.top)]);
+  candidates.sort((a, b) => Math.abs(a) - Math.abs(b));
+  return candidates.find(dy => {
+    const shifted = { ...label, top: label.top + dy, bottom: label.bottom + dy };
+    return Math.abs(dy) <= 80 && shifted.top >= view.top + gap && shifted.bottom <= view.bottom - gap
+      && blocking.every(box => !intersects(shifted, box));
+  }) ?? 0;
+}
+
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
@@ -260,6 +280,45 @@ const World3DNameplates: React.FC<World3DNameplatesProps> = ({
   const sampled = React.useRef<PlayerWorldPosition | null>(null);
   const sampleAfter = React.useRef(.25);
   const worldPoint = React.useMemo(() => new Vector3(), []);
+  const captionPoll = React.useRef(.15);
+  const labelNodes = React.useRef(new Map<string, { node: HTMLDivElement; shift: number }>());
+
+  // Drei projects each world anchor; read those actual CSS boxes in one batch
+  // before writes, at a bounded cadence rather than forcing layout per frame.
+  useFrame(({ gl }, delta) => {
+    if (!gl?.domElement || !labelNodes.current.size) return;
+    captionPoll.current += delta;
+    if (captionPoll.current < .15) return;
+    captionPoll.current = 0;
+    const token = beginWorld3DWork();
+    try {
+      const canvas = gl.domElement;
+      const root = canvas.closest('[data-testid="world3d-scene-layer"]') ?? canvas.parentElement?.parentElement;
+      const captions = Array.from(root?.querySelectorAll('[data-testid="player-avatar-label"], [data-testid="ground-footing-unavailable"], [data-testid="ground-water-notice"]') ?? [], node => node.getBoundingClientRect())
+        .filter(rect => rect.width > 0 && rect.height > 0);
+      // Opening cast buttons live in their own Drei portal, unlike the
+      // follower label already protected by its PlayerAvatar wrapper.
+      root?.querySelectorAll<HTMLButtonElement>('button[data-testid^="scene-cast-label-"]:not(:disabled)').forEach(button => {
+        if (button.closest('[data-testid="player-avatar-label"], [hidden], [aria-hidden="true"]')) return;
+        const rect = button.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const style = window.getComputedStyle(button);
+        if (style.visibility !== 'hidden' && style.visibility !== 'collapse' && style.pointerEvents !== 'none') captions.push(rect);
+      });
+      if (!captions.length && ![...labelNodes.current.values()].some(entry => entry.shift)) return;
+      const viewport = canvas.getBoundingClientRect();
+      const boxes = [...labelNodes.current.values()].map(entry => {
+        const rect = entry.node.getBoundingClientRect();
+        return { entry, rect: { left: rect.left, top: rect.top - entry.shift, right: rect.right, bottom: rect.bottom - entry.shift } };
+      }).filter(({rect}) => rect.right > rect.left && rect.bottom > rect.top);
+      for (const {entry, rect} of boxes) {
+        const shift = siteLabelShift(rect, captions, boxes.filter(box => box.entry !== entry).map(box => box.rect), viewport);
+        if (shift !== entry.shift) { entry.shift = shift; entry.node.style.translate = shift ? `0 ${shift}px` : ''; }
+        rect.top += shift;
+        rect.bottom += shift;
+      }
+    } finally { endWorld3DWork('gameplay: caption separation', token); }
+  });
 
   // Ground mode deliberately has no continent position. The floating origin
   // stays at entry, so using it for range left the old shop labeled over a
@@ -268,9 +327,13 @@ const World3DNameplates: React.FC<World3DNameplatesProps> = ({
   // again after replacement. This changes presentation only, never movement,
   // discoveries, resident ownership, names or the saved position.
   useFrame((_state, delta) => {
+    const _platesT0 = beginWorld3DWork();
+    try {
     if (playerWorldPos) return;
     sampleAfter.current += delta;
-    if (sampleAfter.current < .25) return;
+    // Wait at least 0.25 s between body polls and only trigger React re-renders
+    // after moving >= 1.0 m so normal strolling doesn't rebuild <Html> tags every step.
+    if (sampleAfter.current < 0.25) return;
     sampleAfter.current = 0;
     const cache = body.current;
     if (cache.scene !== scene) { cache.scene = scene; cache.player = null; }
@@ -282,9 +345,12 @@ const World3DNameplates: React.FC<World3DNameplatesProps> = ({
     const foot = cache.player.getWorldPosition(worldPoint);
     const point = {x: foot.x + sceneOrigin.x, y: foot.y, z: foot.z + sceneOrigin.z};
     const prior = sampled.current;
-    if (prior && Math.hypot(point.x - prior.x, point.z - prior.z) < .25) return;
+    if (prior && Math.hypot(point.x - prior.x, point.z - prior.z) < 1.0) return;
     sampled.current = point;
     setBodyAnchor(point);
+    } finally {
+      endWorld3DWork('gameplay: nameplates', _platesT0);
+    }
   });
   const rangeAnchor = playerWorldPos ?? bodyAnchor;
 
@@ -315,6 +381,7 @@ const World3DNameplates: React.FC<World3DNameplatesProps> = ({
               object and throws — crashing the whole scene the first time a
               nameplate enters range (found via Worldforge ground mode). */}
           <div
+            ref={node => { if (node) labelNodes.current.set(site.key, { node, shift: parseFloat(node.style.translate.split(' ')[1] ?? '0') || 0 }); else labelNodes.current.delete(site.key); }}
             data-kind={site.kind}
             data-testid={`world-3d-site-label-${site.key}`}
             style={{
@@ -340,4 +407,4 @@ const World3DNameplates: React.FC<World3DNameplatesProps> = ({
 };
 
 export default World3DNameplates;
-export { makeNameplates };
+export { makeNameplates, siteLabelShift };

@@ -87,6 +87,37 @@ describe('companion road preparations', () => {
     }
   });
 
+  it.each([0,1])('refuses loose water %d plus a full vessel without changing state', loose => {
+    const state = promised();
+    const vessel = {...ITEMS.waterskin, waterCapacityGallons:4, containedWater:{gallons:4}};
+    state.inventory = [{...ITEMS.rations,quantity:5}, vessel, {...ITEMS['water-day'],quantity:loose}];
+    const before = JSON.stringify(state);
+    expect(daysOfWater(state.inventory)).toBe(loose+2);
+    expect(companionReducer(state,{type:'COMPANION_PREPARATION_CHOICE',payload:{companionId:ELARA,choice:'deliver'}})).toEqual({});
+    expect(preparationChoices(state).find(item=>item.choice==='deliver')?.disabled).toBe(true);
+    expect(JSON.stringify(state)).toBe(before);
+  });
+
+  it('gives two loose lots only and preserves the donor vessel and its water', () => {
+    const state = promised();
+    const vessel = {...ITEMS.waterskin, waterCapacityGallons:4, containedWater:{gallons:4}};
+    state.inventory = [{...ITEMS.rations,quantity:5},vessel,
+      {...ITEMS['water-day'],quantity:1,sourceId:'first-loose-lot'},
+      {...ITEMS['water-day'],quantity:2,sourceId:'second-loose-lot'}];
+    const next = choose(state,'deliver');
+    expect(next.inventory.find(item=>item.id===vessel.id)).toBe(vessel);
+    expect(daysOfFood(next.inventory)).toBe(3);
+    expect(daysOfWater(next.inventory)).toBe(3);
+    expect(next.companions[ELARA].inventory).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:'water-day',quantity:1,sourceId:'first-loose-lot'}),
+      expect.objectContaining({id:'water-day',quantity:1,sourceId:'second-loose-lot'}),
+    ]));
+    expect(next.companions[ELARA].inventory?.some(item=>item.id===vessel.id)).toBe(false);
+    expect(daysOfWater(next.companions[ELARA].inventory??[])).toBe(2);
+    expect(next.questLog[0].status).toBe(QuestStatus.Completed);
+    expect(choose(next,'deliver')).toEqual(next);
+  });
+
   it('remembers a new supply request after consumption without reopening the kept promise', () => {
     const state = choose(promised(), 'deliver');
     state.companions[ELARA].inventory = [];

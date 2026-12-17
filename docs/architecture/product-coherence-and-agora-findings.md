@@ -5,6 +5,8 @@ Purpose: evaluate the Agora coordination system, explain why 353 workflow gap ID
 This file is a living document. Update it in place. Do not create dated copies of it.
 Related reviews: [`docs/architecture/agora-system-review.md`](./agora-system-review.md) and [`docs/deepdives/agora-product-review.md`](../deepdives/agora-product-review.md).
 
+For the present board handoff, see the [current review reconciliation](./agora-system-review.md#current-review-reconciliation). The inventory and counts below remain the dated October review.
+
 Verified: 2026-10-22 against `tools/agora/`, `docs/projects/GLOBAL_GAPS.md`, `public/planmap/health.json`, `docs/adr/`, `docs/superpowers/specs/2026-06-27-agora-agent-coordination-design.md`, and the two sibling 2026-10-22 Agora reviews.
 
 ---

@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import net from 'node:net';
-import { captureSourceCut, completeSourceCut, reviseSourceCut, verifySourceCut, isLiveApplicationImport, serveSourceCut } from './sourceCut.mjs';
+import { captureSourceCut, completeSourceCut, reviseSourceCut, verifySourceCut, isLiveApplicationImport, serveSourceCut, ownSourceCutLifetime } from './sourceCut.mjs';
 
 async function fixture() {
   // Disposable fixtures must not compete with earned browser saves on the
@@ -33,6 +33,37 @@ test('the copy stays fixed when live rules and public source data change', async
   assert.equal(JSON.parse(await fs.readFile(path.join(cut, 'public/data/source.json'), 'utf8')).hp, 22);
   assert.equal(manifest.files.some(file => file.path === '.env'), false);
   await assert.rejects(fs.access(path.join(cut, '.env')));
+});
+
+test('low destination space stops capture before any output parent is created', async () => {
+  const { root, cut } = await fixture();
+  const scratch = path.dirname(cut);
+  await fs.mkdir(scratch, { recursive: true });
+  const output = path.join(scratch, 'new-parent', 'capture');
+  const seen = [];
+  const readDiskSpace = async candidate => {
+    await fs.access(candidate);
+    seen.push(candidate);
+    return { bavail: 0n, bsize: 4096n };
+  };
+  await assert.rejects(captureSourceCut({ projectRoot: root, output, readDiskSpace }), /Insufficient free space/);
+  assert.deepEqual(seen, [await fs.realpath(scratch)]);
+  await assert.rejects(fs.access(path.dirname(output)), {code: 'ENOENT'});
+  assert.equal(await fs.readFile(path.join(root, 'src/main.ts'), 'utf8'), 'export const world = 1;');
+});
+
+test('low destination space stops completion without changing the accepted cut', async () => {
+  const { root, cut } = await fixture();
+  await captureSourceCut({ projectRoot: root, output: cut });
+  const output = path.join(path.dirname(cut), 'new-completion-parent', 'completion');
+  // Precisely the reserve, but no capacity for the nonempty cut itself.
+  const readDiskSpace = async candidate => {
+    await fs.access(candidate);
+    return { bavail: 64n * 1024n * 1024n, bsize: 1n };
+  };
+  await assert.rejects(completeSourceCut({ projectRoot: root, base: cut, output, additions: [], readDiskSpace }), /Insufficient free space/);
+  await assert.rejects(fs.access(path.dirname(output)), {code: 'ENOENT'});
+  await verifySourceCut(cut);
 });
 
 test('a prior cut cannot be overwritten', async () => {
@@ -243,5 +274,139 @@ test('the server reads relocated shared assets without opening unrelated offload
     assert.equal(refused.status,403);
   } finally {
     if(server)await server.close();process.chdir(previous);
+  }
+});
+
+test('WF-G378: bounded owner closes only its disposable HTTP listener', async () => {
+  const a = net.createServer();
+  const b = net.createServer();
+  for(const listener of [a,b])await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve));
+  let calls = 0;
+  const owner = ownSourceCutLifetime({close(){ calls++; return new Promise((resolve,reject)=>a.close(error=>error?reject(error):resolve())); }}, 25);
+  try {
+    assert.equal(await owner.closed,'deadline');
+    assert.equal(a.listening,false);
+    assert.equal(b.listening,true);
+    assert.equal(await owner.close(),'deadline');
+    assert.equal(calls,1);
+  } finally {
+    await owner.close();
+    await new Promise(resolve=>b.close(resolve));
+  }
+});
+
+test('WF-G378: a failed disposable Vite listen restores cwd and leaves the port owner alone', async () => {
+  const {root,cut}=await fixture(); await captureSourceCut({projectRoot:root,output:cut});
+  const peer=net.createServer();
+  await new Promise(resolve=>peer.listen(0,'localhost',resolve));
+  const cwd=process.cwd();
+  try {
+    await assert.rejects(serveSourceCut(cut,peer.address().port), /already in use|EADDRINUSE/i);
+    assert.equal(process.cwd(),cwd);
+    assert.equal(peer.listening,true);
+  } finally { await new Promise(resolve=>peer.close(resolve)); }
+});
+
+
+test('verify-paths CLI detects a named producer edit, but scans no unrelated files', async () => {
+  const {execFile} = await import('node:child_process');
+  const {promisify} = await import('node:util');
+  const {fileURLToPath} = await import('node:url');
+  const script = fileURLToPath(new URL('./sourceCut.mjs', import.meta.url));
+  const {cut, root} = await fixture();
+  const producer = 'src/main.ts', consumer = 'index.tsx';
+  const check = (...files) => promisify(execFile)(process.execPath, [script, 'verify-paths', cut, ...files]);
+  await captureSourceCut({projectRoot:root, output:cut});
+  await verifySourceCut(cut);
+  const initial = JSON.parse((await check(producer, consumer)).stdout);
+  assert.match(initial.manifestSha256, /^[0-9a-f]{64}$/);
+  assert.deepEqual(initial.checked.map(file=>file.path), [producer,consumer]);
+  await fs.unlink(path.join(cut, 'public/data/source.json')); // An intentionally unverified asset.
+  assert.deepEqual(JSON.parse((await check(producer, consumer)).stdout), initial);
+  await assert.rejects(verifySourceCut(cut), /inventory changed/);
+  await fs.writeFile(path.join(cut, producer), 'export const world = 2;');
+  await assert.rejects(check(producer, consumer), /Source bytes changed: src[/\\]main.ts/);
+  await assert.rejects(check(consumer, '../outside.ts'), /Invalid named source-cut path/);
+  await assert.rejects(check(consumer, 'src/not-in-manifest.ts'), /not captured/);
+  await fs.rename(path.join(cut, 'src'), path.join(cut, 'previous-src'));
+  await fs.symlink(path.join(root, 'src'), path.join(cut, 'src'), process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(check(producer), /Named source link leaves the cut/);
+
+  await fs.writeFile(path.join(cut, 'source-cut.json'), '{"version":3,"files":[],"projectRoot":""}');
+  await assert.rejects(check(consumer), /Unsupported or incomplete source-cut manifest/);
+});
+
+test('WF-G386: two real servers for one cut isolate optimized dependencies across restart', async () => {
+  const {root,cut}=await fixture();
+  const {fileURLToPath}=await import('node:url');
+  const {verifySourceCutPaths}=await import('./sourceCut.mjs');
+  const previous=process.cwd();
+  const servers=[];
+  async function getPort() {
+    const probe=net.createServer();
+    await new Promise((resolve,reject)=>probe.once('error',reject).listen(0,'localhost',resolve));
+    const port=probe.address().port;
+    await new Promise((resolve,reject)=>probe.close(error=>error?reject(error):resolve()));
+    return port;
+  }
+  async function start(port) {
+    const server=await serveSourceCut(cut,port);
+    servers.push(server);
+    return server;
+  }
+  async function dependency(port) {
+    const origin='http://localhost:'+port;
+    const source=await fetch(origin+'/src/main.ts',{signal:AbortSignal.timeout(6000)});
+    assert.equal(source.status,200);
+    const code=await source.text();
+    const dependency=code.match(/from\s+["']([^"']+\.js\?v=[^"']+)["']/)?.[1];
+    assert.ok(dependency,code);
+    const response=await fetch(new URL(dependency,origin),{signal:AbortSignal.timeout(6000)});
+    assert.equal(response.status,200);
+    const body=await response.text();
+    assert.match(body,/Zod/);
+    return {dependency,body};
+  }
+  try {
+    await fs.writeFile(path.join(root,'src','main.ts'),'import { z } from "zod"; export const receipt = z.string().parse("cut");');
+    await fs.writeFile(path.join(root,'package.json'),JSON.stringify({name:'source-cut-cache-proof',type:'module',dependencies:{zod:'*'}}));
+    await fs.writeFile(path.join(root,'vite.config.ts'),'export default { optimizeDeps: { entries: [] } };');
+    await captureSourceCut({projectRoot:root,output:cut});
+    await fs.symlink(fileURLToPath(new URL('../../node_modules',import.meta.url)),path.join(cut,'node_modules'),process.platform==='win32'?'junction':'dir');
+    const before=await verifySourceCutPaths(cut,['src/main.ts']);
+    const legacy=path.join(cut,'vite-cache');
+    await fs.mkdir(legacy);
+    await fs.writeFile(path.join(legacy,'inherited.txt'),'previous owner');
+    const portA=await getPort(), a=await start(portA);
+    const first=await dependency(portA);
+    const portB=await getPort(), b=await start(portB);
+    const peer=await dependency(portB);
+    assert.notEqual(a.config.cacheDir,b.config.cacheDir,'same cut has separate optimizer directories');
+    assert.notEqual(first.dependency,peer.dependency);
+    const cacheA=a.config.cacheDir,cacheB=b.config.cacheDir;
+    await a.close();
+    await assert.rejects(fs.access(cacheA),{code:'ENOENT'});
+    assert.deepEqual(await dependency(portB),peer);
+    const restarted=await start(portA);
+    assert.notEqual(restarted.config.cacheDir,cacheA);
+    assert.notEqual(restarted.config.cacheDir,cacheB);
+    const afterRestart=await dependency(portA);
+    assert.notEqual(afterRestart.dependency,first.dependency);
+    assert.deepEqual(await dependency(portB),peer);
+    await verifySourceCut(cut);
+    assert.deepEqual(await verifySourceCutPaths(cut,['src/main.ts']),before);
+    await b.close();
+    await restarted.close();
+    await assert.rejects(fs.access(cacheB),{code:'ENOENT'});
+    await assert.rejects(fs.access(restarted.config.cacheDir),{code:'ENOENT'});
+    assert.equal(await fs.readFile(path.join(legacy,'inherited.txt'),'utf8'),'previous owner');
+  } finally {
+    try { await Promise.all(servers.map(server=>server.close())); }
+    finally {
+      process.chdir(previous);
+      assert.equal(path.dirname(root),path.join(os.tmpdir(),'aralia-source-cut-tests'));
+      assert.match(path.basename(root),/^source-cut-test-/);
+      await fs.rm(root,{recursive:true,force:true});
+    }
   }
 });

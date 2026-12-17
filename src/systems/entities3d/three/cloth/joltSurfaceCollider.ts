@@ -596,11 +596,33 @@ export class JoltSurfaceCollider {
     out3[0] = px; out3[1] = py; out3[2] = pz;
   }
 
-  /** Skin active exterior triangles and rebuild the 22 mm spatial hash + triangle AABBs. */
+  /** Read-only view of the live 4-bone-skinned exterior body & clothes triangles for ST-kNN exact-mesh collision. */
+  getLiveSkinnedSurfaceView(): {
+    readonly nVerts: number;
+    readonly nTris: number;
+    readonly triVerts: Uint32Array;
+    readonly worldPosCurr: Float32Array;
+    readonly triNormal: Float32Array;
+    readonly vertStamped: Int32Array;
+    readonly skinStamp: number;
+  } {
+    return {
+      nVerts: this.nVerts,
+      nTris: this.nTris,
+      triVerts: this.triVerts,
+      worldPosCurr: this.worldPosCurr,
+      triNormal: this.triNormal,
+      vertStamped: this.vertStamped,
+      skinStamp: this.skinStamp,
+    };
+  }
+
+  /** Skin active exterior triangles and optionally rebuild the 22 mm spatial hash + triangle AABBs. */
   buildLiveMeshGrid(
     cMinX: number, cMinY: number, cMinZ: number,
     cMaxX: number, cMaxY: number, cMaxZ: number,
     forceRebuild = false,
+    skipHashBuild = false,
   ): void {
     if (this.nTris === 0) return;
     if (!this.poseChanged && this.skinStamp > 0 && !forceRebuild) return;
@@ -707,6 +729,8 @@ export class JoltSurfaceCollider {
       this.triAabb[a6] = mnX; this.triAabb[a6 + 1] = mxX;
       this.triAabb[a6 + 2] = mnY; this.triAabb[a6 + 3] = mxY;
       this.triAabb[a6 + 4] = mnZ; this.triAabb[a6 + 5] = mxZ;
+
+      if (skipHashBuild) continue;
 
       const gx0 = Math.floor(mnX * MESH_INV_CELL);
       const gx1 = Math.floor(mxX * MESH_INV_CELL);

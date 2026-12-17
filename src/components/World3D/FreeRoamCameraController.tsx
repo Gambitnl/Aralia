@@ -35,6 +35,7 @@ import * as THREE from 'three';
 import {cameraBeforeBuilding, createPlayerCameraProjection, type CameraPoint, type PlayerCameraSightline} from './playerCameraVisibility';
 import {createPlayerCameraSelfVisibility} from './playerCameraSelfVisibility';
 import { sceneToWorld, type SceneOrigin } from '@/systems/world3d/sceneOrigin';
+import { beginWorld3DWork, endWorld3DWork } from '@/devtools/perf/world3dLivePerf';
 
 /**
  * One-shot camera framing command. Town requests create an overhead view;
@@ -124,8 +125,13 @@ const FreeRoamCameraController: React.FC<FreeRoamCameraControllerProps> = ({
   // A rejected orbit must not leave the eye behind the obstruction. Remember
   // only a geometry-checked pose; a door or a new footfall can invalidate it.
   const lastClearPlayerView = useRef<{focus: CameraPoint; eye: CameraPoint} | null>(null);
+  // Remember which fallback elevation cleared a porch/wall recently so micro-steps
+  // while walking along a wall do not re-cast all seven elevation angles every frame.
+  const lastBestElevationRef = useRef<number | null>(null);
+  const lastSweepPoseRef = useRef<{ focus: CameraPoint; hx: number; hz: number; distance: number; elevation: number; arm: number } | null>(null);
   // True while a camera hold switched the controls off (so release turns them on again).
   const holdDisabledControls = useRef(false);
+  const camTimingRef = useRef({ totalMs: 0, followMs: 0, selfVisMs: 0 });
   // Keep the initial target prop stable while controls pan or frame a town.
   // Streamer rerenders must not reapply the spawn target over that live pose.
   const controlsInitialTarget = React.useMemo<[number, number, number]>(
@@ -133,7 +139,7 @@ const FreeRoamCameraController: React.FC<FreeRoamCameraControllerProps> = ({
     [initialTarget[0], initialTarget[1], initialTarget[2]],
   );
 
-  useFrame((three, delta) => {
+  useFrame((three, delta) => { const _camT0 = beginWorld3DWork(); const _devStartMs = import.meta.env.DEV ? performance.now() : 0; let _followMs = 0; let _selfVisMs = 0; try {
     const controls = controlsRef.current;
     if (!controls?.target) { selfVisibility.restore(); closeProjection.restore(); return; }
     controls.minDistance = minDistance;
@@ -184,7 +190,11 @@ const FreeRoamCameraController: React.FC<FreeRoamCameraControllerProps> = ({
       && (!playerSightline || playerSightline(frameRequest.target, frameRequest.position) === null);
     let partyFrameApplied = false;
     if (frameRequest && (frameKey !== appliedFrameNonce.current || refinedPlayerFrame)) {
-      if (frameKey !== appliedFrameNonce.current) mayRefinePlayerFrame.current = frameRequest.kind === 'player';
+      if (frameKey !== appliedFrameNonce.current) {
+        mayRefinePlayerFrame.current = frameRequest.kind === 'player';
+        lastBestElevationRef.current = null;
+        lastSweepPoseRef.current = null;
+      }
       appliedFrameNonce.current = frameKey;
       appliedFrameRequest.current = frameRequest;
       const [tx, ty, tz] = frameRequest.target;
@@ -237,7 +247,16 @@ const FreeRoamCameraController: React.FC<FreeRoamCameraControllerProps> = ({
     // Panning away and town/combat overview commands retain their own framing.
     let wallShortenedCamera = false;
     let partyViewCheckedClear = false;
-    if (frameRequest?.kind === 'player' || checkChangedPartyView) {
+    // PERF (2026-12-15): run the whole follow pass inside ONE sightline solve.
+    // The requested arm, the elevation sweep (up to seven candidates), the
+    // post-damping check and the recalled view each walked the full scene and
+    // rebuilt every root's bounds: up to nine walks per frame, measured live
+    // as 20-45 ms. The rules, order and results below are unchanged; only the
+    // scene snapshot is shared for this frame and discarded afterward.
+    const checkFollowView = frameRequest?.kind === 'player' || checkChangedPartyView;
+    const followPass = () => {
+    let verifiedClearPose: { focus: CameraPoint; eye: CameraPoint } | null = null;
+    if (checkFollowView) {
       const body = getPlayerTarget?.();
       const focusNearPlayer = body && Math.hypot(controls.target.x - body[0], controls.target.z - body[2])
         < (frameRequest?.kind === 'party' && partyState ? Math.max(1, partyState.playerOffset + .75) : 1);
@@ -276,15 +295,67 @@ const FreeRoamCameraController: React.FC<FreeRoamCameraControllerProps> = ({
         // view that fades the body. Every candidate checks the same mounted
         // walls, ceilings and ground. Keep yaw fixed so held keys retain their
         // direction, and never extend beyond the player's requested zoom.
-        if (body && horizontal > 1e-6 && armLength(clearEye) < requestedPlayerDistance.current - .02) {
-          const lower = [Math.PI / 10, Math.PI / 20, Math.PI / 50]
-            .filter(angle => angle < requestedPlayerElevation.current!);
-          const higher = [Math.PI / 10, Math.PI / 6, Math.PI / 4, Math.PI / 3]
-            .filter(angle => angle > requestedPlayerElevation.current!);
-          for (const angle of [...lower, ...higher]) {
-            const candidate = cameraBeforeBuilding(focus, eyeAt(angle), playerSightline);
+        if (armLength(clearEye) >= requestedPlayerDistance.current - .02) {
+          // Back in open air on the chosen elevation: forget any temporary porch tilt.
+          lastBestElevationRef.current = null;
+          lastSweepPoseRef.current = null;
+        } else if (body && horizontal > 1e-6) {
+          const hx = (eye[0] - focus[0]) / horizontal;
+          const hz = (eye[2] - focus[2]) / horizontal;
+          const prevSweep = lastSweepPoseRef.current;
+          const cachedElev = lastBestElevationRef.current;
+          // During tiny steps on the same heading/zoom, test the last winning fallback
+          // angle first and skip the remaining six angles unless a wall moved closer.
+          let usedCachedShortcut = false;
+          if (
+            cachedElev !== null &&
+            prevSweep &&
+            Math.hypot(focus[0] - prevSweep.focus[0], focus[1] - prevSweep.focus[1], focus[2] - prevSweep.focus[2]) < 0.12 &&
+            hx * prevSweep.hx + hz * prevSweep.hz > 0.999 &&
+            Math.abs(requestedPlayerDistance.current - prevSweep.distance) < 0.02 &&
+            Math.abs(requestedPlayerElevation.current - prevSweep.elevation) < 0.005
+          ) {
+            const candidate = cameraBeforeBuilding(focus, eyeAt(cachedElev), playerSightline);
             if (armLength(candidate) > armLength(clearEye) + .02) clearEye = candidate;
-            if (armLength(clearEye) >= requestedPlayerDistance.current - .02) break;
+            const nextArm = armLength(clearEye);
+            if (nextArm >= prevSweep.arm - 0.05) {
+              usedCachedShortcut = true;
+              lastSweepPoseRef.current = {
+                focus, hx, hz, distance: requestedPlayerDistance.current, elevation: requestedPlayerElevation.current, arm: nextArm,
+              };
+            }
+          }
+          if (!usedCachedShortcut) {
+            const lower = [Math.PI / 10, Math.PI / 20, Math.PI / 50]
+              .filter(angle => angle < requestedPlayerElevation.current!);
+            const higher = [Math.PI / 10, Math.PI / 6, Math.PI / 4, Math.PI / 3]
+              .filter(angle => angle > requestedPlayerElevation.current!);
+            const candidates = [...lower, ...higher];
+            if (cachedElev !== null) {
+              const cachedIdx = candidates.findIndex(angle => Math.abs(angle - cachedElev) < 1e-6);
+              if (cachedIdx > 0) {
+                candidates.splice(cachedIdx, 1);
+                candidates.unshift(cachedElev);
+              }
+            }
+            let winningElevation: number | null = null;
+            for (const angle of candidates) {
+              const candidate = cameraBeforeBuilding(focus, eyeAt(angle), playerSightline);
+              if (armLength(candidate) > armLength(clearEye) + .02) {
+                clearEye = candidate;
+                winningElevation = angle;
+              }
+              if (armLength(clearEye) >= requestedPlayerDistance.current - .02) break;
+            }
+            if (winningElevation !== null) {
+              lastBestElevationRef.current = winningElevation;
+              lastSweepPoseRef.current = {
+                focus, hx, hz, distance: requestedPlayerDistance.current, elevation: requestedPlayerElevation.current, arm: armLength(clearEye),
+              };
+            } else {
+              lastBestElevationRef.current = null;
+              lastSweepPoseRef.current = null;
+            }
           }
         }
         if (clearEye) {
@@ -297,19 +368,27 @@ const FreeRoamCameraController: React.FC<FreeRoamCameraControllerProps> = ({
           controls.minDistance = Math.min(minDistance, distance);
           three.camera.position.set(focus[0] + (clearEye[0] - focus[0]) * fraction,
             focus[1] + (clearEye[1] - focus[1]) * fraction, focus[2] + (clearEye[2] - focus[2]) * fraction);
+          if (Math.abs(distance - clearDistance) < 1e-6) {
+            verifiedClearPose = { focus, eye: clearEye };
+          }
         }
       }
       if (wallShortenedCamera) {
         // A rejected turn still needs its leftover damping checked against the wall.
         // Ordinary clear orbit/pan input gets only MapControls’ one normal update.
         controls.update();
+        verifiedClearPose = null;
       }
       if (playerSightline && (!body || Math.hypot(controls.target.x - body[0], controls.target.z - body[2]) < 1)) {
         const focus: CameraPoint = [controls.target.x, controls.target.y, controls.target.z];
         let eye: CameraPoint = [three.camera.position.x, three.camera.position.y, three.camera.position.z];
         // MapControls applies damping during update, after the first wall check.
         // Validate the pose that will actually render, including that last turn.
-        let finalClear = playerSightline(focus, eye) === null;
+        let finalClear = Boolean(
+          verifiedClearPose
+          && focus.every((v, i) => Math.abs(v - verifiedClearPose!.focus[i]) < 1e-6)
+          && eye.every((v, i) => Math.abs(v - verifiedClearPose!.eye[i]) < 1e-6),
+        ) || playerSightline(focus, eye) === null;
         if (!finalClear) {
           // A deliberate turn may fit on a shorter arm. Keep that new heading
           // before recalling an older view; otherwise doorways can pin orbit.
@@ -363,6 +442,21 @@ const FreeRoamCameraController: React.FC<FreeRoamCameraControllerProps> = ({
           Math.hypot(three.camera.position.x - controls.target.x, three.camera.position.z - controls.target.z));
       }
     }
+    };
+    const _followT0 = import.meta.env.DEV ? performance.now() : 0;
+    // The eager solve walks occluder roots even if its callback never queries.
+    if (checkFollowView && playerSightline?.withSynchronousSolve) {
+      // Pass the current camera focus so distant (>240 m) chunk occluders are
+      // skipped instead of matrix-updated and boxed every walking frame.
+      const solveFocusHint: CameraPoint = [controls.target.x, controls.target.y, controls.target.z];
+      const solveArmM = Math.max(
+        requestedPlayerDistance.current ?? 12,
+        three.camera.position.distanceTo(controls.target),
+      );
+      playerSightline.withSynchronousSolve(followPass, solveFocusHint, solveArmM);
+    }
+    else followPass();
+    if (import.meta.env.DEV) _followMs = performance.now() - _followT0;
 
     // A town command or deliberate pan starts a different view. Do not carry
     // its orbit history back into player follow after inspection.
@@ -392,8 +486,10 @@ const FreeRoamCameraController: React.FC<FreeRoamCameraControllerProps> = ({
       frameRequest?.kind === 'player' && playerSightline && followedBody
       && Math.hypot(controls.target.x - followedBody[0], controls.target.z - followedBody[2]) < 1,
     );
+    const _selfT0 = import.meta.env.DEV ? performance.now() : 0;
     selfVisibility.update(three.scene, three.camera.position, followingPlayer, three.camera);
     closeProjection.update(three.camera, followingPlayer, three.camera.position.distanceTo(controls.target));
+    if (import.meta.env.DEV) _selfVisMs = performance.now() - _selfT0;
 
     // Dev hooks: expose the live camera pose (read every frame) and a pose
     // SETTER so external tooling (headless capture replication, orchestrator
@@ -414,6 +510,13 @@ const FreeRoamCameraController: React.FC<FreeRoamCameraControllerProps> = ({
       };
     }
 
+    // MapControls scales a drag by eye-to-target distance. At the two-metre
+    // town zoom limit (or closer after wall avoidance), moving across a street
+    // could take several full drags. Keep at least an 8 m orbit's pan rate
+    // for ordinary close views. Cap the boost inside confined rooms.
+    const arm = three.camera.position.distanceTo(controls.target);
+    controls.panSpeed = Math.min(5, Math.max(1, 8 / Math.max(arm, .01)));
+
     sinceReport.current += delta;
     if (sinceReport.current < REPORT_INTERVAL) return;
 
@@ -426,7 +529,22 @@ const FreeRoamCameraController: React.FC<FreeRoamCameraControllerProps> = ({
       const w = sceneToWorld(t.x, t.z, sceneOrigin);
       onPositionChange(w.x, w.z);
     }
-  });
+  } finally {
+    if (import.meta.env.DEV && _devStartMs > 0) {
+      const totalMs = performance.now() - _devStartMs;
+      const t = camTimingRef.current;
+      t.totalMs = t.totalMs === 0 ? totalMs : t.totalMs * 0.85 + totalMs * 0.15;
+      t.followMs = t.followMs === 0 ? _followMs : t.followMs * 0.85 + _followMs * 0.15;
+      t.selfVisMs = t.selfVisMs === 0 ? _selfVisMs : t.selfVisMs * 0.85 + _selfVisMs * 0.15;
+      (window as unknown as { __wf3dCamBreakdown?: Record<string, number> }).__wf3dCamBreakdown = {
+        totalMs: Number(t.totalMs.toFixed(2)),
+        followMs: Number(t.followMs.toFixed(2)),
+        selfVisMs: Number(t.selfVisMs.toFixed(2)),
+        otherMs: Number(Math.max(0, t.totalMs - t.followMs - t.selfVisMs).toFixed(2)),
+      };
+    }
+    endWorld3DWork('gameplay: camera', _camT0);
+  } });
 
   // Keyboard walking reads Canvas.controls to move this target with the
   // camera. Without registration, MapControls pulls the view back toward the

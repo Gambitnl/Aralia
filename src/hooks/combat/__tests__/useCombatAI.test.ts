@@ -279,6 +279,56 @@ describe('useCombatAI', () => {
     expect(mockEndTurn).toHaveBeenCalledTimes(1);
   });
 
+
+  it('lets consecutive enemies each finish exactly once without an intervening human turn', async () => {
+    const second = { ...mockCharacter, id: 'enemy-second' };
+    const props = {
+      difficulty: 'easy' as const, characters: [mockCharacter, second, playerTarget], mapData: mockMapData,
+      executeAction: mockExecuteAction, executeAbility: vi.fn(), endTurn: mockEndTurn, autoCharacters: new Set<string>(),
+    };
+    mockEvaluateCombatTurn.mockReturnValue(endTurnAction);
+    const { rerender, result } = renderHook(({ id }) => useCombatAI({ ...props, currentCharacterId: id }), {
+      initialProps: { id: mockCharacter.id },
+    });
+    const tick = async () => { await act(async () => { await vi.runOnlyPendingTimersAsync(); }); };
+    await tick();
+    expect(result.current.aiState).toBe('done');
+    expect(mockEndTurn).toHaveBeenCalledTimes(1);
+    rerender({ id: second.id });
+    await tick(); await tick();
+    expect(mockEvaluateCombatTurn.mock.calls.map(([actor]) => actor.id)).toEqual([mockCharacter.id, second.id]);
+    expect(mockEndTurn).toHaveBeenCalledTimes(2);
+    rerender({ id: playerTarget.id });
+    await tick();
+    expect(result.current.aiState).toBe('idle');
+    expect(mockEndTurn).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not let a pending action from the old owner end the new enemy turn', async () => {
+    const second = { ...mockCharacter, id: 'enemy-second' };
+    let resolveOld!: (result: boolean) => void;
+    const executeAction = vi.fn().mockImplementationOnce(() => new Promise<boolean>(resolve => { resolveOld = resolve; }));
+    mockEvaluateCombatTurn.mockImplementation(actor => actor.id === mockCharacter.id ? moveAction : endTurnAction);
+    const props = {
+      difficulty: 'easy' as const, characters: [mockCharacter, second, playerTarget], mapData: mockMapData,
+      executeAction, executeAbility: vi.fn(), endTurn: mockEndTurn, autoCharacters: new Set<string>(),
+    };
+    const { rerender } = renderHook(({ id }) => useCombatAI({ ...props, currentCharacterId: id }), {
+      initialProps: { id: mockCharacter.id },
+    });
+    const tick = async () => { await act(async () => { await vi.runOnlyPendingTimersAsync(); }); };
+    await tick();
+    expect(executeAction).toHaveBeenCalledTimes(1);
+    rerender({ id: second.id });
+    await tick();
+    expect(mockEvaluateCombatTurn.mock.calls.map(([actor]) => actor.id)).toEqual([mockCharacter.id, second.id]);
+    expect(mockEndTurn).toHaveBeenCalledTimes(1);
+    await act(async () => { resolveOld(false); });
+    await tick();
+    expect(mockEndTurn).toHaveBeenCalledTimes(1);
+    expect(executeAction).toHaveBeenCalledTimes(1);
+  });
+
   it('does not plan another action when cost publication rerenders during an awaited attack', async () => {
     let publishCost = () => {};
     let finishAttack = () => {};

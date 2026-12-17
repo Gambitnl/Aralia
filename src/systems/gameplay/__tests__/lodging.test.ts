@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {surfaceFixture} from '../../combat/worldScenario/__tests__/surfaceHostileFixtures';
 import {reconcileSurfaceHostileOutcome} from '../../combat/worldScenario/surfaceHostileContinuity';
 import { createMockGameState, createMockPlayerCharacter } from '../../../utils/core/factories';
+import { ASTRAL_ELF_DATA } from '../../../data/races/astral_elf';
 import { characterReducer } from '../../../state/reducers/characterReducer';
 import { worldReducer } from '../../../state/reducers/worldReducer';
 import { townBuildingVisit } from '../../../components/Worldforge/townBuildingVisit';
@@ -188,6 +189,14 @@ describe('source lodging', () => {
     expect(after.gold).toBe(state.gold);
     expect(after.playerGroundPos).toEqual(state.playerGroundPos);
     expect(characterReducer(after, {type: 'LONG_REST', payload: {lodgingRestAdmission: admission}})).toEqual({});
+  });
+  it('uses the party four-hour trance for paid-night eligibility and completion', () => {
+    const {state, admission} = booked();
+    state.party = [createMockPlayerCharacter({id: 'brea', hp: 3, maxHp: 10, race: ASTRAL_ELF_DATA})];
+    state.gameTime = new Date('0351-01-02T04:00:00.000Z'); // 4 hours left before reservation expiry
+    expect(lodgingRestError(state, admission)).toBeNull();
+    const after = {...state, ...characterReducer(state, {type: 'LONG_REST', payload: {lodgingRestAdmission: admission, racialRestChoices: {brea: {astral_trance: {skillIds: ['survival'], toolIds: ["Cartographer's Tools"]}}}}})};
+    expect(after.lodgingReservations![0].usedAt).toBe('0351-01-02T08:00:00.000Z');
   });
   it('leaves an unused night intact when recovery is on cooldown', () => {
     const {state, admission} = booked();

@@ -1,6 +1,6 @@
 # Character body proportions and GPU cloth
 
-Verified: 2026-11-30 (All 6 cloth garments — cape, skirt/kilt, robe, front/back tabard, hood, loose sleeves & trousers (`GG-623`), back-slung gear colliders + inner/outer cloth layering (`GG-624`), all 8 `equippedItems` armor types (`GG-625`), live-game tiered cloth LOD in `PlayerAvatar`/`OccupantFigure`/`crowdBake` (`GG-627`), tracked `wildkinClothDebugHooks.ts` (`GG-687`), JoltPhysics WASM 120 Hz XPBD cloth cape + `JoltSurfaceCollider` single authoritative live-skinned exterior + 18-brick 3D SDF + 40-pass exact triangle-vs-triangle guard + Jacobi self-collision verified 22/22 scenarios at 0 clips, general GPU live-skinned `96×144×96` 3D SDF + surface-velocity field `liveSkinnedSdf.ts`, triangle-centroid & 6-edge cloth-surface collision, 3D intra-garment cloth self-collision, ~15.5 mm fine hero cape mesh with seated collar band & front leather neck tie, deterministic cloth checks on a fixed frame clock, body contact as a velocity-neutral pass, clearance measured against the colliders the solver used, the collider SHELL covering every drawn body vertex, the drawn collider-shell overlay and exact per-surface skin shells in Entity Forge, M5 3-axis hand rig & thumb opposition, Engine #6 pipeline map, 4 coordinate frames, and stageProps & Studio UI module splits) for every section below, against `src/systems/entities3d/`; the per-substep solve-pass count written into `clothSystem.ts` and the rendered Wildkin clearance check were re-checked 2026-11-29.
+Verified: 2026-12-14 (Blender 5.2 review of the 212 assembled Wildkin bodies and inspection in Aralia's Character Creator, Wildkin M5 live-game humanoid bridge `wildkinGameBridge.ts` + `wildkinRaceFeatures.ts` + `useWildkinEntityHandle.ts` across `PlayerAvatar`, `Entity3D`, `OccupantFigure`, and `EntityModel`; live equip/unequip 3D gear reactivity across all 13 `wildkinClassKitData.ts` kits + per-race anatomy/stature/bulk fitting + inverse prop scaling; lazy 3D previews in `ClassDetailPane.tsx`, `NameAndReview.tsx`, and `EquipmentMannequin.tsx`; plus earlier 2026-12-04 cloth/hand proofs).
 
 ## Purpose
 
@@ -109,20 +109,53 @@ Bugs in this subsystem almost always happen when a bone axis from one skeleton c
   SIMULATED time (`--samples` counts them: 24 x 2.4 s for the forge, 60 x 6 s for the cape,
   about five strides), and `--runs N` repeats the whole page. The forge check fails unless
   every sample matches to 1e-6 m of the first run; the cape check compares its REPORTED
-  numbers with tolerances (same through-skin count, pin drift within 0.5 mm, clasp span
-  within 5 mm, hem span within 5 cm) and always prints the raw shape deviation, because its
-  page's load order is not fully controllable (GG-686) and its start line needs studio hooks
-  that live in a gitignored file (GG-687).
-- WHAT IS PROVEN, and what is not (2026-11-23). The FORGE check is exact end to end: three
-  repeated pages of all four races repeat to 0.0 m, and two separate processes report the
-  same numbers. The CAPE check repeats to 1e-15 m inside one process, but its numbers still
-  move a few cm between PROCESSES (two runs of the 6 s window: hem span y 33.9-44.4,
-  z 32.2-42.9 cm; the verdict, 0 points through the skin, held in both). The cause is the
-  studio's load-order state leaking into the cloth's start, which the anchor and rebuild
-  reduce but do not erase; the 6 s window is what makes the worst case comparable, since
-  the short 2.3 s window was start-phase sensitive (22.5 vs 10.6 cm for the same code).
-  So: a before/after number from this check is good to about ±5 cm on the hem, exact on
-  penetration and pin drift, and `--runs` catches a code change, not a load-order one.
+  numbers with millimetre tolerances (same through-skin count, pin drift within 0.1 mm,
+  clasp span within 1 mm, each hem span within 2 mm, 2026-12-04) and always prints the raw
+  shape deviation. The start line's hooks are tracked in `wildkinClothDebugHooks.ts`
+  (GG-687); what used to stop the cape check from matching between processes was not the
+  hooks but the pose they anchored (GG-686, next bullet).
+- **GG-686 CLOSED (2026-12-04): the cape check is reproducible between processes, and the
+  last leak was the ANCHOR POSE, not the cloth.** `setTimeSec(0)` called
+  `handle.setTime(0)`, which ran `applyAtTime(0, 0.25)`; `applyAtTime` advances
+  `transitionElapsed` by its own `dt`, so the pose it writes depends on how far a previous
+  `setMotion` cross-fade had got — state the page's LOAD history chose. The cape is then cut
+  from its rest drape on that pose's chest matrix (`ClothSystem.upload` → `initMatrix`), so
+  the rebuild faithfully reproduced the wrong start. `CharacterMotionController.snapToTime`
+  sets `transitionElapsed = transitionDuration` and applies with `dt = 0` (which also snaps
+  the procedural hand weights), and the Wildkin handle's `setTime` uses it: a scrub now
+  lands exactly on the time asked for. MEASURED, male_3817/walk, 60 samples over 6 s, wind
+  off: six separate processes report hem span y 37.49 cm / z 48.83 cm with the identical
+  series, `--runs 2` repeats to 0.0 mm (shape deviation ≤ 5.4e-15 m). A probe that rendered
+  0 / 30 / 120 extra frames before the anchor reproduced the series byte for byte; 300 extra
+  frames moved the hem span by 1 mm, which is what the check's 2 mm band is for. Before this
+  the same check reported 33.9 vs 44.4 cm between processes and could flip the verdict, so a
+  before/after hem number from it was good to ±5 cm and a load-order change looked like a
+  cloth change. The FORGE check was already exact end to end (four races, 0.0 m).
+- **The Wildkin cape's hem pump is the HEM LENGTH, not the fit and not the contact rule**
+  (2026-12-04, GG-688/689). All four measurements below are the same anchored walk
+  (`wildkinClothClearance.mjs --samples 60`, 6 s, wind off, builds 2, male_3817), and every
+  one of them reported 0 points through skin, min clearance −4.6 mm at the same clasp wedge,
+  0 mm of shell hole and 0.0 mm pin drift — so the pump is a LOOK problem and the collision
+  numbers are not what changes:
+  | cut / fit | hem y span | hem z span | lifts | peak step |
+  |---|---|---|---|---|
+  | calf hem, shipped fit (default) | 37.5 cm | 48.8 cm | 7 (1.19/s), 27-31 cm each | 2.28 m/s |
+  | knee hem (`length: 'knee'`) | **5.3 cm** | 6.1 cm | 3 (0.51/s), 5 cm each | 0.53 m/s |
+  | calf hem, worn pieces fitted to their own bone only | 35.9 cm | 49.7 cm | 10 (1.69/s) | 2.34 m/s |
+  | calf hem, swept lead-in disabled in `contactResolveLiveSdf` | 37.6 cm | 64.6 cm | 11 (1.86/s) | 1.83 m/s |
+  The knee cut removes 32 of the 37.5 cm and drops the cadence to one carried lift per two
+  foot passes. The FIT lever is nearly exhausted on today's code: the shin section measures
+  hz 0.092 m under both fits (`GG-688`'s 0.113 m predates the per-knot interval fit), so
+  letting worn pieces own only their own bone buys 1.6 cm of travel and one more lift event,
+  and it changes the panel width (1152 → 1128 points). The SWEPT lever is already working and
+  is not the cause: the live-SDF contact pass leads the sample by the surface velocity inside
+  a 22 mm envelope and carries the sheet tangentially; turning that envelope off made the
+  depth travel WORSE (48.8 → 64.6 cm) and the cadence noisier, with the same 0 skin
+  penetration either way, so it is not what throws the hem. `buildWildkinCape` now takes
+  `{ length, wornFit }` options (defaults reproduce the shipped cape) so both levers stay
+  measurable; `bipedClothColliders` gained an optional `wornFromVertex` for the own-bone
+  rule. The calf hem is what the figures and owner reference wear today, so the cut stays
+  `'calf'` until the owner makes the length call for this cloak.
 - **Cloth self-collision and unfurling** (2026-11-26; owner report: "the cloak curls like a
   paper cone, passes through itself and gets stuck"). Two causes, two general fixes:
   (1) two-apart bend springs barely stretch when a 16-column sheet rolls into a 12 cm cone
@@ -534,3 +567,20 @@ from the clasp, which is the studio's Turn slider.
 - **No `metacarpal1` distortion; true `finger1-1..3` thumb opposition**: In M5's skeleton, `metacarpal1` is the **index** metacarpal, not the thumb. Rotating `metacarpal1` twisted the index knuckle while leaving the thumb unopposed. `applyM5HandCurlWeights` now keeps `metacarpal1` and `metacarpal2` rigid (with subtle ulnar palm cupping on `metacarpal3..4`), drives real thumb opposition across `finger1-1..3` (`thumbOpp`, `thumbFlex`, `thumbMid`, `thumbDist`, `thumbRoll`), applies cascading curl weights (`[1.0, 0.92, 1.00, 1.08, 1.16]`), and widens/centers finger splay (`(3 - d) * spread * 0.42`) across `M5_HAND_CURL_PRESETS` (`open`, `relaxed`, `grasp`, `fist`).
 - **Live continuous sync & right-hand weapon socket pocket**: During runtime playback (`syncM5ToEngine6Rig`), M5 reads live smoothed per-hand weights from `motionController.getActiveHandWeights()` (supporting smoothstep `hand_articulation`, smooth `open_chest` release, and independent L/R poses such as right-hand 1H weapon grip with relaxed free left hand). Right-hand weapon sockets apply a small palmar pocket offset (`_wOffset`) so `sword`, `axe`, `hammer`, and `staff` hafts nest cleanly inside the curled fingers (`hand_closeup_r` camera frames right-hand grips closely).
 - **Automated & visual verification**: Covered by `src/systems/entities3d/__tests__/handArticulation.test.ts` (3-axis `< 0.5°` alignment, un-twisted `metacarpal1`/`metacarpal2`, symmetric thumb opposition, continuous `hand_articulation`, independent L/R poses, and MotionBricks 5-digit pass-through) plus close-up renders across M5 Male, M5 Female, and procedural A01.
+
+## Live-Game Wildkin M5 Integration & 13-Class Starting Kits (verified 2026-12-14)
+
+- **Shared `EntityHandle` live-game bridge (`wildkinGameBridge.ts` + `useWildkinEntityHandle.ts`)**: All humanoid 3D surfaces (`PlayerAvatar`, `PartyGroundActors`, `Entity3D` / `SceneCast`, `OccupantFigure`, and `EntityModel` in BattleMap) synchronously mount their procedural `fallbackHandle` and asynchronously upgrade to a stature-scaled Wildkin M5 MetaHuman (`wildkin_male_3817` or `wildkin_female_3817` via `resolveWildkinId`) whenever `shouldUseWildkinForBlueprint(blueprint)` is true. The bridge requires character metadata and accepts bipeds, the Centaur quad gait and the Plasmoid hopper gait. Creatures without character metadata, instanced `GroundAgents` and the `?wildkin=0` / `?avatar=legacy` opt-outs keep their existing renderers.
+- **Cross-renderer bone-skinned cloth & per-clone material isolation**: Live-game Wildkin clones generate hardware-skinned `THREE.SkinnedMesh` cloth panels (`cloak`, `robe`, `hood`, `tabard`, `skirt` built from `garmentPanels.ts` + `wildkinClothColliders`) weighted directly to M5's skeleton using `MeshStandardMaterial`, alongside `buildSkinnedSlungGearMeshes` (`quiver`, `lute`, `back_shield`), working natively on both WebGPU and WebGL at arbitrary world coordinates (while `CharacterEngine6Studio` retains interactive Jolt/NeDO/GPU cloth solvers). Garment/cloth/hair materials are cloned per instance prior to class-palette tinting so simultaneous party members or townsfolk never bleed colors across cached GLTF templates.
+- **13-Class 3D + Gameplay Starting Kits (`wildkinClassKitData.ts`, `heldWeapons.ts`, `startingEquipment.ts`, `buildStartingLoadout.ts`)**:
+  - Every playable class (`barbarian`, `bard`, `cleric`, `druid`, `fighter`, `monk`, `paladin`, `ranger`, `rogue`, `sorcerer`, `warlock`, `wizard`, `artificer`) maps to distinct M5 garment visibility, class palette colors, cloth showcase (`cloak`, `robe`, `hood`, `tabard`, `skirt`), slung back gear (`quiver`, `lute`, `back_shield`), and independent right/left palm-seated weapon/focus/spellbook meshes (`attachDualHandProps`), dynamically updating when `equippedItems` change and keeping commoners (`isCommoner`) unarmed and uncloaked.
+  - Gameplay packages in `CLASS_STARTING_EQUIPMENT` equip class boots (`soft_boots`/`studded_boots`/`steel_boots`), `leather_belt`, and `travelers_cloak` via `equipSlotFor` accessory support (`ItemType.Accessory`) while preserving level-1 AC and starting gold (`getStartingKitSummary` surfaces this card in `NameAndReview.tsx`, and `VisualsSelection.tsx`, `ClassDetailPane.tsx`, `NameAndReview.tsx`, and `EquipmentMannequin.tsx` provide WebGL-guarded lazy `AppearancePreview3D` turntables with live Male/Female and `3D View` toggles).
+- **Live Equip/Unequip Reactivity & Per-Race Fitting (`wildkinClassKitData.ts`, `wildkinRaceFeatures.ts`, `useWildkinEntityHandle.ts`)**:
+  - `resolveWildkinVisualKit` accepts `isLiveEquipped` (enabled automatically whenever `meta.equippedItems` is passed) so unequipping `MainHand`, `OffHand`, `Torso`, `Head`, `Cloak`, `Belt`, or `Feet` visibly strips held weapons/shields, steel pauldrons, armor tier sheen, heraldic chest surcoats (`paladin`/`cleric`), hoods/helmets/coifs/caps, cloaks, belts, and boots live without flashing the procedural `fallbackHandle` (`currentRetainedRef` retention in `useWildkinEntityHandle.ts`; `AppearancePreview3D.tsx` avoids key teardown on `<Entity3D>`). Female heroes always keep a fitted tunic/bandeau when unarmored (`sex === 'female'` override on `barbarian`).
+  - `wildkinRaceFeatures.ts` fits skin, eyes, hair, horns, beards, tusks, tails, crests, halos and pauldrons to each clone. Fitted garment names use the adapter's canonical spelling so glTF underscores resolve consistently.
+  - `wildkinSpeciesAnatomy.ts` builds joint-local, vertex-coloured heads and appendages from blueprint parts, race identity and palette. Related lineages share silhouettes. The Tortle shell, folded Thri-kreen secondary arms and wings follow the chest. The secondary arms have no separate grip sockets. Satyr and Minotaur hooves follow the feet and shins.
+  - `wildkinBuild` adapts Wildkin's hand-authored Dwarf, Gnome and Goliath proportions to the fitted skeletons. The leg, torso and head ratios inform relative breadth and skull size. Limb lengths stay fixed on each fitted skeleton. Other lineages use the Aralia frame and its seeded variations. Aralia remains the authority for game height and colour.
+  - `wildkinLowerBody.ts` removes replaced human skin regions and covered toes from a private indexed geometry. Pointed ears reshape the existing ear rims on this copy, preserving the original UVs and weights. The hood uses the unstretched ear shape. The two fitted rigs share these height bands, so check the landmarks again when replacing either GLB. Centaurs use the equine section of `buildCharacterBody` and a synchronized motion controller. Plasmoids use a pulsing lobed foot. The bridge suppresses incompatible human clothing and back props visually, leaving gameplay equipment intact.
+  - The game bridge cuts a short mantle for tails and crops trouser cuffs at the knees for cloven legs. It keeps back accessories proportional around their mounts on broad builds. Two cloak morph targets lift the hem during walks and runs, blended on the same actor that advances the skeleton. These are authored poses with no cloth collision solver. The hood settles on the shoulders and yields to crests and horns.
+  - `wildkinRaceCoverage.test.ts` checks both templates against the current `ACTIVE_RACES` catalog, creature exclusions, species shapes, skin isolation, hoof height and lower-body animation. The fitted GLBs still require a rendered check.
+  - `wildkinGameBridge.ts` scales `m5Handle.root` by per-race stature (`min 0.75 m`) and clamped lateral bulk (`bulkScaleX`/`bulkScaleZ`) while applying inverse `(1/bulkScaleX, 1, 1/bulkScaleZ)` compensation to `hand.L/R` `engine6:heldProp:*` attachments so weapons never stretch horizontally on stocky/bulky races (`dwarf`, `orc`, `goliath`). Tabard panels push upper torso vertices outward with `polygonOffset` to prevent chest armor Z-fighting, and hood panels snug tightly around M5 skull/neck proportions.

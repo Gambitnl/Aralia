@@ -61,7 +61,7 @@ function renderedPartsTouchBody(ground:GroundWorld,point:Point,yM:number,body:Pl
   if(Math.hypot(point.x-building.xM,point.z-building.zM)>cached.radius+halfBody*Math.SQRT2)continue;
   const local=worldOffsetToSiteLocal(point.x-building.xM,point.z-building.zM,cached.yaw);
   const cos=Math.abs(Math.cos(cached.yaw)),sin=Math.abs(Math.sin(cached.yaw)),projectedBody=halfBody*(cos+sin);
-  const floor=groundSurfaceYM(ground,building.xM,building.zM);
+  const floor=(building.waterfront?.baseY ?? groundSurfaceYM(ground,building.xM,building.zM));
   for(const p of cached.parts){
    if(floor+p.top<=yM||floor+p.bottom>=yM+body.heightM)continue;
    const dx=local.lx-p.x,dz=local.lz-p.z;

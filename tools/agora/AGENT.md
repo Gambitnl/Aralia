@@ -898,6 +898,18 @@ directory. Keep temporary helpers, patch scripts, logs and captures there. Do no
 reuse a sibling's path or a shared `patch.mjs` (WF-G222). Confirm each new target
 is ignored with `git check-ignore -v <path>` before writing it.
 
+For code discovery, default to the tracked source scope (WF-G379):
+
+```sh
+git grep -n -F -e '<literal>' -- src tools docs
+```
+
+Name narrower source paths when the task provides them. Do not run unrestricted
+repo-root recursive searches that enter ignored `.agent/scratch/` (for example
+`grep -R`, `rg --no-ignore`, or PowerShell recursive file enumeration). When
+a task names scratch evidence, read the exact file or search only its named
+evidence directory; do not broaden the search to all scratch.
+
 Node resolves packages from the script's location, not the current working
 directory. A helper inside this checkout can import `playwright` normally. If
 your harness requires scratch on another drive, use an absolute file URL, for

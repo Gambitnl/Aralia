@@ -16,6 +16,7 @@
 
 import * as THREE from 'three';
 import {OUTLINE_MATERIAL_NAME} from '../../systems/entities3d/three/toon';
+import {expandMeshWorldBounds} from './standingBodyHeight';
 
 type BodyMesh = THREE.Mesh<THREE.BufferGeometry, THREE.Material | THREE.Material[]>;
 type OwnedMaterials = {original: BodyMesh['material']; faded: BodyMesh['material']; clones: THREE.Material[]};
@@ -23,9 +24,11 @@ type OwnedMaterials = {original: BodyMesh['material']; faded: BodyMesh['material
 /** Camera presentation only. The lead body remains present to physical systems. */
 export function createPlayerCameraSelfVisibility() {
   const owned = new Map<BodyMesh, OwnedMaterials>();
-  const bounds = new THREE.Box3(), part = new THREE.Box3();
+  const bounds = new THREE.Box3();
   const projected = new THREE.Vector3();
   let root: THREE.Object3D | undefined, cachedScene: THREE.Scene | undefined, faded = false;
+  let hasPrimedBounds = false;
+  let lastSkinRefreshMs = -Infinity;
   const restoreMesh = (mesh: BodyMesh, record: OwnedMaterials) => {
     // Appearance updates may replace a material while the close view is active.
     // Never restore an older appearance over that new source-owned material.
@@ -38,7 +41,14 @@ export function createPlayerCameraSelfVisibility() {
     for (let parent = object; parent; parent = parent.parent ?? undefined) if (parent === scene) return true;
     return false;
   };
-  const restore = () => { releaseMaterials(); faded = false; root = undefined; cachedScene = undefined; };
+  const restore = () => {
+    releaseMaterials();
+    faded = false;
+    hasPrimedBounds = false;
+    lastSkinRefreshMs = -Infinity;
+    root = undefined;
+    cachedScene = undefined;
+  };
   const crowdsFrame = (camera: THREE.Camera | undefined): boolean => {
     const perspective = camera as THREE.PerspectiveCamera | undefined;
     if (!perspective?.isPerspectiveCamera || bounds.isEmpty()
@@ -72,16 +82,47 @@ export function createPlayerCameraSelfVisibility() {
       for (let parent: THREE.Object3D | null = root; parent; parent = parent.parent) {
         if (!parent.visible) { releaseMaterials(); faded = false; return false; }
       }
-      root.updateWorldMatrix(true, true); bounds.makeEmpty();
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      // Only run the full 1,304-bone matrix sweep and strided skin-vertex sampling
+      // on first prime, when already faded, when the camera arm gets within 3.5 m,
+      // or at a gentle 4 Hz background refresh. Ordinary open-air frames transform
+      // the cached local bounding boxes by each garment mesh's world matrix.
+      const needFreshSkin =
+        !hasPrimedBounds ||
+        faded ||
+        bounds.distanceToPoint(eye) < 3.5 ||
+        nowMs - lastSkinRefreshMs >= 250;
+      if (needFreshSkin) {
+        root.updateWorldMatrix(true, true);
+        lastSkinRefreshMs = nowMs;
+      } else {
+        root.updateWorldMatrix(true, false);
+      }
+      bounds.makeEmpty();
       const meshes = new Set<BodyMesh>(), shadows = new Set<BodyMesh>();
-      root.traverseVisible(object => {
+      const updatedSkeletons = new Set<THREE.Skeleton>();
+      const walkStack: THREE.Object3D[] = [root];
+      while (walkStack.length > 0) {
+        const object = walkStack.pop()!;
+        if (!object.visible || (object as THREE.Bone).isBone) continue;
         const mesh = object as BodyMesh;
-        if (!mesh.isMesh) return;
-        if (mesh.name === 'blobShadow') { shadows.add(mesh); return; }
-        const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-        if (!materials.some(material => material.visible && material.opacity > 0)) return;
-        meshes.add(mesh); bounds.union(part.setFromObject(mesh));
-      });
+        if (mesh.isMesh) {
+          if (!needFreshSkin) mesh.updateWorldMatrix(true, false);
+          if (mesh.name === 'blobShadow') {
+            shadows.add(mesh);
+          } else {
+            const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            if (materials.some(material => material.visible && material.opacity > 0)) {
+              meshes.add(mesh);
+              expandMeshWorldBounds(mesh, bounds, updatedSkeletons, needFreshSkin);
+            }
+          }
+        }
+        for (let i = object.children.length - 1; i >= 0; i--) {
+          walkStack.push(object.children[i]);
+        }
+      }
+      hasPrimedBounds = !bounds.isEmpty();
       // A shadow, hidden equipment or a different character cannot make the
       // lead figure transparent. Small hysteresis prevents doorway flicker.
       faded = !bounds.isEmpty() && (bounds.distanceToPoint(eye) < (faded ? .8 : .5) || crowdsFrame(camera));

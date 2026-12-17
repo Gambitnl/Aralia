@@ -21,9 +21,9 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 09/11/2026, 17:11:05
- * Dependents: components/Combat/InPlaceCombatScene.tsx, components/DesignPreview/steps/JudgeLandCompare.tsx, components/DesignPreview/steps/PreviewTown3D.tsx, components/DesignPreview/steps/landTerrainJob.ts, components/DesignPreview/steps/landTypeCensus.ts, components/World3D/DungeonEntrances.tsx, components/World3D/FarShells.tsx, components/World3D/GroundAgents.tsx, components/World3D/GroundFurnishingContext.ts, components/World3D/GroundMovePlane.tsx, components/World3D/GroundProps.tsx, components/World3D/InteriorOccupants.tsx, components/World3D/NearbyBuildingDoor.tsx, components/World3D/NearbyFurnishing.tsx, components/World3D/PartyGroundActors.tsx, components/World3D/PlayerAvatar.tsx, components/World3D/VolumeGroundBubble.tsx, components/World3D/WebGPUProbe.tsx, components/World3D/WebGPUProbeScene.tsx, components/World3D/World3DDemo.tsx, components/World3D/World3DScene.tsx, components/World3D/World3DWrapper.tsx, components/World3D/buildingEntranceAdmission.ts, components/World3D/canopyInterior.ts, components/World3D/combat/InPlaceCombatLayer.tsx, components/World3D/createGroundWorkerChunkLoader.ts, components/World3D/createVolumeBubbleClient.ts, components/World3D/createWorldGenClient.ts, components/World3D/crowdGroundMotion.ts, components/World3D/footingMeshWorker.ts, components/World3D/groundChunkWorker.ts, components/World3D/groundFootingRecovery.ts, components/World3D/groundPlacementInspection.ts, components/World3D/groundResidentInteraction.ts, components/World3D/groundSwimming.ts, components/World3D/groundWaterMovement.ts, components/World3D/hooks/useInPlaceCombatTransition.ts, components/World3D/hooks/useInteriorTransition.ts, components/World3D/hooks/useWorld3DDiscovery.ts, components/World3D/initialTownEntry.ts, components/World3D/measureEntranceResidents.ts, components/World3D/partyJourneyArrival.ts, components/World3D/physicalMerchantAccess.ts, components/World3D/playerCameraFrame.ts, components/World3D/publicBuildingDiscovery.ts, components/World3D/residentAgePolicyAdmission.ts, components/World3D/residentDoorApproach.ts, components/World3D/residentDoorUse.ts, components/World3D/residentInteriorMotion.ts, components/World3D/residentMarketDetour.ts, components/World3D/residentMovementEvidence.ts, components/World3D/residentStreetAccess.ts, components/World3D/residentStreetMotion.ts, components/World3D/residentStreetPlacement.ts, components/World3D/residentStreetProgress.ts, components/World3D/residentWorldOwner.ts, components/World3D/retainedRoofSource.ts, components/World3D/roofHistoryAdmission.ts, components/World3D/staffWorkplaceAdmission.ts, components/World3D/useBuildingEntranceReview.ts, components/World3D/useFootingMeshes.ts, components/World3D/useGroundKeyboardControls.ts, components/World3D/useResidentMarketLife.ts, components/World3D/volumeBubbleWorker.ts, components/World3D/water/riverWorldSite.ts, components/World3D/water/worldGroundHook.ts, components/World3D/worldGenCore.ts, components/Worldforge/AgentSim3DPreview.tsx, components/Worldforge/WorldforgeGroundDrilldown.tsx, devtools/excavatedHome/ExcavatedVolumeReview.tsx, systems/combat/worldScenario/liveSettlementEncounter.ts, systems/combat/worldScenario/statePatrolWorldEvent.ts, systems/combat/worldScenario/surfaceHostileContinuity.ts, systems/combat/worldScenario/surfaceHostileEncounter.ts, systems/combat/worldScenario/surfaceHostileTemplate.ts, systems/combat/worldScenario/travelAmbushBattlefield.ts, systems/combat/worldScenario/worldBattleScenario.ts, systems/gameplay/lodging.ts, systems/world3d/bridgePublicConnections.ts, systems/world3d/buildingReplacementClearance.ts, systems/world3d/excavatedGroundObservation.ts, systems/world3d/excavatedHomeSites.ts, systems/world3d/excavatedWalkingSurfaces.ts, systems/world3d/excavatedWorldConflicts.ts, systems/world3d/freshCellarGround.ts, systems/world3d/freshExcavationWorld.ts, systems/world3d/freshHouseholdWorld.ts, systems/world3d/groundBuildingMotion.ts, systems/world3d/groundInteriorRoute.ts, systems/world3d/groundSurfaceYM.ts, systems/world3d/householdGroundApproaches.ts, systems/world3d/linedCellarVolume.ts, systems/world3d/localeMapSource.ts, systems/world3d/roadStoneProposal.ts, systems/worldforge/bridge/buildingEntryApproach.ts, systems/worldforge/bridge/dungeonEntrances.ts, systems/worldforge/bridge/groundAgentMotion.ts, systems/worldforge/bridge/groundChunkMesh.ts, systems/worldforge/bridge/groundChunkWorkerCore.ts, systems/worldforge/bridge/groundHostiles.ts, systems/worldforge/bridge/groundProps.ts, systems/worldforge/bridge/groundRibbonBed.ts, systems/worldforge/bridge/groundWaterMovement.ts, systems/worldforge/bridge/groundWaterSurfaceQuery.ts, systems/worldforge/bridge/institutionOccupancy.ts, systems/worldforge/bridge/residentDoorRoutes.ts, systems/worldforge/bridge/staffOccupancy.ts, systems/worldforge/bridge/streamedSurface.ts, systems/worldforge/bridge/townVegetation.ts, systems/worldforge/dungeon/world/dungeonEntryRuntime.ts, systems/worldforge/props/exteriorPropRevision.ts, systems/worldforge/props/freshPropClearance.ts, systems/worldforge/props/propGenerationSource.ts, systems/worldforge/props/propLandUse.ts, systems/worldforge/props/prospectivePropPlacement.ts, systems/worldforge/provenance/groundProvenance.ts, systems/worldforge/town/canopyTreeSurvey.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts, systems/worldforge/town/townSurveySurface.ts, systems/worldforge/travel/localGroundJourney.ts, types/combat/actors.ts
- * Imports: 90 files
+ * Last Sync: 14/12/2026, 00:52:13
+ * Dependents: components/Combat/InPlaceCombatScene.tsx, components/DesignPreview/steps/JudgeLandCompare.tsx, components/DesignPreview/steps/PreviewTown3D.tsx, components/DesignPreview/steps/landTerrainJob.ts, components/DesignPreview/steps/landTypeCensus.ts, components/World3D/DungeonEntrances.tsx, components/World3D/FarShells.tsx, components/World3D/GroundAgents.tsx, components/World3D/GroundFurnishingContext.ts, components/World3D/GroundMovePlane.tsx, components/World3D/GroundProps.tsx, components/World3D/InteriorOccupants.tsx, components/World3D/NearbyBuildingDoor.tsx, components/World3D/NearbyFurnishing.tsx, components/World3D/PartyGroundActors.tsx, components/World3D/PlayerAvatar.tsx, components/World3D/VolumeGroundBubble.tsx, components/World3D/WebGPUProbe.tsx, components/World3D/WebGPUProbeScene.tsx, components/World3D/World3DDemo.tsx, components/World3D/World3DScene.tsx, components/World3D/World3DWrapper.tsx, components/World3D/buildingEntranceAdmission.ts, components/World3D/canopyInterior.ts, components/World3D/combat/InPlaceCombatLayer.tsx, components/World3D/createGroundWorkerChunkLoader.ts, components/World3D/createVolumeBubbleClient.ts, components/World3D/createWorldGenClient.ts, components/World3D/crowdGroundMotion.ts, components/World3D/footingMeshWorker.ts, components/World3D/groundChunkWorker.ts, components/World3D/groundFootingRecovery.ts, components/World3D/groundPlacementInspection.ts, components/World3D/groundResidentInteraction.ts, components/World3D/groundSwimming.ts, components/World3D/groundWaterMovement.ts, components/World3D/hooks/useInPlaceCombatTransition.ts, components/World3D/hooks/useInteriorTransition.ts, components/World3D/hooks/useWorld3DDiscovery.ts, components/World3D/initialTownEntry.ts, components/World3D/measureEntranceResidents.ts, components/World3D/partyJourneyArrival.ts, components/World3D/physicalMerchantAccess.ts, components/World3D/playerCameraFrame.ts, components/World3D/publicBuildingDiscovery.ts, components/World3D/residentAgePolicyAdmission.ts, components/World3D/residentDoorApproach.ts, components/World3D/residentDoorUse.ts, components/World3D/residentInteriorMotion.ts, components/World3D/residentMarketDetour.ts, components/World3D/residentMovementEvidence.ts, components/World3D/residentStreetAccess.ts, components/World3D/residentStreetMotion.ts, components/World3D/residentStreetPlacement.ts, components/World3D/residentStreetProgress.ts, components/World3D/residentWorldOwner.ts, components/World3D/retainedRoofSource.ts, components/World3D/roofHistoryAdmission.ts, components/World3D/staffWorkplaceAdmission.ts, components/World3D/useBuildingEntranceReview.ts, components/World3D/useFootingMeshes.ts, components/World3D/useGroundKeyboardControls.ts, components/World3D/useResidentMarketLife.ts, components/World3D/volumeBubbleWorker.ts, components/World3D/water/riverWorldSite.ts, components/World3D/water/worldGroundHook.ts, components/World3D/worldGenCore.ts, components/Worldforge/AgentSim3DPreview.tsx, components/Worldforge/WorldforgeGroundDrilldown.tsx, devtools/excavatedHome/ExcavatedVolumeReview.tsx, systems/combat/worldScenario/liveSettlementEncounter.ts, systems/combat/worldScenario/statePatrolWorldEvent.ts, systems/combat/worldScenario/surfaceHostileContinuity.ts, systems/combat/worldScenario/surfaceHostileEncounter.ts, systems/combat/worldScenario/surfaceHostileTemplate.ts, systems/combat/worldScenario/travelAmbushBattlefield.ts, systems/combat/worldScenario/worldBattleScenario.ts, systems/gameplay/lodging.ts, systems/world3d/bridgePublicConnections.ts, systems/world3d/buildingReplacementClearance.ts, systems/world3d/excavatedGroundObservation.ts, systems/world3d/excavatedHomeSites.ts, systems/world3d/excavatedWalkingSurfaces.ts, systems/world3d/excavatedWorldConflicts.ts, systems/world3d/freshCellarGround.ts, systems/world3d/freshExcavationWorld.ts, systems/world3d/freshHouseholdWorld.ts, systems/world3d/groundBuildingMotion.ts, systems/world3d/groundInteriorRoute.ts, systems/world3d/groundSurfaceYM.ts, systems/world3d/householdGroundApproaches.ts, systems/world3d/linedCellarVolume.ts, systems/world3d/localeMapSource.ts, systems/world3d/roadStoneProposal.ts, systems/worldforge/bridge/bridgeLandingRoads.ts, systems/worldforge/bridge/buildingEntryApproach.ts, systems/worldforge/bridge/dungeonEntrances.ts, systems/worldforge/bridge/groundAgentMotion.ts, systems/worldforge/bridge/groundChunkMesh.ts, systems/worldforge/bridge/groundChunkWorkerCore.ts, systems/worldforge/bridge/groundHostiles.ts, systems/worldforge/bridge/groundProps.ts, systems/worldforge/bridge/groundRibbonBed.ts, systems/worldforge/bridge/groundWaterMovement.ts, systems/worldforge/bridge/groundWaterSurfaceQuery.ts, systems/worldforge/bridge/institutionOccupancy.ts, systems/worldforge/bridge/residentDoorRoutes.ts, systems/worldforge/bridge/staffOccupancy.ts, systems/worldforge/bridge/streamedSurface.ts, systems/worldforge/bridge/townVegetation.ts, systems/worldforge/bridge/waterfrontFoundations.ts, systems/worldforge/dungeon/world/dungeonEntryRuntime.ts, systems/worldforge/props/exteriorPropRevision.ts, systems/worldforge/props/freshPropClearance.ts, systems/worldforge/props/propGenerationSource.ts, systems/worldforge/props/propLandUse.ts, systems/worldforge/props/prospectivePropPlacement.ts, systems/worldforge/provenance/groundProvenance.ts, systems/worldforge/town/canopyTreeSurvey.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts, systems/worldforge/town/townSurveySurface.ts, systems/worldforge/travel/localGroundJourney.ts, types/combat/actors.ts
+ * Imports: 93 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -41,7 +41,9 @@ import type {
 } from "../../world3d/types";
 import type { SiteRoofPolicy } from '../../world3d/siteRoofPolicy';
 import { buildGroundChunkMesh } from "./groundChunkMesh";
-import { bridgeApproachFootprint } from '../../world3d/bridgeApproachProfile';
+import { surfaceHeightAt } from '../../world3d/roadGeometry';
+import { bridgeLandingRoads } from './bridgeLandingRoads';
+import { bridgeApproachFootprint, proposeBridgeApproachProfile } from '../../world3d/bridgeApproachProfile';
 import {
   WORLD3D_CONFIG,
   heightToMeters,
@@ -124,6 +126,7 @@ import {
   siteOrientationFromQuad,
   worldOffsetToSiteLocal,
   sitePartLocalOffset,
+  sitePartScenePosition,
 } from "./sitePartTransform";
 import { generateTownRoster } from "../roster/generateTownRoster";
 import { residentAliveAt, householdResidentAliveAt, livingRosterAt, type TownLifeRegistry } from "../roster/agentLife";
@@ -140,6 +143,7 @@ import { institutionPlotForRole } from "../townsim/keyNpcs";
 import { institutionWorkplaceRoster } from "../roster/institutionWorkplaces";
 import { institutionDutyStation, institutionOccupancyBuildings } from "./institutionOccupancy";
 import { staffOccupancyBuildings } from "./staffOccupancy";
+import { planWaterfrontFoundation, waterfrontParts, type WaterfrontFoundation } from "./waterfrontFoundations";
 import { addBuildingEntryApproaches } from "./buildingEntryApproach";
 import { groundWaterMovementAt } from "./groundWaterMovement";
 import { generateBody } from "../body/generateBody";
@@ -412,6 +416,8 @@ export interface GroundWaterBody {
 /** A dock pier / bridge span deck (convex quad), ground meters. */
 export interface GroundDeck {
   cornersM: Array<{ x: number; z: number }>;
+  /** New village street span, identified separately from retained legacy decks. */
+  bankConnectionBurgId?: number;
   /** Explicit bank-connected construction; never inferred for an established deck. */
   approachProfile?: import('../../world3d/bridgeApproachProfile').BridgeApproachProfile;
   /** Deck-top Y in world meters, just above the adjacent water (carve pass). */
@@ -709,6 +715,8 @@ export interface GroundWorld {
     ensemble?: BuildingEnsemble;
     /** Actual production pad datum after a viable attached row negotiates. */
     terrainTerrace?: TerrainTerraceReceipt;
+    /** Elevation belongs to the structure, not the bed below it. */
+    waterfront?: WaterfrontFoundation;
     /** Building height, meters (storeys × 3). */
     heightM: number;
     role: string;
@@ -2296,6 +2304,7 @@ export function makeGroundWorld(
     townContent.planDecks,
     townContent.buildings,
     riverLines,
+    region?.terrainSourceRevision === 5 ? townContent.planStreets : undefined,
   );
 
   const features: GroundFeature[] = local.features.map((f) => ({
@@ -2486,6 +2495,61 @@ export function makeGroundWorld(
     riverLines,
     townContent.planWaterBodies,
   );
+  if (region?.terrainSourceRevision === 5 && townContent.planWaterBodies.length) {
+    const { cols, rows } = wd.gridSize;
+    const natural = (x: number,z: number) => heightToMeters(sampleEncodedHeight(naturalHeights,cols,rows,x,z));
+    const bodies = townContent.planWaterBodies.map(body => ({
+      body, reach: body.drawnByRiverRibbon ? boundRegionChannel(body, riverLines)?.river.widthM : undefined,
+    }));
+    for (const b of townContent.buildings) {
+      // Reject remote bodies once per plot. Dry land behind a ridge does
+      // not become waterfront merely because it lies below the river.
+      const nearby = bodies.filter(({body,reach}) => {
+        const radius = Math.hypot(b.wallWidthM,b.wallDepthM)/2 + 2*(reach ?? 0);
+        return pointInPolygonXZ(b.xM,b.zM,body.pointsM) || body.pointsM.some((p,i,ring) =>
+          segmentProjection(b.xM,b.zM,p,ring[(i+1)%ring.length]).distanceSq <= radius*radius);
+      });
+      if (!nearby.length) continue;
+      const normalWater = (x: number,z: number) => {
+        let highest = -Infinity;
+        for (const {body,reach} of nearby) {
+          const line = body.centerlineM;
+          if (pointInPolygonXZ(x,z,body.pointsM)) {
+            highest = Math.max(highest, line?.length ? centerlineSurfaceAtM(line,x,z) : body.surfaceY);
+          } else if (line && reach) {
+            let best = (reach*2)**2, level = -Infinity;
+            for (let i=1;i<line.length;i++) {
+              const a=line[i-1], c=line[i], {distanceSq,t}=segmentProjection(x,z,a,c);
+              if (distanceSq >= best) continue;
+              best=distanceSq;
+              level=a.surfaceY+(c.surfaceY-a.surfaceY)*t;
+              // A cellar can need sealing even on a dry bank. A low
+              // ground-floor bearing needs an open path to normal water.
+              if (natural(x,z) > level) continue;
+              const n=Math.ceil(Math.sqrt(best)/GROUND_METERS_PER_CELL);
+              for (let k=1;k<n;k++) {
+                if (natural(x+(a.x+(c.x-a.x)*t-x)*k/n,z+(a.z+(c.z-a.z)*t-z)*k/n) > level) {
+                  level=-Infinity;
+                  break;
+                }
+              }
+            }
+            highest=Math.max(highest,level);
+          }
+        }
+        return Number.isFinite(highest) ? highest : undefined;
+      };
+      const padY = heightToMeters(sampleEncodedHeight(wd.heights,cols,rows,b.xM,b.zM));
+      const foundation = planWaterfrontFoundation(b,padY,natural,normalWater);
+      if (!foundation) continue;
+      b.waterfront = foundation;
+      if (foundation.piles && !foundation.cellar) {
+        for (const idx of buildingFootprintCells(cols,rows,b.cornersM,"height-sample")) {
+          wd.heights[idx] = naturalHeights[idx];
+        }
+      }
+    }
+  }
   carveRiverBedsDownhill(
     riverLines,
     wd.heights,
@@ -2527,6 +2591,21 @@ export function makeGroundWorld(
     const cz = deck.cornersM.reduce((s, p) => s + p.z, 0) / deck.cornersM.length;
     const waterline = riverWaterlineForRuns(regionRivers, cx, cz);
     if (waterline !== undefined) deck.topY = waterline + DECK_CLEARANCE_M;
+    // A flat deck seated on the higher bank can leave a cliff at the other
+    // end. Build the new crossing's ramps from the carved terrain, keeping
+    // the same mesh for walking and rendering. Existing decks keep their fit.
+    if (deck.bankConnectionBurgId !== undefined) {
+      const proposal = proposeBridgeApproachProfile({
+        cornersM: deck.cornersM, topY: deck.topY,
+        sourceKey: `${local.seedPath}/burg:${deck.bankConnectionBurgId}/bank-connection`,
+        sourceRevision: "1",
+        heightAt: (x, z) => heightToMeters(sampleEncodedHeight(wd.heights, wd.gridSize.cols, wd.gridSize.rows, x, z)),
+      });
+      if (proposal.ok) {
+        deck.approachProfile = proposal.profile;
+        continue;
+      }
+    }
     fitTownDeckToBanks(deck, wd.heights, wd.gridSize.cols, wd.gridSize.rows, townContent.buildings);
   }
   const decks = [
@@ -2643,6 +2722,9 @@ export function makeGroundWorld(
     farShells,
   };
 
+  for (const b of world.buildings) {
+    if (b.waterfront) b.parts = b.parts.concat(waterfrontParts(b, (x,z) => groundSurfaceY(world,x,z)));
+  }
   // Real entry treads connect the finished street grade to the existing floor.
   // The source foundations, doors and terrain remain intact. The common dry
   // support query refuses wet or unresolved ground rather than inventing a bridge.
@@ -2877,7 +2959,7 @@ export function carveRiverBedsDownhill(
 ): void {
   const protectedCells = new Set<number>();
   for (const b of buildings) {
-    if (b.cornersM.length < 3) continue;
+    if (b.cornersM.length < 3 || (b.waterfront?.piles && !b.waterfront.cellar)) continue;
     for (const idx of buildingFootprintCells(cols, rows, b.cornersM)) protectedCells.add(idx);
   }
   const extentX = cols * GROUND_METERS_PER_CELL;
@@ -3242,6 +3324,7 @@ function carveTownWaterBasins(
   decks: GroundDeck[],
   buildings: GroundWorld["buildings"],
   regionRivers: readonly GroundPolyline[] = [],
+  valleyStreets?: readonly GroundPolyline[],
 ): void {
   // NOTE: this pass shapes the BED and places decks. It deliberately does not
   // decide where water is — the carved channel changes the terrain, and
@@ -3257,7 +3340,7 @@ function carveTownWaterBasins(
   const protectedCells = new Set<number>();
   for (const b of buildings) {
     if (b.cornersM.length < 3) continue;
-    for (const idx of buildingFootprintCells(cols, rows, b.cornersM))
+    for (const idx of buildingFootprintCells(cols, rows, b.cornersM, valleyStreets ? "height-sample" : "cell-center"))
       protectedCells.add(idx);
   }
 
@@ -3287,7 +3370,30 @@ function carveTownWaterBasins(
     // town river in. The never-rise-downstream floor then carried the 5.5 m
     // cut on past the town. The surface stands at half that depth. Town
     // streams with no region river keep the fixed drops.
-    const regionDepthM = body.kind === "river" ? boundRegionRiverDepthM(body, regionRivers) : undefined;
+    const binding = body.kind === "river" ? boundRegionChannel(body, regionRivers) : undefined;
+    const regionDepthM = binding?.depthM;
+    const river = binding?.river;
+    if (valleyStreets && river?.floodAtM && river.widthAtM && river.slopeAt && body.centerlineM?.length) {
+      // The Region already carved the valley. The middle of its channel
+      // is bed, so treating it as shore and subtracting another depth cuts
+      // a trench with square ends. Use normal flow on the same grade as
+      // the regional channel. Its one detailed bed is cut below by
+      // carveRiverBedsDownhill, still respecting foundations and crossings.
+      const course = river.points.map((point, i) => {
+        const width = river.widthAtM![i];
+        const section = riverChannelSection(width, river.slopeAt![i]);
+        const depth = riverFlowDepthM(section, riverNormalFlowM3s(width));
+        return { ...point, surfaceY: river.floodAtM![i] - section.depthM + depth };
+      });
+      let level = Infinity;
+      for (const p of body.centerlineM) {
+        level = Math.min(level, centerlineSurfaceAtM(course, p.x, p.z));
+        p.surfaceY = level;
+      }
+      body.surfaceY = level;
+      gradeRiversideStreets(heights, cols, rows, valleyStreets, protectedCells, body, river.widthM);
+      continue;
+    }
     const surfaceDropEnc = regionDepthM != null
       ? metersToHeight(Math.min(WATER_SURFACE_DROP_M, regionDepthM / 2))
       : defaultSurfaceDropEnc;
@@ -3412,15 +3518,52 @@ function carveTownWaterBasins(
   }
 }
 
+/** Give a riverside street a dry roadbed at normal flow. Only fill low
+ * spots under the paving and taper the shoulders down at 1 in 4. A flood
+ * can still cover it. The bridge crosses the unfilled channel, and the
+ * street cannot move a foundation or raise the rest of the floodplain. */
+function gradeRiversideStreets(
+  heights: number[], cols: number, rows: number, streets: readonly GroundPolyline[],
+  foundations: ReadonlySet<number>, body: GroundWaterBody, widthM: number,
+): void {
+  const line = body.centerlineM!;
+  const step = GROUND_METERS_PER_CELL;
+  const clearanceM = 0.35;
+  const shoulderM = 4;
+  for (const street of streets) {
+    const half = street.widthM / 2;
+    const reach = half + shoulderM;
+    for (let i = 1; i < street.points.length; i++) {
+      const a = street.points[i - 1], b = street.points[i];
+      const minC = Math.max(0, Math.ceil((Math.min(a.x, b.x) - reach) / step));
+      const maxC = Math.min(cols - 1, Math.floor((Math.max(a.x, b.x) + reach) / step));
+      const minR = Math.max(0, Math.ceil((Math.min(a.z, b.z) - reach) / step));
+      const maxR = Math.min(rows - 1, Math.floor((Math.max(a.z, b.z) + reach) / step));
+      for (let r = minR; r <= maxR; r++) for (let c = minC; c <= maxC; c++) {
+        const idx = r * cols + c;
+        if (foundations.has(idx)) continue;
+        const x = c * step, z = r * step;
+        const distance = Math.sqrt(segmentProjection(x, z, a, b).distanceSq);
+        if (distance > reach || pointInPolygonXZ(x, z, body.pointsM)) continue;
+        // Limit the influence to this river valley, including its side slopes.
+        if (!line.some((p, j) => j > 0 &&
+          segmentProjection(x, z, line[j-1], p).distanceSq < (2 * widthM) ** 2)) continue;
+        const target = centerlineSurfaceAtM(line, x, z) + clearanceM - Math.max(0, distance - half) / 4;
+        heights[idx] = Math.max(heights[idx], metersToHeight(target));
+      }
+    }
+  }
+}
+
 /**
- * The flood depth, m, of the region river a town river runs along, or
+ * The region river a town river runs along and its flood depth in meters, or
  * undefined for a town stream with no region river. A town river is bound by
  * the same rule as `bindTownRiversToRibbons`: nine tenths of its centerline
  * lie within 3 m of the region river's line. The depth is the river's
  * channel section (`riverChannelSection`) at the region point nearest the
  * town river's middle.
  */
-function boundRegionRiverDepthM(body: GroundWaterBody, rivers: readonly GroundPolyline[]): number | undefined {
+function boundRegionChannel(body: GroundWaterBody, rivers: readonly GroundPolyline[]): { river: GroundPolyline; depthM: number } | undefined {
   const line = body.centerlineM;
   if (!line?.length) return undefined;
   const ON_RIVER_M = 3;
@@ -3442,7 +3585,7 @@ function boundRegionRiverDepthM(body: GroundWaterBody, rivers: readonly GroundPo
       const dSq = (r.points[i].x - mid.x) ** 2 + (r.points[i].z - mid.z) ** 2;
       if (dSq < nearestSq) { nearestSq = dSq; nearest = i; }
     }
-    return riverChannelSection(r.widthAtM[nearest], r.slopeAt[nearest]).depthM;
+    return { river: r, depthM: riverChannelSection(r.widthAtM[nearest], r.slopeAt[nearest]).depthM };
   }
   return undefined;
 }
@@ -3790,6 +3933,7 @@ export function canonicalTownWaterAndDecks(
       cornersM: c.polygon.map(([fx, fy]) => toM(fx, fy)),
       topY: 0,
       kind: c.kind,
+      ...(c.bankConnection ? { bankConnectionBurgId: site.burgId } : {}),
       detail: family.deckDetail,
     });
   }
@@ -5285,6 +5429,48 @@ export function sampleGroundChunk(
     }
   }
 
+  // A level floor can overhang the coarser triangle mesh on a sloping
+  // bank. Fit the existing plinths down to both terrain representations,
+  // leaving the saved building, floor datum and door openings unchanged.
+  const drawnParts = (b: GroundWorld["buildings"][number]): SitePart[] => {
+    if (!b.parts?.length || b.cornersM.length !== 4 || b.waterfront?.piles) return b.parts;
+    const stone = b.parts.find(p => p.materialDetailKind === "foundation");
+    if (!stone) return b.parts;
+    const frame = {
+      ...siteOrientationFromQuad(b.cornersM), groupX: b.xM, groupZ: b.zM,
+      surfaceY: b.waterfront?.baseY ?? groundSurfaceY(ground, b.xM, b.zM),
+    };
+    const grid = { cx, cy, resolution, heights };
+    const footings: SitePart[] = [];
+    const parts = b.parts.map(p => {
+      const wall = p.tag === "exterior" && !p.cellarRole;
+      if ((!wall && p.materialDetailKind !== "foundation") || (p.baseY ?? 0) !== 0) return p;
+      let low = frame.surfaceY;
+      const steps = Math.max(1, Math.ceil(Math.max(p.w, p.d) / .75));
+      for (let i=0;i<=steps;i++) for (const edge of [-.5,.5]) {
+        const f = i / steps - .5;
+        const {x,z} = sitePartScenePosition({
+          x: p.x+p.w*(p.w>=p.d ? f : edge), z: p.z+p.d*(p.w>=p.d ? edge : f), h: 0,
+        },frame);
+        low = Math.min(low,groundSurfaceY(ground,x,z),surfaceHeightAt(grid,x/WORLD3D_CONFIG.METERS_PER_CELL,z/WORLD3D_CONFIG.METERS_PER_CELL));
+      }
+      const depth = frame.surfaceY-low+.12;
+      if (wall) {
+        // The narrow facing stones stop short of the corner timbers.
+        // Support the wall itself too, without filling a cellar or an entry.
+        if (depth > .14) footings.push({...stone, x:p.x, z:p.z, w:p.w, d:p.d, baseY:-depth, h:depth});
+        return p;
+      }
+      return {...p,baseY:-depth,h:p.h+depth};
+    });
+    return parts.concat(footings);
+  };
+
+  // The resident receipt covers the complete source layout. Fit the
+  // drawing and its walk surfaces together here, leaving that source intact.
+  const villageSpans = ground.decks.filter(d => d.bankConnectionBurgId !== undefined);
+  const drawingRoads = villageSpans.length ? bridgeLandingRoads(ground.roads,villageSpans) : ground.roads;
+
   // The display grid stays coarse; water receives its own copied fine bed.
   return attachRibbonBed(ground, {
     cx,
@@ -5294,7 +5480,7 @@ export function sampleGroundChunk(
     biomeIds: outBiomes,
     biomeColors,
     rivers: ground.rivers.flatMap((r) => clipGroundPolylineToChunk(r, cx, cy)),
-    roads: ground.roads.flatMap((r) => clipGroundPolylineToChunk(r, cx, cy)),
+    roads: drawingRoads.flatMap((r) => clipGroundPolylineToChunk(r, cx, cy)),
     plazas: (ground.plazas ?? []).flatMap((p) => {
       const clipped = clipPolygonToChunk(p.pointsM, cx, cy);
       return clipped.length >= 3 ? [{ points: clipped.map((q) => pseudoGrid(q.x, q.z)) }] : [];
@@ -5344,6 +5530,25 @@ export function sampleGroundChunk(
       // Keep its source frame intact and clip the finished construction there.
       const footprint = d.approachProfile ? bridgeApproachFootprint(d.approachProfile) : d.cornersM;
       const clipped = clipPolygonToChunk(footprint, cx, cy);
+      // A shortened dock on the cliff next to a village span can stop
+      // before reaching water. Reject it in the mesh and collision data.
+      // These small-boat allowances are a visual placement rule only.
+      if (clipped.length >= 3 && d.kind === "dock" && d.cornersM.length === 4 && villageSpans.length) {
+        const [, , a, b] = d.cornersM;
+        // A deep tip alone does not make a berth. Keep a small boat's
+        // width clear of the entire span, including the space between piers.
+        const berthWidthM = 2;
+        if (villageSpans.some(span => [a,b].some(tip =>
+          pointInPolygonXZ(tip.x, tip.z, span.cornersM) ||
+          span.cornersM.some((p,i,ring) =>
+            segmentProjection(tip.x, tip.z, p, ring[(i+1) % ring.length]).distanceSq < berthWidthM ** 2)
+        ))) return [];
+        const x = (a.x+b.x)/2, z = (a.z+b.z)/2;
+        if (villageSpans.some(s => s.cornersM.some(p => Math.hypot(p.x-x,p.z-z) < 16))) {
+          const water = riverWaterlineForRuns(ground.rivers, x, z);
+          if (water === undefined || d.topY-water > .8 || d.topY <= water || water-groundSurfaceY(ground,x,z) < .6) return [];
+        }
+      }
       // Carry the deck kind (TG5) and any per-deck tint through so the
       // geometry can color each deck (ford wet/dry strips, stone jitter).
       return clipped.length >= 3
@@ -5418,7 +5623,7 @@ export function sampleGroundChunk(
           footprint: b.cornersM.map((c) => pseudoGrid(c.x, c.z)),
           walled: false,
           population: undefined,
-          surfaceY: groundSurfaceY(ground, b.xM, b.zM),
+          surfaceY: b.waterfront?.baseY ?? groundSurfaceY(ground, b.xM, b.zM),
           heightM: b.heightM,
           role: b.role,
           colorHex:
@@ -5432,7 +5637,7 @@ export function sampleGroundChunk(
           labelRangeM: b.labelRangeM ?? 20,
           // Seamless interior parts (meters, site-local) — when present the
           // renderer builds walls instead of a solid box.
-          parts: b.parts,
+          parts: drawnParts(b),
           wallWidthM: b.wallWidthM,
           wallDepthM: b.wallDepthM,
           // Solved roof (BGv2 Task 5): present only when the plan resolved a
@@ -5658,6 +5863,7 @@ function dropRoofedWater(
 ): Map<number, number> {
   for (const b of buildings) {
     if (b.cornersM.length < 3) continue;
+    if (b.waterfront?.piles && !b.waterfront.cellar) continue;
     // The water map is keyed by height samples, as the pads are leveled.
     for (const idx of buildingFootprintCells(cols, rows, b.cornersM, "height-sample")) water.delete(idx);
   }

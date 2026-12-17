@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { terrainOutsideVolume, terrainReplacementChunksReady, footingDetailReady, GROUND_EDIT_BLEND_M, groundEditDetail, refineTerrainForDetails, refineTerrainForFooting, type TerrainFootingDetail } from '../terrainFootingDetail';
 import { applyGroundShape } from '@/systems/worldforge/bridge/groundRecord';
@@ -94,6 +95,36 @@ const detail = (overrides: Partial<TerrainFootingDetail> = {}): TerrainFootingDe
   centerX: 8, centerZ: 8, innerRadius: 4, outerRadius: 6, maxEdgeM: .5,
   heightAt: (x, z) => 2 + .3 * (x - 8) + .02 * (x - 8) * (z - 8), ...overrides,
 });
+it('preserves exact radial and feature footing buffer bytes and sampler order', () => {
+  const cases = [undefined, (x: number, z: number) => x + z < 4016 ? 1 : .35];
+  const receipts = cases.map(blendAt => {
+    const hash = createHash('sha256');
+    const source = plane();
+    source.positions[4] = -1.25;
+    source.positions[10] = .7;
+    source.colors[3] = .2;
+    const origin = { x: 1000, z: 3000 };
+    const mesh = refineTerrainForFooting(source, origin, detail({
+      centerX: 1008, centerZ: 3008, maxEdgeM: .7, blendAt,
+      heightAt(x, z) {
+        const sample = Buffer.allocUnsafe(16);
+        sample.writeDoubleLE(x, 0); sample.writeDoubleLE(z, 8);
+        hash.update(sample);
+        return (x - 1008) * (z - 3008) * .03;
+      },
+    }));
+    for (const array of [mesh.positions, mesh.colors, mesh.normals, mesh.indices]) {
+      hash.update(new Uint8Array(array.buffer, array.byteOffset, array.byteLength));
+    }
+    return hash.digest('hex');
+  });
+  // Golden receipts from the original map/Set/spread implementation.
+  expect(receipts).toEqual([
+    'a7b7bdaa90e32f8d7b0b10d941a6487a0b794708a8b2964342be4d1b3a869b7c',
+    '95dac32de1a575ee52a9dc40947712afcc1f8effc66c7ddcd64a641c612cc92d',
+  ]);
+});
+
 function edges(mesh: TerrainMesh) {
   const counts = new Map<string, number>();
   for (let i = 0; i < mesh.indices.length; i += 3) for (let j = 0; j < 3; j++) {

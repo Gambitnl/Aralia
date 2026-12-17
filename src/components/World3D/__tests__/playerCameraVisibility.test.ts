@@ -1,6 +1,10 @@
 import {describe, expect, it, vi} from 'vitest';
 import * as THREE from 'three';
-import {cameraBeforeBuilding, createPlayerCameraSightline} from '../playerCameraVisibility';
+import {
+  cameraBeforeBuilding,
+  createPlayerCameraSightline,
+  playerCameraSightlineStats,
+} from '../playerCameraVisibility';
 import {TABLE_LAMP_NO_HIT_RAYCAST} from '../tableLamp';
 
 function fixture() {
@@ -217,22 +221,26 @@ describe('rendered player camera sightline', () => {
     const wall = new THREE.Mesh(new THREE.BoxGeometry(4, 3, .2), new THREE.MeshBasicMaterial({side: THREE.DoubleSide}));
     wall.position.set(0, 1.5, 3); building.add(lampBody, flame, wall); scene.add(building);
     const query = createPlayerCameraSightline(() => scene);
-    const sceneWalk = vi.spyOn(scene, 'traverse'), boundsBuild = vi.spyOn(THREE.Box3.prototype, 'setFromObject');
+    const startCollect = playerCameraSightlineStats.collectSceneCalls;
+    const startBounds = playerCameraSightlineStats.rootBoundsCalls;
+    const setFromObjectSpy = vi.spyOn(THREE.Box3.prototype, 'setFromObject');
     const focus = [0, 1.15, 0] as const, eye = [0, 2.6, 6] as const;
     const clear = cameraBeforeBuilding(focus, eye, query);
     expect(clear).not.toBeNull(); expect(clear).not.toEqual(eye);
-    expect(sceneWalk).toHaveBeenCalledOnce();
-    expect(boundsBuild).toHaveBeenCalledOnce();
+    expect(playerCameraSightlineStats.collectSceneCalls - startCollect).toBe(1);
+    expect(playerCameraSightlineStats.rootBoundsCalls - startBounds).toBe(1);
+    expect(setFromObjectSpy).not.toHaveBeenCalled();
 
     // A new independent solve sees the newly streamed root and makes fresh bounds.
     const second = new THREE.Group(); second.name = 'world3d:site-building';
     const secondWall = new THREE.Mesh(new THREE.BoxGeometry(4, 3, .2), new THREE.MeshBasicMaterial({side: THREE.DoubleSide}));
     secondWall.position.set(0, 1.5, 4); second.add(secondWall); scene.add(second);
     expect(cameraBeforeBuilding(focus, eye, query)).not.toBeNull();
-    expect(sceneWalk).toHaveBeenCalledTimes(2);
-    // The second solve sees two mounted roots and prepares both from scratch.
-    expect(boundsBuild).toHaveBeenCalledTimes(3);
-    sceneWalk.mockRestore(); boundsBuild.mockRestore();
+    expect(playerCameraSightlineStats.collectSceneCalls - startCollect).toBe(2);
+    // The second solve sees two mounted roots and prepares both without calling full-vertex setFromObject.
+    expect(playerCameraSightlineStats.rootBoundsCalls - startBounds).toBe(3);
+    expect(setFromObjectSpy).not.toHaveBeenCalled();
+    setFromObjectSpy.mockRestore();
   });
   it.each([false, true])('discards prepared roots after a custom single-ray mutation, nested=%s', nested => {
     const scene = new THREE.Scene(), building = new THREE.Group(); building.name = 'world3d:site-building';

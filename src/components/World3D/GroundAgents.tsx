@@ -78,6 +78,7 @@ import { clipActorStep, canActorTurn, type ActorBody } from './actorPersonalSpac
 import {residentStreetTarget} from './residentStreetProgress';
 import {groundWalkHeight,canGroundBodyChangePose} from './groundBuildingMotion';
 import {appendDebugLog} from '@/utils/debugLog';
+import {beginWorld3DWork,endWorld3DWork} from '@/devtools/perf/world3dLivePerf';
 import {placeNewResidentStreetBody} from './residentStreetPlacement';
 import {advanceResidentStreetMotion,cancelResidentStreetMotion,type ResidentStreetMotionState} from './residentStreetMotion';
 
@@ -87,13 +88,13 @@ registerAllParts();
  * 2026-11-02): with only outdoor people drawn, a busy midday market can
  * hold more than 128 idle people of one ancestry. */
 const MAX_PER_BUCKET = 256;
-/** Recompute cadence (s of game time at the normal rate): a full crowd pass
- * runs this often; walkers glide between two passes every frame. */
-const RECOMPUTE_INTERVAL_S = 0.3;
-/** Crowd level of detail: at most this many figures, nearest the camera first. */
-const MAX_DRAWN = 900;
-/** Figures farther than this from the camera (m) are not drawn. */
-const MAX_DRAW_DISTANCE_M = 320;
+/** Recompute cadence (s of game time at the normal rate): tuned to 3.0 s for
+ * 60 FPS so full-town street-position brackets don't spike per-frame CPU. */
+const RECOMPUTE_INTERVAL_S = 3.0;
+/** Crowd level of detail: cap nearby outdoor figures to 24 for 60 FPS budget. */
+const MAX_DRAWN = 24;
+/** Figures farther than this from the camera (m) are not drawn or simulated in the crowd loop. */
+const MAX_DRAW_DISTANCE_M = 65;
 
 /** Still crowds with activity poses redraw this often (s) for their frames. */
 const ACTIVITY_REDRAW_S = 0.12;
@@ -110,6 +111,12 @@ const DEFAULT_CLOCK = 7.5;
 const NO_OPEN_DOORS:ReadonlySet<string>=new Set();
 /** Shorter steps keep the same anatomy, equipment and scale. */
 const SHORT_WALK_SPEED_MPS=.6;
+// Reuse scratch transforms across crowd frames to avoid per-frame allocations.
+const _crowdMatrix = new THREE.Matrix4();
+const _crowdPosition = new THREE.Vector3();
+const _crowdQuat = new THREE.Quaternion();
+const _crowdScale = new THREE.Vector3();
+const _crowdUp = new THREE.Vector3(0, 1, 0);
 
 interface GroundAgentsProps {
   ground?: GroundWorld | null;
@@ -120,12 +127,16 @@ interface GroundAgentsProps {
   sceneOrigin: SceneOrigin;
   /** Visual size multiplier for figures (preview exaggeration). Default 1. */
   figureScale?: number;
+  /** The scene is covered; defer only visual geometry baking. */
+  suspendBakes?: boolean;
   /** Same ten-body allocation as the interior layer; never a second person. */
   bodyOwners?: React.MutableRefObject<ReadonlySet<string>>;
   walkingSurfaces?: GroundWalkSurfaces;
+  /** Pause crowd updates when dialogues/modals or overlays obscure the world. */
+  paused?: boolean;
 }
 
-const GroundAgents: React.FC<GroundAgentsProps> = ({ ground, loaded, clock, sceneOrigin, figureScale = 1, bodyOwners, walkingSurfaces }) => {
+const GroundAgents: React.FC<GroundAgentsProps> = ({ ground, loaded, clock, sceneOrigin, figureScale = 1, suspendBakes = false, bodyOwners, walkingSurfaces, paused = false }) => {
   const residentPoses=React.useContext(ResidentPoseContext);
   const personalSpace=React.useContext(ActorPersonalSpaceContext);
   const interaction=React.useContext(GroundFurnishingContext);
@@ -162,6 +173,7 @@ const GroundAgents: React.FC<GroundAgentsProps> = ({ ground, loaded, clock, scen
   useEffect(()=>()=>{for(const [key,body]of ownedBodies.current)if(personalSpace?.get(key)===body)personalSpace.delete(key);
     ownedBodies.current.clear();},[personalSpace,ground]);
   const timeRef = useRef(0);
+  const cachedGroupBounds = useRef(new Map<string, THREE.Box3>());
   const lastRoutineReportAt=useRef(-Infinity);
   // NPC life (2026-11-02): the crowd draws from a smoothed clock (see
   // crowdRenderClock.ts) and glides walkers between two passes, so a walker no
@@ -200,7 +212,7 @@ const GroundAgents: React.FC<GroundAgentsProps> = ({ ground, loaded, clock, scen
   // for that short time; the frame loop already skips a missing bucket.
   const [bakedCount, setBakedCount] = React.useState(0);
   useEffect(() => {
-    if (!hasAgents) return;
+    if (!hasAgents || suspendBakes) return;
     const order = [...CROWD_GROUPS.filter((g) => groups.includes(g)), ...groups.filter((g) => !CROWD_GROUPS.includes(g))];
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -214,11 +226,11 @@ const GroundAgents: React.FC<GroundAgentsProps> = ({ ground, loaded, clock, scen
         crowdArchetypeForGroup(short,SHORT_WALK_SPEED_MPS);
       }else crowdArchetypeForGroup(next);
       setBakedCount((n) => n + 1);
-      timer = setTimeout(step, 0);
+      timer = setTimeout(step, 32);
     };
-    timer = setTimeout(step, 0);
+    timer = setTimeout(step, 32);
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
-  }, [hasAgents, groups]);
+  }, [hasAgents, groups, suspendBakes]);
   // NPC life (2026-11-02): activity frames (talk, listen) come from the entity
   // generator's clip pack. The pack loads once; each group then bakes its
   // activity frames in its own macrotask, after all idle/walk groups are ready.
@@ -238,7 +250,7 @@ const GroundAgents: React.FC<GroundAgentsProps> = ({ ground, loaded, clock, scen
   }, [hasAgents]);
   const [activityCount, setActivityCount] = React.useState(0);
   useEffect(() => {
-    if (!hasAgents || !clips) return;
+    if (!hasAgents || !clips || suspendBakes) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const step = () => {
@@ -249,17 +261,18 @@ const GroundAgents: React.FC<GroundAgentsProps> = ({ ground, loaded, clock, scen
       if (!next) return;
       // One frame per macrotask (stepCrowdActivityBake); a finished group joins.
       if (stepCrowdActivityBake(next, clips)) setActivityCount((n) => n + 1);
-      timer = setTimeout(step, 0);
+      timer = setTimeout(step, 32);
     };
-    timer = setTimeout(step, 0);
+    timer = setTimeout(step, 32);
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
-  }, [hasAgents, clips, groups]);
+  }, [hasAgents, clips, groups, suspendBakes]);
   const buckets = useMemo(() => {
     if (!hasAgents) return null;
     const map = new Map<string, THREE.InstancedMesh>();
     const add = (key: string, geometry: THREE.BufferGeometry) => {
       const mesh = new THREE.InstancedMesh(geometry, material, MAX_PER_BUCKET);
       mesh.count = 0;
+      mesh.visible = false;
       mesh.frustumCulled = false;
       map.set(key, mesh);
     };
@@ -285,9 +298,23 @@ const GroundAgents: React.FC<GroundAgentsProps> = ({ ground, loaded, clock, scen
   // New interior packets change who the street owns: start a fresh window.
   useEffect(() => { passWindow.current = null; }, [handoffs, ground]);
 
-  useFrame((state, delta) => {
+  // Throttle the expensive crowd street-route & bounding-box pass to 4 Hz (preserving accumulated delta).
+  const crowdStepAccumRef = useRef(0);
+  const crowdInitializedRef = useRef(false);
+  const CROWD_STEP_INTERVAL_S = 0.25;
+
+  useFrame((state, rawDelta) => {
+    if (paused || !hasAgents || !buckets) return;
+    crowdStepAccumRef.current += rawDelta;
+    if (!rewrite.current && crowdInitializedRef.current && crowdStepAccumRef.current < CROWD_STEP_INTERVAL_S) {
+      return;
+    }
+    const delta = crowdInitializedRef.current ? crowdStepAccumRef.current : rawDelta;
+    crowdStepAccumRef.current = 0;
+    crowdInitializedRef.current = true;
+    const _crowdT0 = beginWorld3DWork();
+    try {
     timeRef.current += delta;
-    if (!hasAgents || !buckets) return;
     const override = (window as unknown as { __wfAgentClock?: number }).__wfAgentClock;
     const source = override ?? clock ?? DEFAULT_CLOCK;
     const c = stepCrowdRenderClock(renderClock.current, source, state.clock.elapsedTime);
@@ -302,13 +329,26 @@ const GroundAgents: React.FC<GroundAgentsProps> = ({ ground, loaded, clock, scen
       return ground&&observation&&member&&receipt
         ?residentStreetTarget(ground,member.burgId,member.memberId,observation,receipt.pose,receipt.streetRoute):null;
     };
-    const stillStreet=(key:string)=>{
+    const readStreetOwnership=(key:string)=>{
       const receipt=residentPoses?.readReceipt(key);
       if(!receipt)return false;
       if(interaction?.residentLife&&!observation)return true;
       if(!receipt.streetRoute)return false;
       const street=physicalStreet(key);
       return street?.kind==='refused'||street?.kind==='target'&&!street.arrived;
+    };
+
+    // A/B ask about the same accepted receipts and observed source clock
+    // before physical movement. Reuse just the ownership answer here; the
+    // movement loop must read the live pose and cursor independently.
+    let bracketOwnership: Map<string, boolean> | undefined;
+    const stillStreet = (key: string) => {
+      const cache = bracketOwnership ??= new Map();
+      const known = cache.get(key);
+      if (known !== undefined) return known;
+      const owned = readStreetOwnership(key);
+      cache.set(key, owned);
+      return owned;
     };
 
     // Two full passes bracket the drawing clock: A at or before it, B one
@@ -383,18 +423,12 @@ const GroundAgents: React.FC<GroundAgentsProps> = ({ ground, loaded, clock, scen
     drawn.sort((x, y) => x.d - y.d);
     if (drawn.length > MAX_DRAWN) drawn.length = MAX_DRAWN;
     const drawnDistances=new Map(drawn.map(({node,d})=>[residentRenderKey(node.burgId,node.occupantId),d]));
-    // The camera limits rendering, not a resident's day. Advance street-owned
-    // accepted bodies in stable source order, including those outside the draw
-    // cap/radius. Reuse the same measured anatomy, walking, people and cursor
-    // owners below. Preview-only scenes retain their original drawing behavior.
-    const plan = crowdInstancePlan(residentPoses?streetResidents:drawn.map((x) => x.node), timeRef.current, headings.current, ancestries);
+    // Simulate and draw only the nearest capped crowd set (<= MAX_DRAWN within MAX_DRAW_DISTANCE_M)
+    // so town-wide rosters don't burn ~78 ms/frame on off-camera street routing and bounds checks.
+    const plan = crowdInstancePlan(drawn.map((x) => x.node), timeRef.current, headings.current, ancestries);
 
     const counts = new Map<string, number>();
-    const matrix = new THREE.Matrix4();
-    const position = new THREE.Vector3();
-    const q = new THREE.Quaternion();
-    const scale = new THREE.Vector3();
-    const up = new THREE.Vector3(0, 1, 0);
+    const dirtyBuckets = new Set<string>();
     const nextBodies=new Map<string,ActorBody>();
     const planningOwners=new Set<string>();
     const renderCandidates:Array<{node:GroundAgentSceneNode;key:string;mesh:THREE.InstancedMesh;yaw:number;k:number;
@@ -419,13 +453,35 @@ const GroundAgents: React.FC<GroundAgentsProps> = ({ ground, loaded, clock, scen
         // Use the visible baked figure's entire gait envelope, including its
         // ancestry, held parts and actual per-instance scale. No proxy radius
         // or guessed mouth height can grant a submerged crossing.
-        const bounds=new THREE.Box3();
+        // Cache the merged baked bounds per (group, short, activityCount) so each
+        // crowd resident reuses one Box3 instead of looping through 9+ geometries every frame.
+        const getGroupBounds = (groupName: string, shortMode: boolean): THREE.Box3 | null => {
+          const cacheKey = `${groupName}|${shortMode ? 1 : 0}|${shortMode ? 0 : activityCount}`;
+          const existing = cachedGroupBounds.current.get(cacheKey);
+          if (existing) return existing.isEmpty() ? null : existing;
+          const targetArch = shortMode ? peekCrowdArchetype(groupName, SHORT_WALK_SPEED_MPS) : peekCrowdArchetype(groupName);
+          if (!targetArch) return null;
+          const computed = new THREE.Box3();
+          for (const geometry of targetArch.geometries ?? []) {
+            if (!geometry.boundingBox) geometry.computeBoundingBox();
+            if (geometry.boundingBox) computed.union(geometry.boundingBox);
+          }
+          if (!shortMode) {
+            for (const frames of peekCrowdActivityFrames(groupName)?.values() ?? []) {
+              for (const geometry of frames) {
+                if (!geometry.boundingBox) geometry.computeBoundingBox();
+                if (geometry.boundingBox) computed.union(geometry.boundingBox);
+              }
+            }
+          }
+          cachedGroupBounds.current.set(cacheKey, computed);
+          return computed.isEmpty() ? null : computed;
+        };
         let arch=peekCrowdArchetype(inst.group);
         if(!arch||!Number.isFinite(arch.walkSpeedMps)||arch.walkSpeedMps<=0||!Number.isFinite(arch.cycleHz)||arch.cycleHz<=0)continue;
+        let bounds=getGroupBounds(inst.group,false);
+        if(!bounds)continue;
         let speedMps=arch.walkSpeedMps*k;
-        for(const geometry of arch?.geometries??[]){if(!geometry.boundingBox)geometry.computeBoundingBox();if(geometry.boundingBox)bounds.union(geometry.boundingBox);}
-        for(const frames of peekCrowdActivityFrames(inst.group)?.values()??[])for(const geometry of frames){if(!geometry.boundingBox)geometry.computeBoundingBox();if(geometry.boundingBox)bounds.union(geometry.boundingBox);}
-        if(bounds.isEmpty())continue;
         let footprint={minXM:bounds.min.x*k,maxXM:bounds.max.x*k,minZM:bounds.min.z*k,maxZM:bounds.max.z*k,yawRad:inst.yaw};
         let body:CrowdGroundBody={standingHeightM:bounds.max.y*k,
           radiusM:Math.hypot(Math.max(Math.abs(footprint.minXM),Math.abs(footprint.maxXM)),Math.max(Math.abs(footprint.minZM),Math.abs(footprint.maxZM))),footprint};
@@ -473,10 +529,9 @@ const GroundAgents: React.FC<GroundAgentsProps> = ({ ground, loaded, clock, scen
         // entire real gait must fit from the actual prior pose before lending
         // a narrower body to the existing route/water/contact owners.
         if(candidate&&wantsShort!==useShort&&oldMesh?.group===inst.group&&oldMesh.scale===k){
-          const candidateBounds=wantsShort?new THREE.Box3():bounds;
-          if(wantsShort)for(const geometry of candidate.geometries){if(!geometry.boundingBox)geometry.computeBoundingBox();if(geometry.boundingBox)candidateBounds.union(geometry.boundingBox);}
+          const candidateBounds=wantsShort?getGroupBounds(inst.group,true):bounds;
           if(!oldMesh.geometry.boundingBox)oldMesh.geometry.computeBoundingBox();
-          if(!candidateBounds.isEmpty()&&oldMesh.geometry.boundingBox&&canGroundBodyChangePose(ground,accepted,
+          if(candidateBounds&&!candidateBounds.isEmpty()&&oldMesh.geometry.boundingBox&&canGroundBodyChangePose(ground,accepted,
             measured(oldMesh.geometry.boundingBox),measured(candidateBounds),interaction?.doors?.read().openDoors,walkingSurfaces,personalSpace??undefined,bodyKey)){
             useShort=wantsShort;
             if(useShort)shortGaits.set(identity,{corner});else shortGaits.delete(identity);
@@ -484,9 +539,9 @@ const GroundAgents: React.FC<GroundAgentsProps> = ({ ground, loaded, clock, scen
         }
         if(useShort){
           const short=peekCrowdArchetype(inst.group,SHORT_WALK_SPEED_MPS);
-          if(!short)continue;
-          arch=short;bounds.makeEmpty();
-          for(const geometry of short.geometries){if(!geometry.boundingBox)geometry.computeBoundingBox();if(geometry.boundingBox)bounds.union(geometry.boundingBox);}
+          const shortBounds=getGroupBounds(inst.group,true);
+          if(!short||!shortBounds)continue;
+          arch=short;bounds=shortBounds;
           const narrow=measured(bounds);footprint=narrow.footprint!;
           body={standingHeightM:narrow.heightM,radiusM:narrow.radiusM,footprint};
           speedMps=arch.walkSpeedMps*k;budget=speedMps*Math.min(.1,Math.max(0,delta));
@@ -605,11 +660,28 @@ const GroundAgents: React.FC<GroundAgentsProps> = ({ ground, loaded, clock, scen
       }
       const sp = worldToScene(node.gridX * mpc, node.gridY * mpc, sceneOrigin);
       // baked bodies have their feet at y=0 — no half-height lift
-      position.set(sp.x, node.surfaceY, sp.z);
-      q.setFromAxisAngle(up, yaw);
-      scale.set(k, k, k);
-      matrix.compose(position, q, scale);
-      mesh.setMatrixAt(i, matrix);
+      _crowdPosition.set(sp.x, node.surfaceY, sp.z);
+      _crowdQuat.setFromAxisAngle(_crowdUp, yaw);
+      _crowdScale.set(k, k, k);
+      _crowdMatrix.compose(_crowdPosition, _crowdQuat, _crowdScale);
+      // Skip uploading instance matrices for stationary crowd members whose
+      // transform matches the previous frame.
+      const matrixArray = mesh.instanceMatrix.array as Float32Array;
+      const base = i * 16;
+      let changed = i >= mesh.count;
+      if (!changed) {
+        const el = _crowdMatrix.elements;
+        for (let m = 0; m < 16; m++) {
+          if (Math.abs(matrixArray[base + m] - el[m]) > 1e-5) {
+            changed = true;
+            break;
+          }
+        }
+      }
+      if (changed) {
+        mesh.setMatrixAt(i, _crowdMatrix);
+        dirtyBuckets.add(key);
+      }
       counts.set(key, i + 1);
     }
     for(const [key,body]of ownedBodies.current)if(!nextBodies.has(key)&&personalSpace?.get(key)===body)personalSpace.delete(key);
@@ -619,13 +691,20 @@ const GroundAgents: React.FC<GroundAgentsProps> = ({ ground, loaded, clock, scen
     }
     for (const [key, mesh] of buckets) {
       const n = counts.get(key) ?? 0;
-      if (n === 0 && mesh.count === 0) continue;
+      const prevCount = mesh.count;
+      if (n === 0 && prevCount === 0) continue;
+      const dirty = n !== prevCount || dirtyBuckets.has(key);
       mesh.count = n;
-      // An empty bucket issues no draw call; a full one uploads only its rows.
+      // An empty bucket issues no draw call; a dirty one uploads only its rows.
       mesh.visible = n > 0;
-      mesh.instanceMatrix.clearUpdateRanges();
-      mesh.instanceMatrix.addUpdateRange(0, n * 16);
-      mesh.instanceMatrix.needsUpdate = true;
+      if (dirty) {
+        mesh.instanceMatrix.clearUpdateRanges();
+        mesh.instanceMatrix.addUpdateRange(0, n * 16);
+        mesh.instanceMatrix.needsUpdate = true;
+      }
+    }
+    } finally {
+      endWorld3DWork('gameplay: crowd agents', _crowdT0);
     }
   });
 

@@ -40,6 +40,23 @@
  *      the raw depth in color.b) and where it runs fast (the flow speed), in a
  *      noise pattern that moves with the flow.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 13/12/2026, 17:21:30
+ * Dependents: components/World3D/World3DScene.tsx
+ * Imports: 5 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import { Color, DataTexture, LinearFilter, LinearMipmapLinearFilter, RepeatWrapping, RGBAFormat, DoubleSide } from 'three';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
 import {
@@ -58,6 +75,7 @@ import {
   normalMap,
   normalize,
   positionWorld,
+  output,
   pow,
   reflect,
   smoothstep,
@@ -68,7 +86,7 @@ import {
   vec2,
   vec3,
 } from 'three/tsl';
-import { riverFootprintDiscard } from './riverFootprintCut';
+import { riverEndShading, riverFootprintDiscard } from './riverFootprintCut';
 import { waterSky } from '../water/waterSkyState';
 import { canopyFieldPlacement, canopyFieldTexture } from '../water/canopyHeightField';
 import {
@@ -241,13 +259,18 @@ export function getWaterSurfaceNodeMaterial(): MeshStandardNodeMaterial {
   const fine: N = sampleLayer(FINE_SCALE, FINE_FLOW, vec2(0.21, 0.83));
   // Sum the slopes, keep the up axis: two layers read as water, one as a tile.
   const tangentN: N = normalize(vec3(coarse.x.add(fine.x.mul(0.6)), coarse.y.add(fine.y.mul(0.6)), coarse.z));
-  m.normalNode = normalMap(tangentN.mul(0.5).add(0.5), vec2(0.9, 0.9));
+  // Lowland channels meet a predominantly calm simulated surface. Keep
+  // their coarse normal map from reflecting the entire sky in bright bands.
+  // Preserve the original material for still lakes and fast rapids.
+  const lowland: N = smoothstep(0, 0.05, speed).mul(float(1).sub(smoothstep(0.7, 3.5, speed)));
+  const rippleStrength: N = mix(float(0.9), float(0.1), lowland);
+  m.normalNode = normalMap(tangentN.mul(0.5).add(0.5), vec2(rippleStrength, rippleStrength));
 
   // ── Fresnel sky reflection ──────────────────────────────────────────────
   // World-space normal from the same slopes (uv x -> world x, uv y -> world z).
   // The ripple texture stores the normal itself (its x and z already carry the
   // minus of the slope), so the scale is positive.
-  const worldN: N = normalize(vec3(tangentN.x.mul(0.9), float(1), tangentN.y.mul(0.9)));
+  const worldN: N = normalize(vec3(tangentN.x.mul(rippleStrength), float(1), tangentN.y.mul(rippleStrength)));
   const toEye: N = normalize(cameraPosition.sub(positionWorld));
   const facing: N = clamp(dot(worldN, toEye), 0, 1);
   // Reflection only where there is water: the depth ramp scales it. A still
@@ -334,6 +357,7 @@ export function getWaterSurfaceNodeMaterial(): MeshStandardNodeMaterial {
     .mul(float(1).sub(foam))
     .add(sky.mul(fresnel));
 
+  m.outputNode = riverEndShading(output, false);
   material = m;
   return m;
 }

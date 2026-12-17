@@ -1,0 +1,29 @@
+Neural Deformable Optimizer (NeDO) — Third-Party Weights Notice
+=================================================================
+
+File: nedo_weights_9d.bin
+Source: https://github.com/zhojyu/nedo (checkpoints/2026-12-05.pt)
+License: Apache License 2.0 (see https://www.apache.org/licenses/LICENSE-2.0)
+
+Authors:
+  Jingyu Zhou, Chenyang Zhou, Junjie Cao, Miles Macklin, Anka He Chen
+  (Dalian University of Technology & NVIDIA)
+
+These pretrained 113,574-parameter 9D GNN optimizer weights are converted
+unmodified from the Apache-2.0 release checkpoint (`2026-12-05.pt`) by
+`scripts/export-nedo-weights.mjs` for real-time WebGPU cloth simulation in
+Aralia Entity Forge.
+
+
+File: tiny_nedo_v3_w32.f32.bin
+Source: https://github.com/wrong-nebula/tinyNeDO (Apache-2.0 release)
+License: Apache License 2.0 (see https://www.apache.org/licenses/LICENSE-2.0)
+
+Authors:
+  wrong-nebula (Tiny-NeDO v3, 13,384-parameter 3-level geometric V-cycle
+  neural cloth optimizer)
+
+These pretrained 13,384-parameter Tiny-NeDO v3 weights are converted
+unmodified from the Apache-2.0 `wrong-nebula/tinyNeDO` release and used
+by `src/systems/entities3d/three/cloth/tinyNedoV3Solver.ts` for real-time
+cloth simulation in Aralia Entity Forge.

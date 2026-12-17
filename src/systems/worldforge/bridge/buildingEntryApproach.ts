@@ -47,7 +47,7 @@ export function addBuildingEntryApproaches(
   return buildings.map(building=>{
     if(building.cornersM.length!==4 || building.parts.some(p=>p.tag===TAG))return building;
     const orientation=siteOrientationFromQuad(building.cornersM);
-    const base=surfaceYAt(building.xM,building.zM);
+    const base=(building.waterfront?.baseY ?? surfaceYAt(building.xM,building.zM));
     if(!Number.isFinite(base))return building;
     const world=(x:number,z:number):Point=>{
       const p=sitePartScenePosition({x,z,h:0},{groupX:building.xM,groupZ:building.zM,surfaceY:base,...orientation});
@@ -66,7 +66,7 @@ export function addBuildingEntryApproaches(
       // Blueprint entries are on its inner edge, not outside the wall thickness.
       let face=0;
       for(const p of building.parts){
-        if(p.tag!=='exterior'||(p.baseY??0)>0)continue;
+        if((p.tag!=='exterior' && p.tag!=='timber-support') || (p.baseY??0)>0)continue;
         const along=(p.x-leaf.x)*tx+(p.z-leaf.z)*tz;
         const halfAlong=Math.abs(tx)*p.w/2+Math.abs(tz)*p.d/2;
         if(Math.abs(along)>halfAlong+1e-7)continue;

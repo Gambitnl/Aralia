@@ -429,9 +429,28 @@ test('messages: broadcast + direct; ?since cursor; ?to=me resolves via token', a
   assert.ok(bodies.includes('hello everyone'), 'b sees broadcast');
   assert.ok(bodies.includes('hi b'), 'b sees direct message');
 
-  // ?to=me with no token behaves as 'all'
-  const meAnon = await request('GET', '/messages?to=me');
-  assert.equal(meAnon.status, 200);
+  const c = await registerAgent('msg-c');
+  const unrelated = await request('POST', '/messages', {
+    token: a.token,
+    body: { to: c.agentId, body: 'hi c only' },
+  });
+  assert.equal(unrelated.status, 201);
+  const ownAfter = await request('GET', '/messages?to=me', { token: b.token });
+  assert.ok(!ownAfter.json.messages.some(m => m.id === unrelated.json.message.id));
+
+  for (const token of [undefined, 'synthetic-invalid-token']) {
+    const unverified = await request('GET', '/messages?to=me', { token });
+    assert.equal(unverified.status, 401);
+    assert.equal(unverified.json.messages, undefined);
+  }
+
+  // Explicit archive reads retain their pre-existing audience and cursor behavior.
+  for (const audience of ['', '&to=all', '&to=' + c.agentId]) {
+    const archive = await request('GET', '/messages?since=' + seq1 + audience);
+    assert.equal(archive.status, 200);
+    assert.ok(archive.json.messages.some(m => m.id === unrelated.json.message.id));
+    assert.ok(archive.json.messages.every(m => m.seq > seq1));
+  }
 });
 
 test('WF-G24: GET /agents never exposes bearer tokens', async () => {

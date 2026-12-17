@@ -69,10 +69,17 @@ interface Placed {
   tiltAxis: [number, number];
 }
 
+// Keep prop bushes inside the PBR bush window and cull distant wilderness
+// clutter/town props past fog relevance rather than rendering a full 1 km tile.
+const PROP_BUSH_RADIUS_M = 140;
+const PROP_CLUTTER_RADIUS_M = 240;
+const PROP_TOWN_RADIUS_M = 340;
+
 function placeAll(
   props: PropInstance[],
   ground: GroundWorld,
   origin: SceneOrigin,
+  focusCenter?: { x: number; z: number } | null,
 ): Map<string, Placed[]> {
   const byDef = new Map<string, Placed[]>();
   for (const p of props) {
@@ -91,6 +98,14 @@ function placeAll(
     // Mossy stone is bucketed apart from bare stone because the two differ only
     // by instance tint, and an InstancedMesh carries one base color per mesh.
     const key = p.defId === 'mossy-rock-cluster' ? 'boulder-mossy' : form;
+    if (focusCenter) {
+      const maxRadiusM = key === 'bush'
+        ? PROP_BUSH_RADIUS_M
+        : (key === 'boulder' || key === 'boulder-mossy' || key === 'fallen-log')
+          ? PROP_CLUTTER_RADIUS_M
+          : PROP_TOWN_RADIUS_M;
+      if (Math.hypot(p.xM - focusCenter.x, p.zM - focusCenter.z) > maxRadiusM) continue;
+    }
     let list = byDef.get(key);
     if (!list) byDef.set(key, (list = []));
     const x = p.xM - origin.x;
@@ -187,13 +202,15 @@ const InstancedForm: React.FC<InstancedFormProps> = ({
     setGroundPropInstanceSources(mesh, items.map(item => item.source));
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    // Recompute tight world bounds from active matrices so offscreen props frustum-cull.
+    mesh.computeBoundingBox();
+    mesh.computeBoundingSphere();
   }, [items, base, yLift, color, colorJitter]);
   if (items.length === 0) return null;
   return (
     <instancedMesh
       ref={ref}
       args={[geometry, undefined, items.length]}
-      frustumCulled={false}
       castShadow={castShadow}
     >
       <meshStandardMaterial
@@ -310,16 +327,18 @@ const ComposedPrimitiveBatchMesh: React.FC<{
 interface GroundPropsProps {
   ground?: GroundWorld | null;
   sceneOrigin: SceneOrigin;
+  /** Quantized world-space player center for distance-culling distant props. */
+  focusCenter?: { x: number; z: number } | null;
   /** After actual instance matrices are installed; no frame loop or save write. */
   onReady?: (root: THREE.Group) => void;
 }
 
-const GroundProps: React.FC<GroundPropsProps> = ({ ground, sceneOrigin, onReady }) => {
+const GroundProps: React.FC<GroundPropsProps> = React.memo(({ ground, sceneOrigin, focusCenter, onReady }) => {
   const rootRef = useRef<THREE.Group>(null), readyRef = useRef(onReady);
   readyRef.current = onReady;
   const byDef = useMemo(
-    () => (ground && ground.props?.length ? placeAll(ground.props, ground, sceneOrigin) : null),
-    [ground, sceneOrigin],
+    () => (ground && ground.props?.length ? placeAll(ground.props, ground, sceneOrigin, focusCenter) : null),
+    [ground, sceneOrigin, focusCenter?.x, focusCenter?.z],
   );
 
   // Shared geometries for the instanced forms (module-stable shapes).
@@ -366,10 +385,11 @@ const GroundProps: React.FC<GroundPropsProps> = ({ ground, sceneOrigin, onReady 
   return (
     <group ref={rootRef} name="ground-props" data-testid="ground-props">
       {/* Instanced high-count forms */}
-      <InstancedForm items={get('crate')} geometry={geoms.box} color={WOOD} {...SIMPLE_PROP_RENDER_V1.crate} />
-      <InstancedForm items={get('barrel')} geometry={geoms.barrel} color={WOOD_DARK} {...SIMPLE_PROP_RENDER_V1.barrel} />
-      <InstancedForm items={get('sack')} geometry={geoms.sack} color={SACK} {...SIMPLE_PROP_RENDER_V1.sack} />
-      <InstancedForm items={get('haystack')} geometry={geoms.hay} color={HAY} {...SIMPLE_PROP_RENDER_V1.haystack} />
+      {/* Small clutter forms skip directional shadow casting to save shadow draws; haystacks, boulders, and composed stalls keep shadows. */}
+      <InstancedForm items={get('crate')} geometry={geoms.box} color={WOOD} {...SIMPLE_PROP_RENDER_V1.crate} castShadow={false} />
+      <InstancedForm items={get('barrel')} geometry={geoms.barrel} color={WOOD_DARK} {...SIMPLE_PROP_RENDER_V1.barrel} castShadow={false} />
+      <InstancedForm items={get('sack')} geometry={geoms.sack} color={SACK} {...SIMPLE_PROP_RENDER_V1.sack} castShadow={false} />
+      <InstancedForm items={get('haystack')} geometry={geoms.hay} color={HAY} {...SIMPLE_PROP_RENDER_V1.haystack} castShadow={false} />
       {/* Bucket bases are the size of the PLAIN scatter member of each family;
           every other def in the family reaches its own size through
           FORM_SIZE_MUL. Before this the bases were 1.5/1.7 wide, which sized
@@ -390,7 +410,7 @@ const GroundProps: React.FC<GroundPropsProps> = ({ ground, sceneOrigin, onReady 
         />
       ))}
       {logsByVariant.map((items, i) => (
-        <InstancedForm key={`log-${i}`} items={items} geometry={geoms.logs[i]} color={WOOD_DARK} {...SIMPLE_PROP_RENDER_V1['fallen-log']} colorJitter={0.25} />
+        <InstancedForm key={`log-${i}`} items={items} geometry={geoms.logs[i]} color={WOOD_DARK} {...SIMPLE_PROP_RENDER_V1['fallen-log']} colorJitter={0.25} castShadow={false} />
       ))}
       {/* Jitter 0.18 -> 0.26: the measured spread across a forest window's 867
           stone instances was sRGB value 0.43-0.53, which at distance collapses
@@ -398,10 +418,10 @@ const GroundProps: React.FC<GroundPropsProps> = ({ ground, sceneOrigin, onReady 
           and ROCK's saturation is low enough (linear-HSL 0.11) that the wider
           swing cannot make a rock read as colored. */}
       {bouldersByVariant.map((items, i) => (
-        <InstancedForm key={`rock-${i}`} items={items} geometry={geoms.boulders[i]} color={ROCK} {...SIMPLE_PROP_RENDER_V1.boulder} colorJitter={0.26} />
+        <InstancedForm key={`rock-${i}`} items={items} geometry={geoms.boulders[i]} color={ROCK} {...SIMPLE_PROP_RENDER_V1.boulder} colorJitter={0.26} castShadow={false} />
       ))}
       {mossyByVariant.map((items, i) => (
-        <InstancedForm key={`mossrock-${i}`} items={items} geometry={geoms.boulders[i]} color={ROCK_MOSSY} {...SIMPLE_PROP_RENDER_V1.boulder} colorJitter={0.26} />
+        <InstancedForm key={`mossrock-${i}`} items={items} geometry={geoms.boulders[i]} color={ROCK_MOSSY} {...SIMPLE_PROP_RENDER_V1.boulder} colorJitter={0.26} castShadow={false} />
       ))}
       {/* Owned town-prop forms: one instanced mesh per (def, variant). The
           geometries are ground-origin unit-frame with baked vertex colors,
@@ -419,6 +439,7 @@ const GroundProps: React.FC<GroundPropsProps> = ({ ground, sceneOrigin, onReady 
             color="#ffffff"
             {...SIMPLE_PROP_RENDER_V1.town}
             vertexColors
+            castShadow={false}
           />
         ));
       })}
@@ -433,6 +454,6 @@ const GroundProps: React.FC<GroundPropsProps> = ({ ground, sceneOrigin, onReady 
       ))}
     </group>
   );
-};
+});
 
 export default GroundProps;

@@ -588,6 +588,10 @@ export interface GameState {
   isDiceRollerVisible: boolean;
   // Divine Favor / Pantheon Modal State
   isDivineFavorVisible?: boolean;
+  // Organization Management Modal & State (GG-695)
+  isOrganizationDashboardVisible?: boolean;
+  organizations?: Record<string, import('./organizations').Organization>;
+  activeOrganizationId?: string | null;
 
   // User Preferences
   visualDiceEnabled: boolean;

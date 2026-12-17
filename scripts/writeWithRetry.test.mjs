@@ -130,8 +130,24 @@ test('WF-G329: writeFilesWithRetry writes a multi-file batch and rolls back earl
   }
 });
 
+// GG-701: Linux/CI hosts expose `python3` or `python`, while Windows workstations
+// often only expose the Python Launcher (`py`). Try each candidate in order so
+// the selftest runs everywhere without requiring a specific PATH alias.
+function resolvePythonCommand() {
+  for (const [cmd, prefixArgs] of [['python3', []], ['python', []], ['py', ['-3']]]) {
+    try {
+      execFileSync(cmd, [...prefixArgs, '--version'], { stdio: 'ignore' });
+      return { cmd, prefixArgs };
+    } catch {
+      // Candidate not installed or not on PATH; try the next one.
+    }
+  }
+  throw new Error('No Python 3 interpreter found on PATH (tried python3, python, py -3)');
+}
+
 test('WF-G329: Python write_with_retry.py selftest covers Errno 22 recovery, non-transient rejection, and batch rollback', () => {
   const scriptPath = path.resolve(import.meta.dirname, 'write_with_retry.py');
-  const output = execFileSync('python', [scriptPath, '--selftest'], { encoding: 'utf8' });
+  const { cmd, prefixArgs } = resolvePythonCommand();
+  const output = execFileSync(cmd, [...prefixArgs, scriptPath, '--selftest'], { encoding: 'utf8' });
   assert.match(output, /write_with_retry\.py selftest passed/);
 });

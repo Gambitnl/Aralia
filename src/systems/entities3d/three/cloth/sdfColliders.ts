@@ -214,59 +214,6 @@ export function floatToHalfBits(val: number): number {
 // while interior/exterior voxels get exact O(N) 3D Euclidean Distance Transform
 // propagation via Felzenszwalb & Huttenlocher's lower-envelope parabola pass.
 
-function pointTriangleDistSq(
-  px: number, py: number, pz: number,
-  ax: number, ay: number, az: number,
-  bx: number, by: number, bz: number,
-  cx: number, cy: number, cz: number,
-): number {
-  const abx = bx - ax, aby = by - ay, abz = bz - az;
-  const acx = cx - ax, acy = cy - ay, acz = cz - az;
-  const apx = px - ax, apy = py - ay, apz = pz - az;
-  const d1 = abx * apx + aby * apy + abz * apz;
-  const d2 = acx * apx + acy * apy + acz * apz;
-  if (d1 <= 0 && d2 <= 0) return apx * apx + apy * apy + apz * apz;
-
-  const bpx = px - bx, bpy = py - by, bpz = pz - bz;
-  const d3 = abx * bpx + aby * bpy + abz * bpz;
-  const d4 = acx * bpx + acy * bpy + acz * bpz;
-  if (d3 >= 0 && d4 <= d3) return bpx * bpx + bpy * bpy + bpz * bpz;
-
-  const vc = d1 * d4 - d3 * d2;
-  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
-    const v = d1 / (d1 - d3);
-    const dx = px - (ax + v * abx), dy = py - (ay + v * aby), dz = pz - (az + v * abz);
-    return dx * dx + dy * dy + dz * dz;
-  }
-
-  const cpx = px - cx, cpy = py - cy, cpz = pz - cz;
-  const d5 = abx * cpx + aby * cpy + abz * cpz;
-  const d6 = acx * cpx + acy * cpy + acz * cpz;
-  if (d6 >= 0 && d5 <= d6) return cpx * cpx + cpy * cpy + cpz * cpz;
-
-  const vb = d5 * d2 - d1 * d6;
-  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
-    const w = d2 / (d2 - d6);
-    const dx = px - (ax + w * acx), dy = py - (ay + w * acy), dz = pz - (az + w * acz);
-    return dx * dx + dy * dy + dz * dz;
-  }
-
-  const va = d3 * d6 - d5 * d4;
-  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
-    const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
-    const dx = px - (bx + w * (cx - bx)), dy = py - (by + w * (cy - by)), dz = pz - (bz + w * (cz - bz));
-    return dx * dx + dy * dy + dz * dz;
-  }
-
-  const nx = aby * acz - abz * acy;
-  const ny = abz * acx - abx * acz;
-  const nz = abx * acy - aby * acx;
-  const nl2 = nx * nx + ny * ny + nz * nz;
-  if (nl2 < 1e-20) return apx * apx + apy * apy + apz * apz;
-  const dot = apx * nx + apy * ny + apz * nz;
-  return (dot * dot) / nl2;
-}
-
 const _edtF = new Float64Array(SDF_BRICK_RES);
 const _edtD = new Float64Array(SDF_BRICK_RES);
 const _edtV = new Int32Array(SDF_BRICK_RES);
@@ -696,6 +643,13 @@ export function bakeClothSdfColliders(
       const nz0 = Math.max(0, Math.floor((Math.min(waz, wbz, wcz) - bandM - minZ) * invHz));
       const nz1 = Math.min(R - 1, Math.ceil((Math.max(waz, wbz, wcz) + bandM - minZ) * invHz));
 
+      // Triangle-only invariants; voxel coordinates and exact narrow-band predicate remain unchanged.
+      const abx = wbx - wax, aby = wby - way, abz = wbz - waz;
+      const acx = wcx - wax, acy = wcy - way, acz = wcz - waz;
+      const tx = aby * acz - abz * acy;
+      const ty = abz * acx - abx * acz;
+      const tz = abx * acy - aby * acx;
+      const tl2 = tx * tx + ty * ty + tz * tz;
       for (let iz = nz0; iz <= nz1; iz++) {
         const pz = minZ + (iz + 0.5) * hz;
         for (let iy = ny0; iy <= ny1; iy++) {
@@ -703,8 +657,65 @@ export function bakeClothSdfColliders(
           const row = iz * R2 + iy * R;
           for (let ix = nx0; ix <= nx1; ix++) {
             const px = minX + (ix + 0.5) * hx;
-            const d2 = pointTriangleDistSq(px, py, pz, wax, way, waz, wbx, wby, wbz, wcx, wcy, wcz);
-            if (d2 < narrowD2[row + ix]) narrowD2[row + ix] = d2;
+            let distanceSq: number;
+            narrowDistance: {
+                const apx = px - wax, apy = py - way, apz = pz - waz;
+                const d1 = abx * apx + aby * apy + abz * apz;
+                const dotAC = acx * apx + acy * apy + acz * apz;
+                if (d1 <= 0 && dotAC <= 0) {
+                  distanceSq = apx * apx + apy * apy + apz * apz;
+                  break narrowDistance;
+                }
+
+                const bpx = px - wbx, bpy = py - wby, bpz = pz - wbz;
+                const d3 = abx * bpx + aby * bpy + abz * bpz;
+                const d4 = acx * bpx + acy * bpy + acz * bpz;
+                if (d3 >= 0 && d4 <= d3) {
+                  distanceSq = bpx * bpx + bpy * bpy + bpz * bpz;
+                  break narrowDistance;
+                }
+
+                const vc = d1 * d4 - d3 * dotAC;
+                if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+                  const v = d1 / (d1 - d3);
+                  const dx = px - (wax + v * abx), dy = py - (way + v * aby), dz = pz - (waz + v * abz);
+                  distanceSq = dx * dx + dy * dy + dz * dz;
+                  break narrowDistance;
+                }
+
+                const cpx = px - wcx, cpy = py - wcy, cpz = pz - wcz;
+                const d5 = abx * cpx + aby * cpy + abz * cpz;
+                const d6 = acx * cpx + acy * cpy + acz * cpz;
+                if (d6 >= 0 && d5 <= d6) {
+                  distanceSq = cpx * cpx + cpy * cpy + cpz * cpz;
+                  break narrowDistance;
+                }
+
+                const vb = d5 * dotAC - d1 * d6;
+                if (vb <= 0 && dotAC >= 0 && d6 <= 0) {
+                  const w = dotAC / (dotAC - d6);
+                  const dx = px - (wax + w * acx), dy = py - (way + w * acy), dz = pz - (waz + w * acz);
+                  distanceSq = dx * dx + dy * dy + dz * dz;
+                  break narrowDistance;
+                }
+
+                const va = d3 * d6 - d5 * d4;
+                if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+                  const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
+                  const dx = px - (wbx + w * (wcx - wbx)), dy = py - (wby + w * (wcy - wby)), dz = pz - (wbz + w * (wcz - wbz));
+                  distanceSq = dx * dx + dy * dy + dz * dz;
+                  break narrowDistance;
+                }
+
+                if (tl2 < 1e-20) {
+                  distanceSq = apx * apx + apy * apy + apz * apz;
+                  break narrowDistance;
+                }
+                const dot = apx * tx + apy * ty + apz * tz;
+                distanceSq = (dot * dot) / tl2;
+                break narrowDistance;
+            }
+            if (distanceSq < narrowD2[row + ix]) narrowD2[row + ix] = distanceSq;
           }
         }
       }

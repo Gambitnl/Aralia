@@ -6,7 +6,7 @@ const fixture = vi.hoisted(() => ({
   frame: null as null | ((state: any, delta: number) => void),
   controlsFrame: null as null | ((state: any, delta: number) => void),
   start: undefined as undefined | (() => void),
-  controls: {enabled: true, minDistance: 2, target: {x: 0, y: 0, z: 0,
+  controls: {enabled: true, minDistance: 2, panSpeed: 1, target: {x: 0, y: 0, z: 0,
     set(x: number, y: number, z: number) { this.x = x; this.y = y; this.z = z; },
     toArray() { return [this.x, this.y, this.z]; }}, update: vi.fn()},
 }));
@@ -27,6 +27,45 @@ vi.mock('@react-three/drei', async () => {
 import FreeRoamCameraController from '../FreeRoamCameraController';
 
 describe('explicit camera commands', () => {
+  it('only prepares the building solve when the frame can check the player arm', () => {
+    const camera = new THREE.PerspectiveCamera(), target = [0, 1, 0] as const;
+    const query = vi.fn(() => null);
+    const prepare = vi.fn();
+    const playerSightline = Object.assign(query, { withSynchronousSolve<T>(solve: (q: typeof query) => T): T {
+      prepare();
+      return solve(query);
+    } });
+    const props = { initialTarget: target, sceneOrigin: {x: 0, z: 0}, onPositionChange: vi.fn(),
+      getPlayerTarget: () => target, playerSightline };
+    const {rerender} = render(<FreeRoamCameraController {...props} />);
+    fixture.frame!({camera}, .016);
+    rerender(<FreeRoamCameraController {...props} frameRequest={{kind:'town', nonce:810, target, height:100}} />);
+    fixture.frame!({camera}, .016);
+    expect(query).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+    const townEye = camera.position.toArray();
+    fixture.frame!({camera}, .016);
+    expect(camera.position.toArray()).toEqual(townEye);
+    rerender(<FreeRoamCameraController {...props}
+      frameRequest={{kind:'player', nonce:811, target, position:[0,1,6], height:0}} />);
+    fixture.frame!({camera}, .016);
+    expect(prepare).toHaveBeenCalled();
+    expect(query).toHaveBeenCalled();
+    expect(camera.position.toArray()).toEqual([0,1,6]);
+  });
+  it('keeps a close map drag usable and restores normal panning on zoom out', () => {
+    const camera = new THREE.PerspectiveCamera();
+    render(<FreeRoamCameraController initialTarget={[0,0,0]} sceneOrigin={{x:0,z:0}}
+      minDistance={2} onPositionChange={vi.fn()} />);
+    fixture.controls.target.set(0,0,0);
+    for (const [radius, speed] of [[40,1],[8,1],[4,2],[2,4],[.3,5],[40,1]]) {
+      camera.position.set(0,0,radius);
+      fixture.frame!({camera}, 1/60);
+      expect(fixture.controls.panSpeed).toBe(speed);
+      expect(camera.position.z).toBe(radius);
+      expect(fixture.controls.target.toArray()).toEqual([0,0,0]);
+    }
+  });
   it.each([false,true])('refines late measured body height at the same feet (fixed eye: %s)', fixedEye => {
     const camera=new THREE.PerspectiveCamera(); let focus:readonly[number,number,number]=[0,1.15,0];
     const view=(eye:readonly[number,number,number])=><FreeRoamCameraController

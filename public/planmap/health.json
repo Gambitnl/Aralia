@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-04T23:26:40.838Z",
-  "lastGoodRun": "2026-12-04T23:26:40.838Z",
+  "generatedAt": "2026-12-17T14:35:42.612Z",
+  "lastGoodRun": "2026-12-17T14:35:42.612Z",
   "stepErrors": [],
   "surfaces": {
-    "chronicleDaysSilent": 153,
-    "atlasDaysSilent": 1
+    "chronicleDaysSilent": 166,
+    "atlasDaysSilent": 11
   },
   "coverage": {
     "domainDocs": {
       "population": "substantial code areas under src/systems and src/components",
       "checkable": true,
-      "docCount": 54,
+      "docCount": 55,
       "gaps": [
         {
           "name": "gameEntry",
@@ -155,7 +155,7 @@
     "domainDocDrift": {
       "population": "entry points named by architecture domain docs",
       "checkable": true,
-      "docCount": 54,
+      "docCount": 55,
       "stale": [
         {
           "doc": "docs/architecture/domains/technical-debt-scanner.md",
@@ -178,166 +178,166 @@
   },
   "topics": {
     "town-market-life": {
-      "ageDays": 29,
-      "verifiedAgeDays": 29,
-      "staleUnverified": false
+      "ageDays": 42,
+      "verifiedAgeDays": 42,
+      "staleUnverified": true
     },
     "character-cloth-armor": {
-      "ageDays": 30,
+      "ageDays": 43,
       "staleUnverified": true
     },
     "world-props": {
-      "ageDays": 87
+      "ageDays": 100
     },
     "perf-campaign": {
-      "ageDays": 34,
-      "verifiedAgeDays": 87,
+      "ageDays": 47,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "building-generator": {
       "ageDays": null
     },
     "dungeon-generator": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "fip-slice1": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "ambush-generation": {
       "ageDays": null
     },
     "mesh-los-cover": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87,
+      "ageDays": 100,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "battlemap-retirement": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "world-reactions": {
-      "ageDays": 10,
-      "verifiedAgeDays": 44,
+      "ageDays": 23,
+      "verifiedAgeDays": 57,
       "staleUnverified": true
     },
     "combat-action-execution-hooks": {
-      "ageDays": 10,
-      "verifiedAgeDays": 44,
+      "ageDays": 23,
+      "verifiedAgeDays": 57,
       "staleUnverified": true
     },
     "ai-arbiter": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "crossfire-override": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87,
+      "ageDays": 100,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "planmap": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87,
+      "ageDays": 100,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "webgpu-migration": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "wf-interiors": {
-      "ageDays": 38,
-      "verifiedAgeDays": 38,
+      "ageDays": 51,
+      "verifiedAgeDays": 51,
       "staleUnverified": true
     },
     "neighbour-streaming": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87,
+      "ageDays": 100,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "agent-sim-deepening": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "maritime-remainder": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87
+      "ageDays": 23,
+      "verifiedAgeDays": 100
     },
     "ships-bigger-feature": {
-      "ageDays": 10,
-      "verifiedAgeDays": 76
+      "ageDays": 23,
+      "verifiedAgeDays": 89
     },
     "character-aging": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87,
+      "ageDays": 100,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "generational-time": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "testkit-devtools-toolkit": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "doc-triage": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87
+      "ageDays": 23,
+      "verifiedAgeDays": 100
     },
     "image-gen": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87
+      "ageDays": 23,
+      "verifiedAgeDays": 100
     },
     "shipped-grid-retirement": {
-      "ageDays": 56
+      "ageDays": 69
     },
     "shipped-seam-slice": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "shipped-cartography": {
-      "ageDays": 141
+      "ageDays": 154
     },
     "world-map-quality": {
-      "ageDays": 115
+      "ageDays": 128
     },
     "shipped-styled-town": {
-      "ageDays": 156
+      "ageDays": 169
     },
     "town-streets-3d": {
-      "ageDays": 30,
-      "verifiedAgeDays": 87,
+      "ageDays": 43,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "shipped-living-world": {
-      "ageDays": 155
+      "ageDays": 5
     },
     "npc-lives": {
-      "ageDays": 31,
+      "ageDays": 44,
       "staleUnverified": true
     },
     "village-biome-flavor-coverage": {
-      "ageDays": 44,
-      "verifiedAgeDays": 44
+      "ageDays": 57,
+      "verifiedAgeDays": 57
     },
     "shipped-combat-opening": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "universal-intent-reader": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "shipped-travel-provisioning": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "provisioning-remainder": {
       "ageDays": null
@@ -349,48 +349,48 @@
       "ageDays": null
     },
     "doc-tool-launchers": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87,
+      "ageDays": 100,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "planmap-date-tracker": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87,
+      "ageDays": 100,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "two-d-ui-reliability": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "early-game-playable": {
-      "ageDays": 154
+      "ageDays": 167
     },
     "interactive-3d-world": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87,
+      "ageDays": 100,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "class-richness-l1-3": {
-      "ageDays": 83,
-      "verifiedAgeDays": 87,
+      "ageDays": 96,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "shipped-spell-mechanics": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "shipped-cell-provenance": {
-      "ageDays": 157
+      "ageDays": 170
     },
     "combat-map-reskin": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "svg-combatant-art": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "planmap-shipped-timeline": {
       "ageDays": null
@@ -399,604 +399,604 @@
       "ageDays": null
     },
     "claude-design-system": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87
+      "ageDays": 23,
+      "verifiedAgeDays": 100
     },
     "master-orchestrator": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "agent-identity": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "agent-retrace": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "agent-matrix-dashboard": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "agora-operator-dashboard": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "agent-ping": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "combat-roads-real-terrain": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "combat-map-nextgen": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87,
+      "ageDays": 100,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "combat-world-scenario-lab": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "combat-map-shell-policy": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "combat-targeting-interaction": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "asset-forge": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "combat-world-scars": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "combat-living-terrain": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "combat-elevation": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "combat-gridless": {
-      "ageDays": 10,
-      "verifiedAgeDays": 66,
+      "ageDays": 23,
+      "verifiedAgeDays": 79,
       "staleUnverified": true
     },
     "combat-chronicles": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "combat-mass-battles": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "combat-intent-telegraphs": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "building-generator-v2": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "glossary-structured-content": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "agent-escalation": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87,
+      "ageDays": 100,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "groq-inference-toggle": {
       "ageDays": null
     },
     "agora-fleet-coordination": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87,
+      "ageDays": 100,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "economy-player-surface": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "llm-provider-config": {
-      "ageDays": 83,
-      "verifiedAgeDays": 87
+      "ageDays": 96,
+      "verifiedAgeDays": 100
     },
     "interior-lighting-live-clock": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "interior-occupants-live-clock": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "servants-as-npcs": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "ai-arbitrated-ritual-casting": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87,
+      "ageDays": 100,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "npc-memory-reconciliation": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "planmap-roadmap-sync": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87,
+      "ageDays": 100,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "npc-personality-system": {
-      "ageDays": 83,
-      "verifiedAgeDays": 87
+      "ageDays": 96,
+      "verifiedAgeDays": 100
     },
     "types-decl-twin-hygiene": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "interiors-blindspot-pass": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "co-orchestration-pipeline": {
-      "ageDays": 18,
-      "verifiedAgeDays": 87,
+      "ageDays": 31,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "code-modularization-sweep": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "whole-game-systems-audit": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87,
+      "ageDays": 100,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "entity-generator-3d": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "entity-studio-carveout": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "road-systems": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "forests": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "mountains": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "session-group-map": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87
+      "ageDays": 23,
+      "verifiedAgeDays": 100
     },
     "jules-spell-icons": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87
+      "ageDays": 23,
+      "verifiedAgeDays": 100
     },
     "planning-surface-freshness": {
-      "ageDays": 122
+      "ageDays": 135
     },
     "compass-pane": {
-      "ageDays": 143
+      "ageDays": 156
     },
     "character-creator": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "character-sheet": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "action-pane": {
-      "ageDays": 143
+      "ageDays": 156
     },
     "code-modularization-audit": {
-      "ageDays": 10
+      "ageDays": 23
     },
     "command-effects-runtime": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "command-base-runtime": {
-      "ageDays": 143
+      "ageDays": 156
     },
     "conversation-panel": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "command-factory-runtime": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "crafting": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "crafting-ui": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "creatures": {
-      "ageDays": 143
+      "ageDays": 156
     },
     "crime": {
-      "ageDays": 163
+      "ageDays": 176
     },
     "crime-ui": {
-      "ageDays": 163
+      "ageDays": 176
     },
     "dice": {
-      "ageDays": 10,
-      "verifiedAgeDays": 44,
+      "ageDays": 23,
+      "verifiedAgeDays": 57,
       "staleUnverified": true
     },
     "quest-log": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "tiered-autosave": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "dialogue": {
-      "ageDays": 10,
-      "verifiedAgeDays": 44,
+      "ageDays": 23,
+      "verifiedAgeDays": 57,
       "staleUnverified": true
     },
     "companions": {
-      "ageDays": 10,
-      "verifiedAgeDays": 37,
-      "staleUnverified": true
-    },
-    "demo-area": {
-      "ageDays": 142
-    },
-    "design-preview": {
-      "ageDays": 98
-    },
-    "documentation-cleanup": {
-      "ageDays": 118
-    },
-    "encounter-generator": {
-      "ageDays": 143
-    },
-    "environment": {
-      "ageDays": 143
-    },
-    "design-preview-scenarios": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
-      "staleUnverified": true
-    },
-    "events": {
-      "ageDays": 143
-    },
-    "gemini-service": {
-      "ageDays": 83,
-      "verifiedAgeDays": 83
-    },
-    "history": {
-      "ageDays": 41
-    },
-    "intrigue": {
-      "ageDays": 143
-    },
-    "layout": {
-      "ageDays": 143
-    },
-    "item-categorization": {
-      "ageDays": 33
-    },
-    "logbook": {
-      "ageDays": 143
-    },
-    "logic": {
-      "ageDays": 41
-    },
-    "naval": {
-      "ageDays": 41
-    },
-    "naval-ui": {
-      "ageDays": 83
-    },
-    "ollama-service": {
-      "ageDays": 143
-    },
-    "organization": {
-      "ageDays": 143
-    },
-    "party-ui": {
-      "ageDays": 143
-    },
-    "phb2024-glossary-audit": {
-      "ageDays": 143
-    },
-    "physics": {
-      "ageDays": 41
-    },
-    "planar": {
-      "ageDays": 41
-    },
-    "providers": {
-      "ageDays": 143
-    },
-    "puzzles": {
-      "ageDays": 83
-    },
-    "quests": {
-      "ageDays": 83
-    },
-    "racial-mechanics": {
-      "ageDays": 143
-    },
-    "realmsmith-service": {
-      "ageDays": 82,
-      "verifiedAgeDays": 82
-    },
-    "religion": {
-      "ageDays": 41
-    },
-    "rituals": {
-      "ageDays": 83,
-      "verifiedAgeDays": 83
-    },
-    "roadmap-maintenance": {
-      "ageDays": 143
-    },
-    "saveload": {
-      "ageDays": 26
-    },
-    "script-tests": {
-      "ageDays": 143
-    },
-    "scripts-archive": {
-      "ageDays": 143
-    },
-    "scripts-audits": {
-      "ageDays": 143
-    },
-    "scripts-git": {
-      "ageDays": 143
-    },
-    "scripts-quality": {
-      "ageDays": 10,
-      "staleUnverified": true
-    },
-    "scripts-spell-runtime-template-audit": {
-      "ageDays": 143
-    },
-    "scripts-tooling": {
-      "ageDays": 143
-    },
-    "scripts-workflows": {
-      "ageDays": 143
-    },
-    "spells": {
-      "ageDays": 10,
-      "verifiedAgeDays": 83,
-      "staleUnverified": true
-    },
-    "submap": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87
-    },
-    "submap-generation": {
-      "ageDays": 143
-    },
-    "three-d-modal": {
-      "ageDays": 143
-    },
-    "town-description-system": {
-      "ageDays": 143
-    },
-    "trade-ui": {
-      "ageDays": 143
-    },
-    "ui-primitives": {
-      "ageDays": 143
-    },
-    "underdark": {
-      "ageDays": 83
-    },
-    "visibility": {
-      "ageDays": 83
-    },
-    "world-3d-ui": {
-      "ageDays": 143
-    },
-    "world3d": {
-      "ageDays": 143
-    },
-    "worldsim-service": {
-      "ageDays": 143
-    },
-    "entity-skeleton-pivot": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
-      "staleUnverified": true
-    },
-    "combat-3d-visual-quality": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87
-    },
-    "ground3d-water-surface": {
-      "ageDays": 10,
+      "ageDays": 23,
       "verifiedAgeDays": 50,
       "staleUnverified": true
     },
+    "demo-area": {
+      "ageDays": 155
+    },
+    "design-preview": {
+      "ageDays": 111
+    },
+    "documentation-cleanup": {
+      "ageDays": 131
+    },
+    "encounter-generator": {
+      "ageDays": 156
+    },
+    "environment": {
+      "ageDays": 156
+    },
+    "design-preview-scenarios": {
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
+      "staleUnverified": true
+    },
+    "events": {
+      "ageDays": 156
+    },
+    "gemini-service": {
+      "ageDays": 96,
+      "verifiedAgeDays": 96
+    },
+    "history": {
+      "ageDays": 54
+    },
+    "intrigue": {
+      "ageDays": 156
+    },
+    "layout": {
+      "ageDays": 156
+    },
+    "item-categorization": {
+      "ageDays": 46
+    },
+    "logbook": {
+      "ageDays": 156
+    },
+    "logic": {
+      "ageDays": 54
+    },
+    "naval": {
+      "ageDays": 54
+    },
+    "naval-ui": {
+      "ageDays": 96
+    },
+    "ollama-service": {
+      "ageDays": 156
+    },
+    "organization": {
+      "ageDays": 156
+    },
+    "party-ui": {
+      "ageDays": 156
+    },
+    "phb2024-glossary-audit": {
+      "ageDays": 156
+    },
+    "physics": {
+      "ageDays": 54
+    },
+    "planar": {
+      "ageDays": 54
+    },
+    "providers": {
+      "ageDays": 156
+    },
+    "puzzles": {
+      "ageDays": 96
+    },
+    "quests": {
+      "ageDays": 96
+    },
+    "racial-mechanics": {
+      "ageDays": 156
+    },
+    "realmsmith-service": {
+      "ageDays": 95,
+      "verifiedAgeDays": 95
+    },
+    "religion": {
+      "ageDays": 54
+    },
+    "rituals": {
+      "ageDays": 96,
+      "verifiedAgeDays": 96
+    },
+    "roadmap-maintenance": {
+      "ageDays": 156
+    },
+    "saveload": {
+      "ageDays": 39
+    },
+    "script-tests": {
+      "ageDays": 156
+    },
+    "scripts-archive": {
+      "ageDays": 156
+    },
+    "scripts-audits": {
+      "ageDays": 156
+    },
+    "scripts-git": {
+      "ageDays": 156
+    },
+    "scripts-quality": {
+      "ageDays": 23,
+      "staleUnverified": true
+    },
+    "scripts-spell-runtime-template-audit": {
+      "ageDays": 156
+    },
+    "scripts-tooling": {
+      "ageDays": 156
+    },
+    "scripts-workflows": {
+      "ageDays": 156
+    },
+    "spells": {
+      "ageDays": 23,
+      "verifiedAgeDays": 96,
+      "staleUnverified": true
+    },
+    "submap": {
+      "ageDays": 23,
+      "verifiedAgeDays": 100
+    },
+    "submap-generation": {
+      "ageDays": 156
+    },
+    "three-d-modal": {
+      "ageDays": 156
+    },
+    "town-description-system": {
+      "ageDays": 156
+    },
+    "trade-ui": {
+      "ageDays": 156
+    },
+    "ui-primitives": {
+      "ageDays": 156
+    },
+    "underdark": {
+      "ageDays": 96
+    },
+    "visibility": {
+      "ageDays": 96
+    },
+    "world-3d-ui": {
+      "ageDays": 156
+    },
+    "world3d": {
+      "ageDays": 156
+    },
+    "worldsim-service": {
+      "ageDays": 156
+    },
+    "entity-skeleton-pivot": {
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
+      "staleUnverified": true
+    },
+    "combat-3d-visual-quality": {
+      "ageDays": 23,
+      "verifiedAgeDays": 100
+    },
+    "ground3d-water-surface": {
+      "ageDays": 23,
+      "verifiedAgeDays": 63,
+      "staleUnverified": true
+    },
     "lot-dressing-yards-commons": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87,
+      "ageDays": 100,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "magic-item-boons": {
-      "ageDays": 118
+      "ageDays": 131
     },
     "ask-aralia-lore-search": {
-      "ageDays": 135
+      "ageDays": 148
     },
     "junction-blend": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "region-tier-detail": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "region-rivers-end-to-end": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "bg3-parity": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "cc0-clip-animation": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "azgaar-toggle-parity": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "perf-toolkit-3d": {
-      "ageDays": 10,
-      "verifiedAgeDays": 66,
+      "ageDays": 23,
+      "verifiedAgeDays": 79,
       "staleUnverified": true
     },
     "visual-quality-perfection": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "terrain-aware-placement": {
-      "ageDays": 115
+      "ageDays": 128
     },
     "dev-server-hygiene": {
-      "ageDays": 57
+      "ageDays": 70
     },
     "ocean-surface": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "part-quality-campaign": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "rig-bench": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "land-substance-water-bench": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "water-modes-catalog": {
-      "ageDays": 87,
-      "verifiedAgeDays": 87
+      "ageDays": 100,
+      "verifiedAgeDays": 100
     },
     "hall-of-shame-per-step": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "entity-generator-carveout": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "webmcp-agent-tools": {
-      "ageDays": 10,
-      "verifiedAgeDays": 87,
+      "ageDays": 23,
+      "verifiedAgeDays": 100,
       "staleUnverified": true
     },
     "question-sheet-tool": {
-      "ageDays": 30
+      "ageDays": 43
     },
     "todo-marker-hygiene": {
-      "ageDays": 83,
-      "verifiedAgeDays": 83
+      "ageDays": 96,
+      "verifiedAgeDays": 96
     },
     "dead-code-retirement": {
-      "ageDays": 82,
-      "verifiedAgeDays": 83
+      "ageDays": 95,
+      "verifiedAgeDays": 96
     },
     "dice-tray-engine": {
-      "ageDays": 71,
+      "ageDays": 84,
       "staleUnverified": true
     },
     "nightly-git-save": {
-      "ageDays": 10,
+      "ageDays": 23,
       "staleUnverified": true
     },
     "river-live-gpu-resident": {
-      "ageDays": 10
+      "ageDays": 23
     },
     "river-live-smooth-pictures": {
-      "ageDays": 10
+      "ageDays": 23
     },
     "water-campaign-one-water": {
-      "ageDays": 36,
+      "ageDays": 49,
       "staleUnverified": true
     },
     "shared-button-migration": {
-      "ageDays": 10
+      "ageDays": 23
     },
     "character-generator-v2": {
-      "ageDays": 28,
+      "ageDays": 41,
       "staleUnverified": true
     }
   }

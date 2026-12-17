@@ -55,6 +55,18 @@ describe('worldGpuSky (step 3)', () => {
 });
 
 describe('terrainSurfaceNoiseNode (step 4)', () => {
+  it.each([false, true])('shares the shader graph while keeping tile maps independent (flat=%s)', flatShading => {
+    const first = makeTerrainSurfaceNoiseNodeMaterial({ map: new THREE.Texture(), flatShading });
+    const second = makeTerrainSurfaceNoiseNodeMaterial({ map: new THREE.Texture(), flatShading });
+    expect(first).not.toBe(second);
+    expect(first.map).not.toBe(second.map);
+    expect(first.customProgramCacheKey()).toBe(second.customProgramCacheKey());
+    expect(first.colorNode === second.colorNode).toBe(true);
+    first.dispose();
+    expect(second.map?.isTexture).toBe(true);
+    second.dispose();
+  });
+
   it('builds the tint graph from the WebGL octave table', () => {
     expect(TERRAIN_NOISE_OCTAVES.length).toBe(4);
     const tint = terrainSurfaceNoiseTint(vec2(1.0, 2.0));

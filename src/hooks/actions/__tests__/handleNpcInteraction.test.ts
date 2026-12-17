@@ -315,6 +315,21 @@ describe('handleTalk quest handoff', () => {
     vi.clearAllMocks();
   });
 
+  it('does not record a static NPC meeting when required memory is missing', async () => {
+    await handleTalk({
+      action: { type: 'talk', payload: { targetNpcId: 'villager_generic' } } as Action,
+      gameState: { ...mockGameState, metNpcIds: [], npcMemory: {} },
+      dispatch: mockDispatch as unknown as Dispatch<AppAction>,
+      addMessage: mockAddMessage,
+      addGeminiLog: mockAddGeminiLog,
+      playPcmAudio: mockPlayPcmAudio,
+      playerContext: 'Test adventurer',
+      generalActionContext: 'Testing missing memory',
+    });
+    expect(mockAddMessage).toHaveBeenCalledWith('Error: Could not retrieve memory for Villager.', 'system');
+    expect(mockDispatch).not.toHaveBeenCalled();
+  });
+
   it('accepts a source-backed quest when an NPC dialogue outcome carries a minimal quest offer', async () => {
     // The offer carries only the quest id. The handler should resolve the full
     // legacy quest payload from the existing quest registry before dispatching.
@@ -345,6 +360,42 @@ describe('handleTalk quest handoff', () => {
       giverId: 'tilda_herbalist',
     });
     expect(mockDispatch.mock.calls.some(([dispatched]) => dispatched.type === 'START_DIALOGUE_SESSION')).toBe(true);
+  });
+
+  it('accepts a source-backed quest offer when talking to a generated (town/situation) NPC', async () => {
+    const stateWithGenerated = {
+      ...mockGameState,
+      metNpcIds: [],
+      generatedNpcs: {
+        stranger_1: { id: 'stranger_1', name: 'Hooded Stranger', role: 'civilian' },
+      },
+    } as unknown as GameState;
+
+    const action: Action = {
+      type: 'talk',
+      payload: {
+        targetNpcId: 'stranger_1',
+        questOffer: { questId: 'herbalist_supplies' },
+      },
+    } as Action;
+
+    await handleTalk({
+      action,
+      gameState: stateWithGenerated,
+      dispatch: mockDispatch as unknown as Dispatch<AppAction>,
+      addMessage: mockAddMessage,
+      addGeminiLog: mockAddGeminiLog,
+      playPcmAudio: mockPlayPcmAudio,
+      playerContext: 'Test adventurer',
+      generalActionContext: 'Testing generated NPC quest handoff',
+    });
+
+    expect(findDispatched(mockDispatch as unknown as DispatchMock, 'START_DIALOGUE_SESSION')).toBeDefined();
+    expect(findDispatched(mockDispatch as unknown as DispatchMock, 'ACCEPT_QUEST')).toBeDefined();
+    expect(dispatchedPayload(mockDispatch as unknown as DispatchMock, 'ACCEPT_QUEST')).toMatchObject({
+      id: 'herbalist_supplies',
+      title: "Herbalist's Helper",
+    });
   });
 
   it('routes a generated (situation/town) NPC to a dialogue session instead of rejecting it', async () => {

@@ -1,7 +1,7 @@
-import {describe,it,expect} from 'vitest';
+import {describe,it,expect,vi} from 'vitest';
 import type {GroundWorld} from '../../../systems/worldforge/bridge/groundChunkLoader';
 import type {BusinessMarketVisit} from '../../../types/business';
-import {marketIntermediateOccupied,residentMarketDetourSteps} from '../residentMarketDetour';
+import {marketDetourCrowdForReplan,marketIntermediateOccupied,residentMarketDetourSteps} from '../residentMarketDetour';
 import {advanceResidentInteriorRoute,type ResidentInteriorRouteState} from '../residentInteriorMotion';
 import {actorSpaceOverlaps,type ActorBody} from '../actorPersonalSpace';
 import type {InteriorRouteQuery} from '../groundInteriorRoute';
@@ -83,4 +83,22 @@ describe('occupied intermediate market route',()=>{
     expect(drain(residentMarketDetourSteps(f.ground,f.visit,f.from,f.key,f.body,f.bodies,f.query,{})).kind).toBe('refused');
     expect(f.bodies).toEqual(before);
   });
+});
+
+
+it('only reads live crowd when starting or retrying a finished market detour',()=>{
+  const {bodies}=fixture();
+  const read=vi.spyOn(bodies,Symbol.iterator);
+  const crowd=marketDetourCrowdForReplan(bodies)!;
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(marketDetourCrowdForReplan(bodies,{done:false,crowd})).toBeUndefined();
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(marketDetourCrowdForReplan(bodies,{done:true,crowd})).toBeUndefined();
+  expect(read).toHaveBeenCalledTimes(2);
+  const child=bodies.get('actual-child')!;
+  bodies.set('actual-child',{...child,xM:child.xM+.1});
+  expect(marketDetourCrowdForReplan(bodies,{done:false,crowd})).toBeUndefined();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(marketDetourCrowdForReplan(bodies,{done:true,crowd})).not.toBe(crowd);
+  expect(read).toHaveBeenCalledTimes(3);
 });

@@ -27,10 +27,16 @@ import type { LocalArtifact, RegionArtifact } from '../worldforge/artifacts';
 import { inspectGroundWater } from '../worldforge/bridge/groundWaterSurfaceQuery';
 import { normalizeDungeonExplorationPosition } from '../worldforge/dungeon/world/dungeonLifecycle';
 import {projectSurfaceHostileOutcomes, surfaceHostileSourceScope, SURFACE_HOSTILE_CONTACT_RADIUS_M} from '../combat/worldScenario/surfaceHostileContinuity';
+import { getLongRestDurationSeconds } from './restTiming';
 
 export const LODGING_COST_PER_MEMBER_GP = 0.5;
 export const LODGING_DURATION_MS = 24 * 3600000;
 export const LONG_REST_DURATION_MS = 8 * 3600000;
+
+/** Paid nights use the same party rest length as the confirmation and clock. */
+function partyLongRestDurationMs(state: Pick<GameState, 'party'>): number {
+  return getLongRestDurationSeconds(state.party) * 1000;
+}
 
 export function guestBedsForVisit(visit: TownBuildingVisit): GuestBedReference[] {
   if (visit.plan.type !== 'inn' && visit.plan.type !== 'tavern') return [];
@@ -143,7 +149,8 @@ export function lodgingRestError(state: GameState, admission: LodgingRestAdmissi
   const stay = state.lodgingReservations?.find(candidate => candidate.id === admission.reservationId);
   if (!stay || stay.usedAt) return 'This reservation is missing or has already been used.';
   const now = new Date(state.gameTime).getTime();
-  if (!Number.isFinite(now) || !Number.isFinite(Date.parse(stay.expiresAt)) || Date.parse(stay.expiresAt) < now + LONG_REST_DURATION_MS) return 'There is not enough time left in this reservation for an eight-hour rest.';
+  const restMs = partyLongRestDurationMs(state);
+  if (!Number.isFinite(now) || !Number.isFinite(Date.parse(stay.expiresAt)) || Date.parse(stay.expiresAt) < now + restMs) return `There is not enough time left in this reservation for a ${restMs / 3600000}-hour rest.`;
   if (stay.worldSeed !== state.worldSeed || stay.locationId !== state.currentLocationId
     || stay.cellId !== state.playerCell?.cellId || !sameParty(state, stay.partyIds)) return 'The reservation belongs to another place or party.';
   if (!stay.beds.some(bed => bed.level === admission.bed.level && bed.index === admission.bed.index && bed.roomId === admission.bed.roomId)) return 'This bed is not included in the reservation.';
@@ -158,7 +165,7 @@ export function lodgingRestError(state: GameState, admission: LodgingRestAdmissi
 export function consumeLodgingRest(state: GameState, admission: LodgingRestAdmission): Partial<GameState> {
   if (lodgingRestError(state, admission)) return {};
   return { lodgingReservations: state.lodgingReservations!.map(stay => stay.id === admission.reservationId
-    ? { ...stay, usedAt: new Date(new Date(state.gameTime).getTime() + LONG_REST_DURATION_MS).toISOString() } : stay) };
+    ? { ...stay, usedAt: new Date(new Date(state.gameTime).getTime() + partyLongRestDurationMs(state)).toISOString() } : stay) };
 }
 
 /** The saved native address reconstructs the same plots used by Town Plan.

@@ -433,8 +433,8 @@ const TradePage: React.FC<{
                         </span>
                         <div className="min-w-0">
                             <p className="truncate font-cinzel text-sm text-amber-100">{route.name}</p>
-                            <p className="truncate text-xs text-stone-500">
-                                {route.goods.join(', ')} · profit {route.profitability}% · risk {(route.riskLevel * 100).toFixed(0)}%
+                            <p className="break-words text-xs text-stone-500">
+                                {route.goods.join(', ')} · Base profitability score: {route.profitability}/100 · risk {(route.riskLevel * 100).toFixed(0)}%
                             </p>
                         </div>
                     </div>

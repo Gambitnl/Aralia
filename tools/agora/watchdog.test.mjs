@@ -1100,7 +1100,9 @@ test('native queue: a human post during an inflight wake survives the AWAKE and 
   const h = await queueHarness("console.log('Queued message q-7 for thread thread-q.')");
   try {
     h.session([started('base', 'composer', 't0'), completed('base', 't1')]);
-    const first = await h.post('/messages', { channel: 'command', body: 'peer wake' }, h.human.token);
+    const peer = await h.post('/agents/register', { handle: 'orch.peer', role: 'orchestrator', sessionId: 'fixture-peer', model: 'test-model', petSlug: 'cyberman' });
+    assert.ok(peer.token, JSON.stringify(peer));
+    const first = await h.post('/messages', { to: h.targetAgent.agentId, body: 'peer wake' }, peer.token);
     const launched = await runCycle(h.options);
     assert.equal(launched[0].outcome, 'launched');
     assert.deepEqual(launched[0].seqs, [first.message.seq]);
@@ -1115,7 +1117,7 @@ test('native queue: a human post during an inflight wake survives the AWAKE and 
     assert.ok(held[0].seqs.includes(second.message.seq), 'the AWAKE must not erase the later human wake');
     assert.equal(h.audit().filter((entry) => entry.outcome === 'launched').length, 1);
 
-    const marker = queueMarkers([{ seq: first.message.seq, from: h.human.agentId }])[0];
+    const marker = queueMarkers([{ seq: first.message.seq, from: peer.agentId }])[0];
     h.session([started('base', 'composer', 't0'), completed('base', 't1'),
       started('woken', 'queue', 't2'), userText(`Agora wake for q. ${marker}`, 't2'), completed('woken', 't3')]);
     const done = await runCycle(h.options);
@@ -1128,7 +1130,17 @@ test('native queue: a human post during an inflight wake survives the AWAKE and 
     assert.ok(relaunch, `expected a launch for ${second.message.seq}; got ${JSON.stringify(next)}`);
     assert.deepEqual(relaunch.seqs, [second.message.seq]);
     assert.equal(relaunch.baselineTurnId, 'woken');
-    await h.waitFor(() => h.readState().inflight?.queueOutcome === 'queued');
+    assert.ok(await h.waitFor(() => h.readState().inflight?.queueOutcome === 'queued'));
+    const secondMarker = queueMarkers([{ seq: second.message.seq, from: h.human.agentId }])[0];
+    h.session([started('base', 'composer', 't0'), completed('base', 't1'),
+      started('woken', 'queue', 't2'), userText('Agora wake for q. ' + marker, 't2'), completed('woken', 't3'),
+      started('woken-human', 'queue', 't4'), userText('Agora wake for q. ' + secondMarker, 't4'), completed('woken-human', 't5')]);
+    const humanDone = await runCycle(h.options);
+    assert.equal(humanDone[0].outcome, 'app-turn-completed');
+    assert.deepEqual(humanDone[0].seqs, [second.message.seq]);
+    await runCycle(h.options);
+    assert.deepEqual(h.audit().filter(entry => entry.outcome === 'launched').map(entry => entry.seqs),
+      [[first.message.seq], [second.message.seq]], 'each wake is delivered exactly once');
   } finally {
     await h.close();
   }

@@ -1,20 +1,22 @@
 # Audio
 
-Verified: 2026-11-07
+Verified: 2026-12-17
 
 ## Current state
 
-`src/hooks/useAudio.ts` plays text-to-speech PCM audio. It stores speech volume, ambient volume, and mute settings in `aralia_audio_settings`. The ambient volume defaults to 0.35 for older saved settings. No ambient loop assets are installed yet. The new ambient player is not mounted in the game.
+`src/hooks/useAudio.ts` plays text-to-speech PCM audio and keeps only the newest valid speech clip playing. It stores speech volume, ambient volume, and mute settings in `aralia_audio_settings`. The ambient volume defaults to 0.35 for older saved settings. No ambient loop `.ogg` files are tracked or installed yet. The ambient player is mounted in the game and shares the App audio settings provider, but its loop loads fail cleanly while the files are absent.
 
 ## Source implementation and checks
 
 `scripts/audio/generateAmbientLoops.py` uses a local MOSS model snapshot. It records exact model and code revisions, fixed seeds, prompts, output hashes, and seam measurements. It joins a three-second tail and head overlap, then rotates the result to keep a continuous wrap. A 30-second generated clip produces a 27-second loop. It normalizes to -23 dB RMS and refuses silent, non-finite, short, or clipping input. Numeric fixtures passed. No model inference or listening review has run.
 
-`src/systems/audio/ambientBiomes.ts` uses the existing biome family catalog. `ambientBus.ts` holds the separate ambient volume bus, lazy decoded buffer cache, 2.5-second fades, input gate, and hidden-tab suspension. It rejects stale loads after travel or disposal and keeps the current loop when the next load fails. The caller must call `unlock()` from a player input. Game wiring and final menu placement remain open.
+`src/systems/audio/ambientBiomes.ts` uses the existing biome family catalog. `ambientBus.ts` holds the separate ambient volume bus, lazy decoded buffer cache, 2.5-second fades, input gate, and hidden-tab suspension. It rejects stale loads after travel or disposal and keeps the current loop when the next load fails. The caller must call `unlock()` from a player input. World wiring is mounted through `WorldAmbientAudio`; approved ambient loop files remain absent.
 
 `src/hooks/useAmbientAudio.ts` owns the bus and its browser input and visibility listeners. It accepts trusted input only, keeps a retry path after a failed load, and releases sources and listeners on unmount. In development it exposes `window.__araliaAmbient`. A loop change logs the requested biome, selected family, and file once.
 
-`WorldAmbientAudio.tsx` reads the existing scene ground and player-foot publications. It samples the biome at the rendered foot and uses cave sound during underground entry. The retained entry biome is a fallback while no ground foot is available. `AudioControlsContext.tsx` shares the App audio hook's settings. `AmbientVolumeControl.tsx` supplies a labeled range control and a shared mute button. These game-facing components are staged; the App provider and world mounts are not connected yet. They must be connected when the approved assets are ready.
+`WorldAmbientAudio.tsx` reads the existing scene ground and player-foot publications. It samples the biome at the rendered foot and uses cave sound during underground entry. The retained entry biome is a fallback while no ground foot is available. `AudioControlsContext.tsx` shares the App audio hook's settings. `AmbientVolumeControl.tsx` supplies a labeled range control and a shared mute button. The App provider (`App.tsx`) and `World3DWrapper` mount are connected. The approved ambient loop files are still absent, so playback fails cleanly and keeps its retry input path.
+
+On 2026-12-17 `src/hooks/useAudio.ts` gained explicit speech playback ownership: `activeSourceRef` stops and detaches the previous `AudioBufferSourceNode` after a replacement starts successfully, `onended` is identity-guarded so a stale ended event cannot clear a newer clip, failed starts detach without disturbing the current clip, and `cleanupAudioContext` stops and detaches owned playback and clears refs before closing. Mute, gain and the async caller contract are unchanged. Ten focused mocked-Web-Audio tests in `src/hooks/__tests__/useAudio.test.tsx` passed, the adjacent `AmbientVolumeControl` and `useAmbientAudio` tests passed (7 tests), and scoped typecheck reported zero in-scope errors (7 pre-existing suppressed errors in 2 imported files). No browser, real playback or listening was performed; browser autoplay behavior remains unverified.
 
 Fifteen focused Vitest tests passed for biome routing, input gating, fades, rapid changes, stale loads, load retry, mute, tab visibility, disposal, and saved settings compatibility. Scoped typecheck passed for the four bus and mapping files and the three hook and settings files, with zero errors and zero suppressed errors. One scoped dependency header pass updated only the four changed source modules. Final integrated checks remain open.
 

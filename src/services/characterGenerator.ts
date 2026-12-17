@@ -1,11 +1,18 @@
+/**
+ * @file src/services/characterGenerator.ts
+ * Service for generating full PlayerCharacter objects from simplified configurations.
+ * This allows the AI (or other systems) to create valid characters without going through
+ * the UI wizard, while ensuring all derived stats (HP, AC, Speed, etc.) are calculated correctly.
+ */
+
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 27/02/2026, 09:28:52
- * Dependents: CompanionGenerator.ts, GameGuideModal.tsx
- * Imports: 5 files
+ * Last Sync: 17/12/2026, 11:05:47
+ * Dependents: components/ui/GameGuideModal.tsx, services/CompanionGenerator.ts
+ * Imports: 6 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -14,17 +21,12 @@
  */
 // @dependencies-end
 
-/**
- * @file src/services/characterGenerator.ts
- * Service for generating full PlayerCharacter objects from simplified configurations.
- * This allows the AI (or other systems) to create valid characters without going through
- * the UI wizard, while ensuring all derived stats (HP, AC, Speed, etc.) are calculated correctly.
- */
 import { PlayerCharacter, AbilityScores, SpellbookData, SpellSlots, LimitedUses, Item, Skill, EquipmentSlotType } from '../types';
 import { RACES_DATA as ALL_RACES_DATA, CLASSES_DATA, WEAPONS_DATA, ITEMS } from '../constants';
 import { SKILLS_DATA } from '../data/skills';
 import { getAbilityModifierValue, calculateArmorClass, buildHitPointDicePools } from '../utils/character';
 import { generateId } from '../utils/core/idGenerator';
+import { ABILITY_SCORE_COST, POINT_BUY_MAX_SCORE, POINT_BUY_MIN_SCORE, POINT_BUY_TOTAL_POINTS } from '../config/characterCreationConfig';
 
 export interface CharacterGenerationConfig {
     name: string;
@@ -35,6 +37,20 @@ export interface CharacterGenerationConfig {
     abilityScores?: AbilityScores;
     // Optional: AI can suggest specific skills, otherwise class defaults picked
     skillIds?: string[];
+}
+
+const ABILITY_NAMES = ['Strength', 'Dexterity', 'Constitution', 'Intelligence', 'Wisdom', 'Charisma'] as const;
+
+/** True only for a complete legal point-buy result (wizard rules). */
+function isLegalPointBuyScores(scores: AbilityScores | undefined): scores is AbilityScores {
+    if (!scores) return false;
+    let cost = 0;
+    for (const ability of ABILITY_NAMES) {
+        const value = scores[ability];
+        if (!Number.isInteger(value) || value < POINT_BUY_MIN_SCORE || value > POINT_BUY_MAX_SCORE) return false;
+        cost += ABILITY_SCORE_COST[value] ?? Number.POSITIVE_INFINITY;
+    }
+    return cost <= POINT_BUY_TOTAL_POINTS;
 }
 
 /**
@@ -58,9 +74,13 @@ export function generateCharacterFromConfig(config: CharacterGenerationConfig): 
     // We assign them based on class recommendations if available, otherwise generic order.
     // RALPH: Intelligence Fallback.
     // If specific stats aren't provided, it uses a heuristic (Class Priorities) to assign the Standard Array intelligently.
+    // Supplied scores (e.g. from an LLM-produced config in GameGuideModal) are
+    // only trusted when they are a legal point-buy result under the wizard's
+    // rules (integers 8..15, total cost <= 27); anything else safely falls
+    // back to the standard array assignment below rather than entering play.
     let baseScores: AbilityScores;
 
-    if (config.abilityScores) {
+    if (isLegalPointBuyScores(config.abilityScores)) {
         baseScores = config.abilityScores;
     } else {
         const priorities = charClass.recommendedPointBuyPriorities || ['Strength', 'Dexterity', 'Constitution', 'Intelligence', 'Wisdom', 'Charisma'];
@@ -96,10 +116,16 @@ export function generateCharacterFromConfig(config: CharacterGenerationConfig): 
     const available = charClass.skillProficienciesAvailable;
 
     if (config.skillIds) {
-        // Validate and map AI suggestions
-        config.skillIds.forEach(id => {
-            if (SKILLS_DATA[id]) selectedSkills.push(SKILLS_DATA[id]);
-        });
+        // Validate AI suggestions against the class: only skills the class
+        // actually grants, deduped, and capped at the class proficiency
+        // count. Shortfalls are topped up from class defaults below.
+        const seen = new Set<string>();
+        for (const id of config.skillIds) {
+            if (selectedSkills.length >= numSkills) break;
+            if (seen.has(id) || !available.includes(id) || !SKILLS_DATA[id]) continue;
+            seen.add(id);
+            selectedSkills.push(SKILLS_DATA[id]);
+        }
     }
 
     // Fill remaining slots with defaults if AI didn't provide enough valid ones

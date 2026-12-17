@@ -31,6 +31,7 @@ import { useGameState } from '../../state/GameContext';
 import {
     attemptCrafting,
     generateCraftingActions,
+    getCraftingOutputUnavailableMessage,
     RecipeCraftability,
     getQualityColor,
     getQualityIcon
@@ -171,6 +172,21 @@ export const AlchemyBenchPanel: React.FC<AlchemyBenchPanelProps> = ({ onClose })
         setIsCrafting(true);
 
         setTimeout(() => {
+            const outputUnavailableMessage = getCraftingOutputUnavailableMessage(selectedRecipe.recipe);
+            if (outputUnavailableMessage) {
+                setCraftingLog(prev => [{
+                    message: outputUnavailableMessage,
+                    quality: 'ruined' as CraftingQuality,
+                    xpGained: 0,
+                    timestamp: new Date()
+                }, ...prev].slice(0, 15));
+
+                setSelectedRecipe(null);
+                setBatchSize(1);
+                setIsCrafting(false);
+                return;
+            }
+
             if (batchSize > 1 && batchInfo && batchInfo.maxCraftable >= batchSize) {
                 // Batch crafting
                 const result = attemptBatchCraft(selectedRecipe.recipe, batchSize, crafterModifier, DEFAULT_BATCH_CONFIG, state.party[0]);

@@ -61,6 +61,7 @@ interface PendingRequest {
   /** Resolution this request was dispatched at (per requested LOD tier). */
   resolution: number;
   resolve: (bundle: ChunkMeshBundle) => void;
+  reject: (err: Error) => void;
 }
 
 type WorkerRequest =
@@ -89,14 +90,19 @@ export function createGroundWorkerChunkLoader(
   const pending = new Map<number, PendingRequest>();
   let groundPort = options.groundPort;
 
-  const client = createWorkerClient<WorkerRequest, { id: number; bundle: ChunkMeshBundle }>({
+  const client = createWorkerClient<WorkerRequest, { id: number; bundle?: ChunkMeshBundle; error?: string }>({
     factory: workerFactory,
-    onMessage: ({ id, bundle }) => {
+    onMessage: ({ id, bundle, error }) => {
       const req = pending.get(id);
-      if (req) {
-        pending.delete(id);
-        req.resolve(bundle);
+      if (!req) return;
+      pending.delete(id);
+      if (error || !bundle) {
+        const message = error || 'Chunk worker returned empty bundle';
+        console.error('[groundChunkWorker] chunk load failed:', req.cx, req.cy, message);
+        req.reject(new Error(message));
+        return;
       }
+      req.resolve(bundle);
     },
     onSpawn: (post) => {
       // The port carries the ground once, to the first worker only.
@@ -113,7 +119,7 @@ export function createGroundWorkerChunkLoader(
   });
 
   const load = ((cx: number, cy: number, lod?: LodTier): Promise<ChunkMeshBundle> =>
-    new Promise<ChunkMeshBundle>((resolve) => {
+    new Promise<ChunkMeshBundle>((resolve, reject) => {
       if (disposed) return;
       // Restart/replay before adding this request so it is sent exactly once.
       client.start();
@@ -121,7 +127,7 @@ export function createGroundWorkerChunkLoader(
       // Honor the requested LOD tier's resolution; fall back to the loader's
       // default resolution when no tier is supplied.
       const reqResolution = lod ? resolutionForLod(lod) : resolution;
-      pending.set(id, { cx, cy, resolution: reqResolution, resolve });
+      pending.set(id, { cx, cy, resolution: reqResolution, resolve, reject });
       client.post({ type: 'load', id, cx, cy, resolution: reqResolution, ...source });
     })) as DisposableChunkLoader;
 

@@ -111,6 +111,74 @@ export function toNotificationDraft(message: CombatMessage): CombatNotificationD
   };
 }
 
+/**
+ * CombatVisualEffectDraft — payload handed to VFX consumers when a rich combat
+ * message declares MessageChannel.VISUAL_EFFECT (CMB-GAP-004/005).
+ */
+export interface CombatVisualEffectDraft {
+  effectId: string;
+  messageId: string;
+  messageType: CombatMessageType;
+  priority: MessagePriority;
+  sourceEntityId?: string;
+  targetEntityId?: string;
+  duration: number;
+}
+
+/**
+ * CombatAudioCueDraft — payload handed to audio consumers when a rich combat
+ * message declares MessageChannel.AUDIO_CUE (CMB-GAP-004/005).
+ */
+export interface CombatAudioCueDraft {
+  soundCue: string;
+  messageId: string;
+  messageType: CombatMessageType;
+  priority: MessagePriority;
+  sourceEntityId?: string;
+  targetEntityId?: string;
+}
+
+/**
+ * toVisualEffectDraft — extracts a VFX dispatch payload from a CombatMessage, or null.
+ *
+ * Returns null if the message does not opt into MessageChannel.VISUAL_EFFECT or carries
+ * no named visualEffect identifier, so consumers can safely ignore ordinary log lines.
+ */
+export function toVisualEffectDraft(message: CombatMessage): CombatVisualEffectDraft | null {
+  if (!message.channels?.includes(MessageChannel.VISUAL_EFFECT)) return null;
+  if (!message.visualEffect) return null;
+
+  return {
+    effectId: message.visualEffect,
+    messageId: message.id,
+    messageType: message.type,
+    priority: message.priority,
+    sourceEntityId: message.sourceEntityId,
+    targetEntityId: message.targetEntityId,
+    duration: message.duration ?? getDuration(message.priority),
+  };
+}
+
+/**
+ * toAudioCueDraft — extracts an audio-cue dispatch payload from a CombatMessage, or null.
+ *
+ * Returns null if the message does not opt into MessageChannel.AUDIO_CUE or carries
+ * no soundCue identifier, matching toNotificationDraft's non-throwing contract.
+ */
+export function toAudioCueDraft(message: CombatMessage): CombatAudioCueDraft | null {
+  if (!message.channels?.includes(MessageChannel.AUDIO_CUE)) return null;
+  if (!message.soundCue) return null;
+
+  return {
+    soundCue: message.soundCue,
+    messageId: message.id,
+    messageType: message.type,
+    priority: message.priority,
+    sourceEntityId: message.sourceEntityId,
+    targetEntityId: message.targetEntityId,
+  };
+}
+
 // Message Creation Functions
 
 export function createDamageMessage(params: {

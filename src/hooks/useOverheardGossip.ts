@@ -50,6 +50,7 @@ import { getGameDay } from '../utils/core';
 import { resolveTownForLocation } from '../systems/worldforge/townsim/chronicleForLocation';
 import { pickOverheardGossip, frameOverheardGossip, townNewsContext } from '../systems/worldforge/townsim/townNews';
 import type { LifeEventKind } from '../systems/worldforge/townsim/types';
+import { isAmbientTownIdleCapped, isDocumentHidden } from './ambientTownThrottle';
 
 // ============================================================================
 // Constants
@@ -98,6 +99,7 @@ export const useOverheardGossip = (
 
   useEffect(() => {
     const overhear = () => {
+      if (isDocumentHidden()) return;
       const state = gameStateRef.current;
       if (state.phase !== GamePhase.PLAYING || !(state.gameTime instanceof Date)
         || !Number.isFinite(state.gameTime.getTime()) || !Number.isSafeInteger(state.worldSeed)) return;
@@ -114,6 +116,10 @@ export const useOverheardGossip = (
       if (!town || town.chronicle.burgId!==town.burgId) return;
 
       const nowGameMs=state.gameTime.getTime(),day=getGameDay(state.gameTime);
+      // Do not drain the town chronicle into the log while the player is idle:
+      // once consecutive ambient town lines hit the cap at this timestamp, stay
+      // quiet until the player acts, time advances, or they enter another town.
+      if (isAmbientTownIdleCapped(state.messages, state.worldSeed, town.burgId, nowGameMs)) return;
       if (pendingRef.current.messages!==state.messages) pendingRef.current={messages:state.messages,heard:new Map()};
       const heardAt=new Map<string,number>();
       const retain=(key:string,at:number)=>{

@@ -148,3 +148,161 @@ it('does not reload when the required tier gets coarser (no downgrade churn)', a
   await streamer.whenSettled();
   expect(requests.filter((k) => k === '0,0').length).toBe(loadsBefore);
 });
+
+
+const deferredChunk = () => {
+  let resolve!: (bundle: ChunkMeshBundle) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<ChunkMeshBundle>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+};
+
+it.each(['old resolves first', 'old rejects first', 'old resolves last', 'disposed'] as const)(
+  'keeps replacement chunk requests isolated: %s',
+  async (order) => {
+    const old = deferredChunk();
+    const replacement = deferredChunk();
+    const retained = fakeBundle(0, 0);
+    const stale = fakeBundle(1, 0);
+    const fresh = fakeBundle(1, 0);
+    const streamer = new ChunkStreamer((cx) => cx === 0 ? Promise.resolve(retained) : old.promise, {
+      loadRadius: 0, unloadRadius: 2, maxConcurrent: 1,
+    });
+    const checkpoint = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    streamer.update(0, 0);
+    await streamer.whenSettled();
+    streamer.update(S, 0);
+    let notifications = 0;
+    streamer.onChange(() => { notifications++; });
+    let settled = false;
+    const completion = streamer.whenSettled().then(() => { settled = true; });
+    streamer.setLoader(() => replacement.promise);
+
+    if (order === 'disposed') {
+      streamer.dispose();
+      old.resolve(stale);
+      replacement.resolve(fresh);
+      await checkpoint();
+      expect(settled).toBe(true);
+      expect(streamer.pendingCount).toBe(0);
+      expect(streamer.getLoaded()).toHaveLength(0);
+      expect(notifications).toBe(0);
+      return;
+    }
+
+    if (order !== 'old resolves last') {
+      if (order === 'old resolves first') old.resolve(stale);
+      else old.reject(new Error('old worker shut down'));
+      await checkpoint();
+      expect(streamer.pendingCount).toBe(1);
+      expect(settled).toBe(false);
+      expect(notifications).toBe(0);
+      expect(streamer.getLoaded()).toHaveLength(1);
+      expect(streamer.getLoaded()[0].bundle).toBe(retained);
+    }
+
+    replacement.resolve(fresh);
+    await completion;
+    if (order === 'old resolves last') {
+      old.resolve(stale);
+      await checkpoint();
+    }
+
+    expect(streamer.pendingCount).toBe(0);
+    expect(notifications).toBe(1);
+    expect(streamer.getLoaded()).toHaveLength(2);
+    expect(streamer.getLoaded().find((chunk) => chunk.cx === 0)?.bundle).toBe(retained);
+    expect(streamer.getLoaded().find((chunk) => chunk.cx === 1)?.bundle).toBe(fresh);
+    streamer.dispose();
+  },
+);
+
+
+it('publishes the built coarse tier, then upgrades once if the camera approached while loading', async () => {
+  const coarseRequest = deferredChunk();
+  const fineRequest = deferredChunk();
+  const coarse = fakeBundle(4, 0);
+  const fine = fakeBundle(4, 0);
+  const requestedTiers: Array<string | undefined> = [];
+  const streamer = new ChunkStreamer((cx, cy, lod) => {
+    if (cx !== 4 || cy !== 0) return Promise.resolve(fakeBundle(cx, cy));
+    requestedTiers.push(lod);
+    return requestedTiers.length === 1 ? coarseRequest.promise : fineRequest.promise;
+  }, { loadRadius: 4, unloadRadius: 6, maxConcurrent: 256 });
+  const selectedChunk = () => streamer.getLoaded().find(({ cx, cy }) => cx === 4 && cy === 0);
+  let settled = false;
+  try {
+    streamer.update(0, 0);
+    expect(requestedTiers).toEqual(['low']);
+    streamer.update(S * 4, 0);
+    expect(requestedTiers).toEqual(['low']); // Do not duplicate the original request in flight.
+    const completion = streamer.whenSettled().then(() => { settled = true; });
+
+    coarseRequest.resolve(coarse);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(selectedChunk()?.bundle).toBe(coarse);
+    expect(selectedChunk()?.lod).toBe('low');
+    expect(requestedTiers).toEqual(['low', 'full']); // No second camera movement needed.
+    expect(settled).toBe(false);
+
+    streamer.update(S * 4, 0);
+    expect(requestedTiers).toEqual(['low', 'full']);
+    fineRequest.resolve(fine);
+    await completion;
+    expect(selectedChunk()?.bundle).toBe(fine);
+    expect(selectedChunk()?.lod).toBe('full');
+  } finally {
+    streamer.dispose();
+  }
+});
+
+it('preserves the built full tier without reloading if the camera retreated while loading', async () => {
+  const held = deferredChunk();
+  const full = fakeBundle(0, 0);
+  const requestedTiers: Array<string | undefined> = [];
+  const streamer = new ChunkStreamer((cx, cy, lod) => {
+    if (cx !== 0 || cy !== 0) return Promise.resolve(fakeBundle(cx, cy));
+    requestedTiers.push(lod);
+    return held.promise;
+  }, { loadRadius: 4, unloadRadius: 6, maxConcurrent: 256 });
+  const selectedChunk = () => streamer.getLoaded().find(({ cx, cy }) => cx === 0 && cy === 0);
+  try {
+    streamer.update(0, 0);
+    streamer.update(S * 4, 0);
+    held.resolve(full);
+    await streamer.whenSettled();
+    expect(selectedChunk()?.bundle).toBe(full);
+    expect(selectedChunk()?.lod).toBe('full');
+    streamer.update(0, 0);
+    await streamer.whenSettled();
+    expect(requestedTiers).toEqual(['full']);
+  } finally {
+    streamer.dispose();
+  }
+});
+
+it('drops a queued finer refresh if the camera retreated before dispatch', async () => {
+  const blocker = deferredChunk();
+  let holdBlocker = false;
+  const requestedTiers: Array<string | undefined> = [];
+  const streamer = new ChunkStreamer((cx, cy, lod) => {
+    if (holdBlocker && cx === 20 && cy === 0) return blocker.promise;
+    if (cx === 4 && cy === 0) requestedTiers.push(lod);
+    return Promise.resolve(fakeBundle(cx, cy));
+  }, { loadRadius: 4, unloadRadius: 30, maxConcurrent: 1 });
+  try {
+    streamer.update(0, 0);
+    await streamer.whenSettled();
+    expect(requestedTiers).toEqual(['low']);
+    holdBlocker = true;
+    streamer.update(S * 20, 0);
+    streamer.update(S * 4, 0);
+    streamer.update(0, 0);
+    blocker.resolve(fakeBundle(20, 0));
+    await streamer.whenSettled();
+    expect(requestedTiers).toEqual(['low']);
+  } finally {
+    streamer.dispose();
+  }
+});

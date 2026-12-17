@@ -490,6 +490,30 @@ describe('channel wiring (CMB-GAP-004/005)', () => {
     expect(toNotificationDraft(message)).toBeNull();
   });
 
+  it.each(['Combat begins! Turn order: Fighter → Goblin', 'Initiative is set for Fighter and Goblin'])(
+    'keeps the typed opening roster in the log and sound, not a notification: %s', (description) => {
+      const entry: CombatLogEntry = {
+        id: 'init-roster', timestamp: 1, type: 'turn_start', message: description,
+        data: { turnOrder: ['fighter', 'goblin'], initiatives: [{ id: 'fighter', initiative: 18 }, { id: 'goblin', initiative: 12 }] },
+      };
+      const message = convertLogEntryToMessage(entry, characters);
+      expect(message.eventClass).toBe(CombatEventClass.COMBAT_ENTER);
+      expect(message.description).toBe(description);
+      expect(message.channels).toEqual([MessageChannel.COMBAT_LOG, MessageChannel.AUDIO_CUE]);
+      expect(message.soundCue).toBe('combat.start');
+      expect(toNotificationDraft(message)).toBeNull();
+      expect(entry.data?.turnOrder).toEqual(['fighter', 'goblin']);
+    },
+  );
+
+  it('does not suppress a separate short combat-enter notice without a roster', () => {
+    const entry: CombatLogEntry = {
+      id: 'combat-notice', timestamp: 1, type: 'turn_start', message: 'Combat begins!',
+      eventClass: CombatEventClass.COMBAT_ENTER,
+    };
+    expect(toNotificationDraft(convertLogEntryToMessage(entry, characters))?.message).toBe(entry.message);
+  });
+
   it('does not raise a toast for a log-only event', () => {
     const roundStart: CombatLogEntry = {
       id: 'round-notify',

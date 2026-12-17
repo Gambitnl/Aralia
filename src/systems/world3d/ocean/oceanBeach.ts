@@ -101,10 +101,13 @@ export async function createOceanBeach(opts: OceanBeachOptions): Promise<OceanBe
   }>((resolve, reject) => {
     worker.onmessage = (e: MessageEvent) => {
       const m = e.data;
-      if (m.type === 'ready') resolve(m);
-      else if (m.type === 'error') reject(new Error(m.message));
+      if (m.type === 'ready') {
+        if (Math.abs(m.dt - BEACH_DT) > 1e-12) reject(new Error('[ocean] The beach worker runs a different step than this module.'));
+        else resolve(m);
+      } else if (m.type === 'error') reject(new Error(m.message));
     };
     worker.onerror = (e) => reject(new Error(`[ocean] The beach worker failed to start: ${e.message}`));
+    worker.onmessageerror = () => reject(new Error('[ocean] The beach worker startup reply could not be read.'));
     // Round 16: the match runs its own swash (BEACH_MATCH_SWASH in oceanBeachMath.ts).
     // Round 20: that swash is derived from the sea and the sand; `matchSwash:
     // 'r16'` asks for round 16's fitted set instead (an A/B switch; the look
@@ -118,8 +121,15 @@ export async function createOceanBeach(opts: OceanBeachOptions): Promise<OceanBe
       ...(opts.wall ? { wall: opts.wall } : {}),
       ...(opts.seaSlope ? { seaSlope: true } : {}),
     });
+  }).catch((error: unknown) => {
+    // No returned beach exists to dispose this worker when initialization fails.
+    worker.onmessage = null;
+    worker.onerror = null;
+    worker.onmessageerror = null;
+    worker.terminate();
+    throw error;
   });
-  if (Math.abs(ready.dt - BEACH_DT) > 1e-12) throw new Error('[ocean] The beach worker runs a different step than this module.');
+  worker.onmessageerror = null;
   const items = ready.items;
   // THE SWASH FOAM TILE, baked in the worker (800 ms of CPU, off the frame).
   const foamTileTex = new THREE.DataTexture(ready.foamTile, SWASH_TILE_N, SWASH_TILE_N, THREE.RGBAFormat, THREE.UnsignedByteType);

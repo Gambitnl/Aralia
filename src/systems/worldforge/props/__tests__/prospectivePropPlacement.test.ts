@@ -8,6 +8,7 @@ import { createFreshPropClearance } from '../freshPropClearance';
 import { createPropGeometriesV1, disposePropGeometriesV1, propShapeV1, propRenderScaleV1 } from '../generators/propRenderRecipeV1';
 import { renderedPropPose } from '@/components/World3D/groundPropGeometry';
 import { propLandConstraint } from '../propLandUse';
+import { verifyRenderedPropSupport } from '../groundPropSupport';
 import * as THREE from 'three';
 
 export const freshGround=()=>({cols:41,rows:41,heights:new Float32Array(41*41),boundsFeet:{x:0,y:0},extentMetersX:40,extentMetersZ:40,
@@ -17,6 +18,33 @@ export const freshProp=(defId='woodpile',xM=20,zM=20):PropInstance=>({defId,xM,z
 const flat=makeFieldSurfaceProbe(()=>0);
 
 describe('first-generation actual-model exterior placement',()=>{
+  it('reseats the actual six logs when a mound penetrates between support vertices',()=>{
+    const ground=freshGround();
+    ground.buildings[0].propParcelM=[{x:9,z:9},{x:30,z:9},{x:30,z:31},{x:9,z:31}];
+    const original:PropInstance={...freshProp('woodpile',11.2,25),rotationRad:.3,variation:{scale:.92,variant:0},
+      affiliation:{kind:'building',id:ground.buildings[0].id}};
+    const surface=makeFieldSurfaceProbe((x,z)=>.5*Math.max(0,1-Math.hypot(x*.3048-original.xM,z*.3048-original.zM)/.75)/.3048);
+    const before=JSON.stringify({ground,original});
+    // A real nearby same-parcel candidate proves the source is recoverable,
+    // so silently discarding the pile is not an acceptable way to pass.
+    const nearby=placeFreshProps(ground,[{...original,zM:26.8}],surface).props[0];
+    expect(nearby).toBeDefined();
+    expect(verifyRenderedPropSupport(nearby,propShapeV1(nearby,{x:0,z:0})!,surface).passed).toBe(true);
+    const first=placeFreshProps(ground,[original],surface);
+    expect(first.props).toHaveLength(1);
+    const placed=first.props[0], hull=freshPropFootprint(placed);
+    const exact=verifyRenderedPropSupport(placed,propShapeV1(placed,{x:0,z:0})!,surface);
+    expect(exact).toMatchObject({passed:true,issues:[]});
+    expect(placed.affiliation).toEqual(original.affiliation);
+    expect(placed.variation).toEqual(original.variation);
+    expect(placed.rotationRad).toBe(original.rotationRad);
+    expect(propLandConstraint(ground,placed).containsHull(hull)).toBe(true);
+    expect(createFreshPropClearance(ground).issuesFor(hull)).toEqual([]);
+    expect(first.report.moved).toBe(1);
+    expect(placeFreshProps(ground,[original],surface)).toEqual(first);
+    expect(JSON.stringify({ground,original})).toBe(before);
+  });
+
   it('moves an indoor pile fully outside a large footprint and keeps the actual entrance clear',()=>{
     const ground=freshGround(),original=freshProp(),before=JSON.stringify({ground,original});
     const a=placeFreshProps(ground,[original],flat),b=placeFreshProps(ground,[original],flat);

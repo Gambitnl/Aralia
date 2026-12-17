@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildStartingLoadout } from '../buildStartingLoadout';
+import { buildStartingLoadout, getStartingKitSummary } from '../buildStartingLoadout';
 import { CLASS_STARTING_EQUIPMENT } from '../../../data/classes/startingEquipment';
 import { ALL_ITEMS } from '../../../data/items/index';
 import { calculateArmorClass } from '../../../utils/character/statUtils';
@@ -107,5 +107,28 @@ describe('buildStartingLoadout', () => {
     const clericChar: PlayerCharacter = { ...dex14, class: { id: 'cleric' } as PlayerCharacter['class'], equippedItems: cleric.equippedItems } as PlayerCharacter;
     // Chain shirt 13 + Dex(+2, cap 2) + shield +2 = 17.
     expect(calculateArmorClass(clericChar)).toBe(17);
+  });
+
+  it('equips class boots, belt, and cloak accessories across all 13 classes without altering AC or gold', () => {
+    const classIds = Object.keys(CLASS_STARTING_EQUIPMENT);
+    expect(classIds).toHaveLength(13);
+
+    for (const classId of classIds) {
+      const pkg = CLASS_STARTING_EQUIPMENT[classId];
+      const loadout = buildStartingLoadout({ classId });
+      expect(loadout.equippedItems.MainHand, `${classId} MainHand`).toBeDefined();
+      expect(loadout.equippedItems.Feet, `${classId} Feet`).toBeDefined();
+      expect(loadout.equippedItems.Belt, `${classId} Belt`).toBeDefined();
+      expect(loadout.gold).toBe(pkg.gold);
+
+      const summary = getStartingKitSummary(classId);
+      expect(summary.gold).toBe(pkg.gold);
+      expect(summary.equipped.length).toBeGreaterThanOrEqual(3);
+      expect(summary.carried.length).toBeGreaterThanOrEqual(1);
+    }
+
+    const wizard = buildStartingLoadout({ classId: 'wizard' });
+    expect(wizard.equippedItems.Cloak?.id).toBe('travelers_cloak');
+    expect(wizard.equippedItems.Feet?.id).toBe('soft_boots');
   });
 });

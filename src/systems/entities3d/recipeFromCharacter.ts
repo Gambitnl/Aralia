@@ -134,6 +134,15 @@ export function gearFromEquippedItems(
 /** Build the recipe for a real character. Seed defaults to the character id. */
 export function recipeFromCharacter(pc: PlayerCharacter, seed?: string): EntityRecipe {
   const gear = gearFromEquippedItems(pc.equippedItems);
+  const explicitSex =
+    pc.appearance?.sex ??
+    (pc as { sex?: 'male' | 'female' }).sex ??
+    (pc.visuals?.gender === 'Female' ? 'female' : pc.visuals?.gender === 'Male' ? 'male' : undefined);
+  const appearance =
+    pc.appearance || explicitSex
+      ? { ...(pc.appearance ?? {}), ...(explicitSex ? { sex: explicitSex } : {}) }
+      : undefined;
+
   return {
     kind: 'humanoid',
     raceId: pc.race.id,
@@ -142,9 +151,10 @@ export function recipeFromCharacter(pc: PlayerCharacter, seed?: string): EntityR
     // Empty hands are a real equipment choice. Omitting this override would
     // restore the class kit, so a stowed staff could still block a low doorway.
     gearOverride: gear,
+    equippedItems: pc.equippedItems,
     // race appearance customizer (2026-11-05): the player's chosen look rides
     // the recipe; an older save without one renders exactly as before
-    ...(pc.appearance ? { appearance: pc.appearance } : {}),
+    ...(appearance ? { appearance } : {}),
   };
 }
 
@@ -159,5 +169,6 @@ export function recipeFromRichNpc(npc: RichNPC, authoredRaceId?: string): Entity
     classId: npc.biography.classId,
     seed: `npc:${npc.id}`,
     ...(gear.length > 0 ? { gearOverride: gear } : {}),
+    ...(npc.equippedItems ? { equippedItems: npc.equippedItems } : {}),
   };
 }

@@ -33,6 +33,27 @@ function actorBox(point:ActorPoint,body:ActorBody):Box|null {
   return {cx:point.xM+x*c+z*s,cz:point.zM-x*s+z*c,axes:[[c,-s],[s,c]],half:[(f.maxXM-f.minXM)/2,(f.maxZM-f.minZM)/2],margin:Math.max(0,body.marginM??0)};
 }
 function boxExtent(box:Box,x:number,z:number):number {return box.half[0]*Math.abs(box.axes[0][0]*x+box.axes[0][1]*z)+box.half[1]*Math.abs(box.axes[1][0]*x+box.axes[1][1]*z)+box.margin;}
+/** Upper bound around the feet for both legacy circles and measured boxes;
+ * includes off-center equipment and the real courtesy/clearance margin. */
+function actorReachBound(body:ActorBody):number {
+  const {footprint:f,radiusM}=body, margin=body.marginM??0;
+  if(!Number.isFinite(radiusM)||!Number.isFinite(margin))return Infinity;
+  const extent=f?Math.max(Math.abs(f.minXM),Math.abs(f.maxXM))+Math.max(Math.abs(f.minZM),Math.abs(f.maxZM)):0;
+  return Number.isFinite(extent)?Math.max(0,radiusM,extent)+Math.max(0,margin):Infinity;
+}
+/** Reject only when the entire swept segment lies well outside a necessary
+ * overlap envelope. If both orthogonal axes of the moving box could overlap,
+ * neither world-axis delta can exceed sqrt(2) times the summed reach. Using
+ * twice that summed reach plus numerical slack is deliberately looser. */
+function outsideActorSweep(from:ActorPoint,to:ActorPoint,reach:number,other:ActorBody):boolean {
+  const {xM:x,zM:z}=other;
+  const slack=1e-8+32*Number.EPSILON*Math.max(1,Math.abs(from.xM),Math.abs(from.zM),Math.abs(to.xM),Math.abs(to.zM),Math.abs(x),Math.abs(z));
+  const limit=2*(reach+actorReachBound(other))+slack;
+  if(!Number.isFinite(limit))return false;
+  return x-Math.max(from.xM,to.xM)>limit||Math.min(from.xM,to.xM)-x>limit
+    ||z-Math.max(from.zM,to.zM)>limit||Math.min(from.zM,to.zM)-z>limit;
+}
+
 function actorContact(point:ActorPoint,body:ActorBody,other:ActorBody) {
   const a=actorBox(point,body),b=actorBox(other,other);
   if(a&&b){
@@ -213,8 +234,9 @@ export function clipActorStep(from:ActorPoint,to:ActorPoint,key:string,body:Acto
   const dx=to.xM-from.xM,dz=to.zM-from.zM,a=dx*dx+dz*dz;
   if(a<1e-12)return {...to,blocked:false};
   let fraction=1;
+  const reach=actorReachBound(body);
   for(const [id,other] of space){
-    if(id===key||!sharesHeight(from,body.heightM,other))continue;
+    if(id===key||!sharesHeight(from,body.heightM,other)||outsideActorSweep(from,to,reach,other))continue;
     const boxSweep=sweepActorBoxes(from,to,body,other);
     if(boxSweep){
       if(boxSweep.inside){if(dx*boxSweep.nx+dz*boxSweep.nz < -1e-9)fraction=0;continue;}
@@ -236,7 +258,8 @@ export function clipActorStep(from:ActorPoint,to:ActorPoint,key:string,body:Acto
 }
 function overlapScore(point:ActorPoint,key:string,body:ActorBody,space:ActorSpace):number {
   let score=0;
-  for(const [id,other] of space)if(id!==key&&sharesHeight(point,body.heightM,other)){
+  const reach=actorReachBound(body);
+  for(const [id,other] of space)if(id!==key&&sharesHeight(point,body.heightM,other)&&!outsideActorSweep(point,point,reach,other)){
     const {depth}=actorContact(point,body,other);
     score+=depth*depth;
   }

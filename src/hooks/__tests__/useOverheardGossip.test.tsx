@@ -119,4 +119,50 @@ describe('saved overheard gossip',()=>{
   tick(3);
   expect(published(d).map(m=>(m.metadata!.townGossip as {eventId:number}).eventId)).toEqual([102,103,101]);
  });
+
+ it('stops stacking gossip after 2 consecutive ambient lines while idle, then resumes after player activity or time advance',()=>{
+  fixture.town=town([
+   {...event,id:201,day:5,kind:'came_of_age',summary:'A came of age.'},
+   {...event,id:202,day:4,kind:'birth',summary:'B was born.'},
+   {...event,id:203,day:3,kind:'festival',summary:'C festival.'},
+   {...event,id:204,day:2,kind:'courtship',summary:'D courted E.'},
+  ]);
+  const d=vi.fn();
+  const s0=state();
+  const {rerender}=renderHook(({value})=>useOverheardGossip(value,d),{initialProps:{value:s0}});
+
+  // First two ticks commit two ambient gossip lines into state.messages.
+  tick();
+  rerender({value:{...s0,messages:published(d)}});
+  tick();
+  rerender({value:{...s0,messages:published(d)}});
+  expect(published(d)).toHaveLength(2);
+
+  // Subsequent idle ticks at the same gameTime must stay silent instead of draining the chronicle.
+  tick(10);
+  expect(published(d)).toHaveLength(2);
+
+  // A player/system message resets the trailing ambient streak and allows fresh gossip again.
+  const playerAct:GameMessage={id:999,sender:'player',text:'Look around the square.',timestamp:new Date()};
+  rerender({value:{...s0,messages:[...published(d),playerAct]}});
+  tick();
+  expect(published(d)).toHaveLength(3);
+
+  // Advancing gameTime also resets the idle cap even without a player message.
+  rerender({value:{...s0,messages:[...published(d)],gameTime:new Date('0351-01-05T13:00:00Z')}});
+  tick();
+  expect(published(d)).toHaveLength(4);
+ });
+
+ it('pauses overheard gossip while the browser tab is hidden',()=>{
+  const hiddenSpy=vi.spyOn(document,'hidden','get').mockReturnValue(true);
+  try {
+   const d=vi.fn();
+   renderHook(()=>useOverheardGossip(state(),d));
+   tick(5);
+   expect(d).not.toHaveBeenCalled();
+  } finally {
+   hiddenSpy.mockRestore();
+  }
+ });
 });

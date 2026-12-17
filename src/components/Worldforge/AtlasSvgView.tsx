@@ -1314,6 +1314,7 @@ const AtlasSvgView: React.FC<AtlasSvgViewProps> = ({ atlas, width = 960, height 
           visible={visible}
           softenActive={softenStdDev > 0}
           deferDecorativeGlyphs={preparedModel != null}
+          revealPaused={projection !== 'map'}
           onInspectPoi={inspectPoi}
         />
         {/* Provisioning rings — glowing contour of how far current supplies reach.

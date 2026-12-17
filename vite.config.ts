@@ -102,9 +102,11 @@ import {
 } from './scripts/vite-plugins/miscManagers';
 
 import { addProxyDiagnostics } from './scripts/vite-plugins/localServiceProxy';
+import { verificationSourceEpoch, VERIFICATION_SOURCE_EPOCH_PATH } from './scripts/vite-plugins/verificationSourceEpoch';
 import {
   isVerificationNoWatchServer,
   selectMainAppWatchOptions,
+  selectVerificationCacheDir,
   VERIFICATION_NO_WATCH_PORT,
 } from './scripts/vite-plugins/verificationServerMode';
 
@@ -243,6 +245,8 @@ export default defineConfig(async ({ mode, command }) => {
     : isPlanmapOnlyDev ? planmapOnlyPlugins
     : mainPlugins;
 
+  if (isVerificationNoWatchDev) plugins.push(verificationSourceEpoch());
+
   // Install only the thin message hook before the React module graph can cache
   // scheduler callbacks. Production HTML and the lazy renderer boundary stay intact.
   if (isDevServer) plugins.push(motionBricksSidecarManager());
@@ -327,6 +331,7 @@ export default defineConfig(async ({ mode, command }) => {
       // the document and `/@vite/client` responses required by screenshot tooling.
       console.info('[dev] Mode: verification-only (main app without filesystem watching or HMR updates).');
       console.info(`[dev] Verification server port: ${VERIFICATION_NO_WATCH_PORT}`);
+      console.info('[dev] Before verification actions, check /Aralia/' + VERIFICATION_SOURCE_EPOCH_PATH + ' for changed observed source.');
     } else {
       console.info('[dev] Mode: main-app (roadmap APIs and roadmap watch paths are disabled).');
       console.info('[dev] Proxy routes:');
@@ -344,6 +349,7 @@ export default defineConfig(async ({ mode, command }) => {
 
   return {
     base: '/Aralia/',
+    cacheDir: selectVerificationCacheDir({ command, mode }),
     server: {
       port,
       // Specialist servers fail rather than drifting onto another lane's port.

@@ -20,6 +20,23 @@
  * work. Colors are baked here (biome-band + water + absolute-feet snow line)
  * so the render component stays dumb.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 13/12/2026, 17:21:30
+ * Dependents: components/World3D/FarShells.tsx, systems/worldforge/bridge/groundChunkLoader.ts
+ * Imports: 3 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import type { LocalArtifact, RegionArtifact } from "../artifacts";
 import { elevationCurveFt } from "../local/generateLocal";
 import {
@@ -48,7 +65,7 @@ export interface FarShellGrid {
   colors: Float32Array;
   /**
    * Window-relative metre rect the shell must NOT cover, or null for a shell
-   * that is drawn whole (the horizon ring).
+   * that is drawn whole.
    *
    * WHY A HOLE (2026-08-24, Remy: "what's all that GREEN bleeding through"):
    * the region shell used to be a full ground surface drawn UNDER the streamed
@@ -352,6 +369,22 @@ export function buildHorizonShell(
     }
   }
   return { cols, rows, originXM, originZM, spacingM, heightsM, colors, holeM: null };
+}
+
+/** A coarse horizon face can span a valley even with its corners lowered.
+ * Omit interior faces only at draw time. Generated shells are fingerprinted
+ * for retained residents, so keep both the source grid and its arrays intact.
+ * The last region samples can fall short of the region's nominal bounds. */
+export function horizonDrawingGrid({ region, horizon }: FarShells): FarShellGrid | null {
+  if (!horizon) return null;
+  return {
+    ...horizon,
+    holeM: {
+      minX: region.originXM, minZ: region.originZM,
+      maxX: region.originXM + (region.cols - 1) * region.spacingM,
+      maxZ: region.originZM + (region.rows - 1) * region.spacingM,
+    },
+  };
 }
 
 /** Assemble both shells. Pure; every input is plain data. */

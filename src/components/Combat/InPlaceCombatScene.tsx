@@ -50,7 +50,9 @@
  */
 // @dependencies-end
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useFrame } from '@react-three/fiber';
+import type { Mesh, Object3D, Scene } from 'three';
 import World3DScene from '../World3D/World3DScene';
 import InPlaceCombatLayer, { type InPlaceToken } from '../World3D/combat/InPlaceCombatLayer';
 import type { CameraFrameRequest } from '../World3D/FreeRoamCameraController';
@@ -74,6 +76,165 @@ import { BTN_CHIP } from '../../styles/buttonStyles';
 import { canAffordActionCost } from '../../utils/combat/actionEconomyUtils';
 import { useCombatValidation } from '../../hooks/combat/useCombatValidation';
 import { useTargetValidator } from '../../hooks/combat/useTargetValidator';
+
+
+const READINESS_TRACE_KEY = 'combatReadyTrace';
+const READINESS_TRACE_PREFIX = 'aralia:combat-readiness:';
+let readinessTraceGeneration = 0;
+let readinessTraceMarks = 0;
+
+function useBattlefieldReadinessTrace(
+  owner: unknown,
+  hasChunks: boolean,
+  terrainMounted: boolean,
+  ready: boolean,
+) {
+
+  const active = useRef<{ generation: number; last: string } | null>(null);
+  const stages = useMemo(() => {
+    if (!import.meta.env.DEV || !owner || typeof window.performance.mark !== 'function'
+      || new URLSearchParams(window.location.search).get(READINESS_TRACE_KEY) !== '1') return undefined;
+    let token: typeof active.current = null;
+    let workerTerrain = false, committed = false, firstFrame = false, frameAfterCommit = false;
+    let admissionSubscribed = false, admissionSampled = false, admissionPositive = false, readyDom = false;
+    const mark = (label: string) => {
+      if (!token || token !== active.current || readinessTraceMarks >= 48) return;
+      readinessTraceMarks += 1;
+      window.performance.mark(`${READINESS_TRACE_PREFIX}g${token.generation}:${label}`);
+    };
+    return {
+      start(next: NonNullable<typeof active.current>) {
+        token = next;
+        workerTerrain = committed = firstFrame = frameAfterCommit = false;
+        admissionSubscribed = admissionSampled = admissionPositive = readyDom = false;
+      },
+      observeWorker(loader: ChunkLoader): ChunkLoader {
+        const captured = token;
+        return (...args) => {
+          const result = loader(...args);
+          if (!workerTerrain && captured && captured === active.current) {
+            void result.then(bundle => {
+              if (workerTerrain || captured !== active.current) return;
+              if (bundle.terrain.positions.length < 9 || bundle.terrain.indices.length < 3) return;
+              workerTerrain = true;
+              mark('first-worker-terrain-triangles');
+            }, () => {});
+          }
+          return result; // keep the exact owned promise and rejection semantics
+        };
+      },
+      onCommit(scene: Scene) {
+        if (!token || token !== active.current || committed
+          || !scene.children.some(isMountedBattlefieldMesh)) return;
+        committed = true;
+        mark('first-terrain-commit');
+      },
+
+      onAdmissionSubscribed() {
+        if (admissionSubscribed) return;
+        admissionSubscribed = true;
+        mark('admission-subscriber-mounted');
+      },
+      onAdmissionSample(positive: boolean) {
+        if (admissionSampled) return;
+        admissionSampled = true;
+        mark(positive ? 'first-admission-frame-positive' : 'first-admission-frame-empty');
+      },
+      onAdmissionPositive() {
+        if (admissionPositive) return;
+        admissionPositive = true;
+        mark('admission-positive-enqueued');
+      },
+      onReadyDomCommit() {
+        if (readyDom) return;
+        readyDom = true;
+        mark('ready-dom-committed');
+      },
+      onFrame() {
+        if (!token || token !== active.current) return;
+        if (!firstFrame) { firstFrame = true; mark('first-canvas-frame'); }
+        if (committed && !frameAfterCommit) {
+          frameAfterCommit = true;
+          mark('first-frame-after-terrain-commit');
+        }
+      },
+    };
+  }, [owner]);
+  useEffect(() => {
+    if (!stages) return;
+    const generation = ++readinessTraceGeneration;
+    const trace = { generation, last: '' };
+    active.current = trace;
+    stages.start(trace);
+    return () => {
+      if (active.current !== trace) return;
+      active.current = null;
+      if (readinessTraceMarks < 48) {
+        readinessTraceMarks += 1;
+        window.performance.mark(`${READINESS_TRACE_PREFIX}g${generation}:owner-ended`);
+      }
+    };
+  }, [stages]);
+
+  useEffect(() => {
+    const trace = active.current;
+    if (!trace || readinessTraceMarks >= 48) return;
+    // "Mounted" refers to the current admitted terrain receipt, not a GPU draw.
+    // Passive effect timing is not necessarily the actual DOM commit timing.
+    const state = [
+      hasChunks ? 'loaded-chunks-positive' : 'loaded-chunks-zero',
+      terrainMounted ? 'material-terrain-mounted' : 'material-terrain-unmounted',
+      ready ? 'ready:banner-hidden' : 'pending:banner-visible',
+    ].join(':');
+    if (trace.last === state) return;
+    trace.last = state;
+    readinessTraceMarks += 1;
+    window.performance.mark(`${READINESS_TRACE_PREFIX}g${trace.generation}:${state}`);
+  }, [stages, hasChunks, terrainMounted, ready]);
+  return stages;
+}
+
+
+
+function isMountedBattlefieldMesh(object: Object3D): boolean {
+  if (!object.visible || object.name !== 'world3d:terrain') return false;
+  const mesh = object as Mesh;
+  if (!mesh.isMesh) return false;
+  const vertices = mesh.geometry.getAttribute('position')?.count ?? 0;
+  const elements = mesh.geometry.index?.count ?? vertices;
+  return vertices >= 3 && Math.min(elements, mesh.geometry.drawRange.count) >= 3;
+}
+
+
+// Existing Fiber useFrame subscribes in a layout effect. A following sibling
+// runs this receipt after registration, with no additional frame subscription.
+function ReadinessCommitMark({ onCommit }: { onCommit: () => void }) {
+  React.useLayoutEffect(onCommit, [onCommit]);
+  return null;
+}
+
+// World3DScene mounts real TerrainPiece meshes directly in its own R3F
+// scene. Wait for one nonempty piece there, not a canvas/backend or sky.
+// This is a mounted-terrain receipt, not proof of GPU presentation.
+function MountedBattlefieldTerrain({ onMounted, trace }: {
+  onMounted: () => void;
+  trace?: { onAdmissionSample: (positive: boolean) => void; onAdmissionPositive: () => void };
+}) {
+  const nextProbe = useRef(0);
+  const witnessed = useRef(false);
+  useFrame(({ scene, clock }) => {
+    if (witnessed.current || clock.elapsedTime < nextProbe.current) return;
+    nextProbe.current = clock.elapsedTime + 0.25;
+    const terrainMounted = scene.children.some(isMountedBattlefieldMesh);
+    trace?.onAdmissionSample(terrainMounted);
+    if (terrainMounted) {
+      witnessed.current = true;
+      trace?.onAdmissionPositive();
+      onMounted();
+    }
+  });
+  return null;
+}
 
 export interface InPlaceCombatSceneProps {
   /** The live combat roster (CombatView's `characters` state). */
@@ -233,15 +394,24 @@ const InPlaceCombatScene: React.FC<InPlaceCombatSceneProps> = ({
   // builds its own worker loader from the same ground world (with every ground
   // edit cut so far) and disposes it when the fight ends.
   const [ownLoader, setOwnLoader] = useState<ChunkLoader | null>(null);
+  const [hasChunks, setHasChunks] = useState(false);
+  const [terrainMounted, setTerrainMounted] = useState(false);
+  const battlefieldReady = hasChunks && terrainMounted;
+  const readinessStages = useBattlefieldReadinessTrace(mapData ? scene : null, hasChunks, terrainMounted, battlefieldReady);
+  const onChunkUpdate = useCallback((count: number) => {
+    setHasChunks(count > 0);
+    if (count === 0) setTerrainMounted(false);
+  }, []);
+  const onTerrainMounted = useCallback(() => setTerrainMounted(true), []);
   useEffect(() => {
     if (!scene) return undefined;
     const loader = createGroundWorkerChunkLoader(scene.ground);
-    setOwnLoader(() => loader);
+    setOwnLoader(() => readinessStages?.observeWorker(loader) ?? loader);
     return () => {
       loader.dispose();
       setOwnLoader(null);
     };
-  }, [scene]);
+  }, [scene, readinessStages]);
   // One-shot camera framing on mount (frame the fight). Bumped once.
   const [frameNonce] = useState(1);
   // The ability a ground click will aim. null = a click is a move.
@@ -477,6 +647,8 @@ const InPlaceCombatScene: React.FC<InPlaceCombatSceneProps> = ({
       {ownLoader ? (
       <World3DScene
         loader={ownLoader}
+        onChunkUpdate={onChunkUpdate}
+        terrainCommitTrace={readinessStages}
         timeOfDayHours={worldClockHours}
         agentClock={worldClockHours}
         start={start}
@@ -485,31 +657,38 @@ const InPlaceCombatScene: React.FC<InPlaceCombatSceneProps> = ({
         groundWorld={scene.ground}
         cameraFrameRequest={cameraFrameRequest}
         combatLayer={
+          <>
+          {hasChunks && !battlefieldReady && (
+            <>
+              <MountedBattlefieldTerrain onMounted={onTerrainMounted} trace={readinessStages} />
+              {readinessStages && <ReadinessCommitMark onCommit={readinessStages.onAdmissionSubscribed} />}
+            </>
+          )}
           <InPlaceCombatLayer
             ground={scene.ground}
             sceneOrigin={scene.sceneOrigin}
             tokens={tokens}
-            reachable={reachable}
+            reachable={battlefieldReady ? reachable : null}
             patchDims={mapData.dimensions}
             anchorXM={scene.anchor.playerXM}
             anchorZM={scene.anchor.playerZM}
-            onGroundPick={handleGroundPick}
+            onGroundPick={battlefieldReady ? handleGroundPick : undefined}
             characters={characters}
             activeCharacterId={currentCharacterId}
           />
+          </>
         }
       />
-      ) : (
-        <div className="flex h-full w-full items-center justify-center text-gray-400 text-sm italic">
-          Loading the world around the fight…
-        </div>
-      )}
-      <div className="pointer-events-none absolute left-2 top-2 rounded bg-black/50 px-2 py-1 text-xs text-sky-200">
-        {armedAbility
+      ) : null}
+      <div role={battlefieldReady ? undefined : 'status'} className="pointer-events-none absolute left-2 top-2 rounded bg-black/50 px-2 py-1 text-xs text-sky-200">
+        {!battlefieldReady
+          ? 'Loading local battlefield… 2D available.'
+          : armedAbility
           ? `Aiming ${armedAbility.name} · click a target · Esc to cancel`
           : 'Fighting in place · click the ground to move'}
       </div>
-      {aimableAbilities.length > 0 && (
+      {readinessStages && battlefieldReady && <ReadinessCommitMark onCommit={readinessStages.onReadyDomCommit} />}
+      {battlefieldReady && aimableAbilities.length > 0 && (
         <div
           className="absolute bottom-2 left-1/2 flex max-w-full -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded bg-black/60 px-2 py-1"
           data-testid="fip-ability-bar"

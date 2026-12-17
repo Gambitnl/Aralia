@@ -97,6 +97,11 @@ export function explainSlowFrame(s: PerfSnapshot): SlowFrameExplanation | null {
     investigation.push('React scheduler callback measured; development-only optional React subtree profiling (reload) can separate app, 3D-scene and tracker committed render work. It does not measure commit/effects or explain waiting.');
   }
   const parts = s.cpuParts.filter(p => p.ms >= 0.1).slice(0, 3);
+  const topSpans = s.spans.filter(p => p.ms >= 0.1).slice().sort((a, b) => b.ms - a.ms);
+  const gameplaySpans = topSpans.filter(p => p.name.startsWith('gameplay:') && p.ms >= 0.5).slice(0, 3);
+  for (const sp of gameplaySpans) {
+    contributors.push(`${sp.name}: ${sp.ms.toFixed(1)} ms/frame (gameplay JS; nested in render callback)`);
+  }
   for (const p of parts) contributors.push(`${p.name}: ${p.ms.toFixed(1)} ms/present sample (render part; separate rolling window)`);
   for (const p of a?.sources.slice(0, 3) ?? []) {
     if (p.ms >= 0.1) contributors.push(`${p.name}: ${p.ms.toFixed(1)} ms/frame (exclusive page work)`);
@@ -121,7 +126,7 @@ export function explainSlowFrame(s: PerfSnapshot): SlowFrameExplanation | null {
       : 'Tracker clock totals not yet recorded; zero overhead is not established.');
   }
   const groups = s.renderWork?.groups.slice(0, 3) ?? [];
-  for (const span of s.spans.filter(p=>p.ms>=0.1).slice(0,2)) context.push(`Scene callback ${span.name}: ${span.ms.toFixed(1)} ms/recorded span (nested CPU; separate rolling window)`);
+  for (const span of topSpans.slice(0, 5)) context.push(`Scene callback ${span.name}: ${span.ms.toFixed(1)} ms/recorded span (nested CPU; separate rolling window)`);
   // Helpers have their own complete list below. Repeating the same cost among
   // the top groups made compact mode taller without providing another reading.
   for (const g of groups) if (!isFullScreenGroup(g.name)) context.push(`${g.name}: ${g.ms.toFixed(1)} ms CPU / ${g.calls.toFixed(0)} object submissions/frame`);

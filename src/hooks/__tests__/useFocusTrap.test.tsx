@@ -35,7 +35,7 @@ function TestModal({ isOpen, onClose, restoreFocusTo, hasInputs = true }: TestMo
   if (!isOpen) return null;
 
   return (
-    <div ref={containerRef} tabIndex={-1} data-testid="modal-container">
+    <div ref={containerRef} role="dialog" aria-modal="true" tabIndex={-1} data-testid="modal-container">
       {hasInputs ? (
         <>
           <button data-testid="button-first">First Button</button>
@@ -127,6 +127,15 @@ describe('useFocusTrap', () => {
 
     // Focus should wrap backward to the last element
     expect(document.activeElement).toBe(lastBtn);
+  });
+
+  it.each([false, true])('brings escaped focus back into the blocking dialog (shift=%s)', shiftKey => {
+    render(<><button data-testid="background">Background</button><TestModal isOpen /></>);
+    screen.getByTestId('background').focus();
+    const event = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, cancelable: true });
+    document.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(screen.getByTestId(shiftKey ? 'button-last' : 'button-first'));
   });
 
   it('should call onClose when Escape is pressed', () => {

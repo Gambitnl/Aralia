@@ -9,9 +9,9 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 28/10/2026, 12:04:05
+ * Last Sync: 14/12/2026, 00:29:06
  * Dependents: App.tsx, components/DesignPreview/steps/PreviewEquipment.tsx, components/DesignPreview/steps/PreviewTrade.tsx, components/DesignPreview/steps/scenarioControls/shoveProneScenarioControls.ts, state/appState.ts
- * Imports: 18 files
+ * Imports: 19 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -20,6 +20,7 @@
  */
 // @dependencies-end
 
+import { CURRENT_TERRAIN_REVISION } from '../systems/worldforge/region/terrainRevisions';
 import { GameState, GamePhase, SuspicionLevel, UnderdarkState } from '../types';
 import { DEFAULT_RULES_EDITION } from '../config/rulesEdition';
 import { DEFAULT_ALLOW_SAVE_SCUM, INITIAL_DICE_SAVE_COUNTER } from '../config/saveScum';
@@ -103,7 +104,7 @@ export const initialGameState: GameState = {
     isImageLoading: false,
     error: null,
     worldSeed: Date.now(), // Default seed, will be overwritten on new game
-    worldforgeTerrainRevision: 2, // New worlds record the current terrain source.
+    worldforgeTerrainRevision: CURRENT_TERRAIN_REVISION, // New worlds record the current terrain source.
     isMapVisible: false,
     isLongRestModalVisible: false,
     isShortRestModalVisible: false,
@@ -340,6 +341,9 @@ export const initialGameState: GameState = {
     // Dice Roller Modal State
     isDiceRollerVisible: false,
     isDivineFavorVisible: false,
+    isOrganizationDashboardVisible: false,
+    organizations: {},
+    activeOrganizationId: null,
     visualDiceEnabled: true, // Default to enabled for immersive experience     
 
     banterCooldowns: {},

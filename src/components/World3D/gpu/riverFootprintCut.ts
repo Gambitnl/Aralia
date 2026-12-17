@@ -1,21 +1,31 @@
 /**
  * THE RIVER'S FOOTPRINT CUT (ADR 0009 step 6, slice 10, 2026-10-26).
  *
- * When the live river runs in the game world, the river draws its own bed
- * mesh in its footprint (the solver grid, a turned rectangle), and the
- * world's terrain and static water must not show there: the terrain would
- * z-fight the bed (both are the same drawn heights) and the static ribbons
- * would float over the live water. So the world's node materials DISCARD
- * their fragments inside the footprint. The bed's heights are the world's
- * own at the footprint edge (the same lattice triangles, `riverWorldBed.ts`),
- * so the hole has no gap and no cliff: the bed continues the ground.
- *
- * One cut for the whole world, as module uniforms: the site sets it, every
- * terrain and static-water material reads it. Off (the default) the branch
- * never fires and the materials draw as before.
+ * The terrain owns the entire land surface. The two material passes share
+ * its position and index buffers, using this predicate to choose which
+ * pixels get wet bank shading. Static water yields to the live water there.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * SHARED UTILITY: Multiple systems rely on these exports.
+ *
+ * Last Sync: 13/12/2026, 17:38:41
+ * Dependents: components/World3D/World3DScene.tsx, components/World3D/WorldDeveloperTools.tsx, components/World3D/gpu/roadSurfaceNode.ts, components/World3D/gpu/terrainSurfaceNoiseNode.ts, components/World3D/gpu/waterSurfaceNode.ts, components/World3D/water/riverWorldSite.ts
+ * Imports: 3 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
+import type { Material } from 'three';
 import { DataTexture, FloatType, NearestFilter, RedFormat, Vector2 } from 'three';
-import { Discard, If, abs, clamp, positionWorld, texture, uniform, vec2 } from 'three/tsl';
+import { Discard, If, abs, cameraPosition, clamp, float, min, mix, normalize, positionWorld, pow, smoothstep, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { waterSky } from '../water/waterSkyState';
 import { corridorCenterAt } from '@/systems/world3d/river/riverWorldBed';
 import type { TslNode } from '@/types/tslNode';
 
@@ -63,6 +73,39 @@ corridorCenter.magFilter = NearestFilter;
 corridorCenter.needsUpdate = true;
 
 let active: RiverFootprintCut | null = null;
+type Ends = import('@/systems/world3d/river/riverWorldJoin').RiverEnds;
+let levels: Ends = [null,null];
+const endListeners = new Set<(cut:RiverFootprintCut|null,ends:Ends)=>void>();
+export function subscribeRiverEnds(listener:(cut:RiverFootprintCut|null,ends:Ends)=>void) {
+  endListeners.add(listener);
+  listener(active,levels);
+  return ()=>{endListeners.delete(listener);};
+}
+export function publishRiverEnds(cut:RiverFootprintCut|null,ends:Ends) {
+  if(cut!==active)return;
+  levels=ends;
+  endListeners.forEach(listener=>listener(active,ends));
+}
+
+// Publish the material only when a reach becomes active. Its texture updates
+// do not need React renders. Only chunks touching the reach use both groups.
+const listeners = new Set<() => void>();
+let bank: Material | null = null;
+export function subscribeRiverBank(update: () => void): () => void {
+  listeners.add(update);
+  return () => { listeners.delete(update); };
+}
+
+export function riverBankForChunk(x: number, z: number, size: number): Material | null {
+  if (!active || !bank) return null;
+  const { origin, yaw, x0, x1, z0, z1 } = active;
+  const cos = Math.cos(yaw), sin = Math.sin(yaw);
+  const dx = x + size / 2 - origin.x, dz = z + size / 2 - origin.z;
+  const lx = dx * cos + dz * sin, lz = dz * cos - dx * sin;
+  const radius = (Math.abs(cos) + Math.abs(sin)) * size / 2;
+  return lx + radius < Math.min(x0,x1) || lx - radius > Math.max(x0,x1)
+    || lz + radius < Math.min(z0,z1) || lz - radius > Math.max(z0,z1) ? null : bank;
+}
 
 // The corridor's center line moved to riverWorldBed.ts (agora-257c, 2026-10-29):
 // the river's bed blends to the drawn ground on the same line the cut uses, so
@@ -70,8 +113,11 @@ let active: RiverFootprintCut | null = null;
 export { corridorCenterAt };
 
 /** Set the cut, or clear it with null. */
-export function setRiverFootprintCut(cut: RiverFootprintCut | null): void {
+export function setRiverFootprintCut(cut: RiverFootprintCut | null, material: Material | null = null): void {
   active = cut;
+  publishRiverEnds(cut,[null,null]);
+  bank = material;
+  listeners.forEach(update => update());
   uOn.value = cut ? 1 : 0;
   uCorridorOn.value = cut?.corridor ? 1 : 0;
   if (!cut) return;
@@ -124,19 +170,51 @@ export function riverFootprintDiscard(): void {
   });
 }
 
+// The close pass reflects the scene, while distant water estimates the sky.
+// At a shared cross section both must return the same radiance. Use the
+// horizontal water Fresnel term there, easing back to each shader over 16 m.
+// This operates on shading only. Each pass still owns its side of the cut.
+const horizon = uniform(waterSky.horizon);
+const zenith = uniform(waterSky.zenith);
+export function riverEndShading(color: N, riverLocal: boolean): N {
+  const d: N = (positionWorld as N).xz.sub(uOrigin);
+  const x: N = riverLocal ? positionWorld.x : d.x.mul(uTurn.x).add(d.y.mul(uTurn.y));
+  const z: N = riverLocal ? positionWorld.z : d.y.mul(uTurn.x).sub(d.x.mul(uTurn.y));
+  const span: N = uMax.x.sub(uMin.x).max(0.001);
+  const u: N = clamp(x.sub(uMin.x).div(span), 0, 1);
+  const center: N = texture(corridorCenter, vec2(u, 0.5)).r;
+  const edge: N = min(abs(x.sub(uMin.x)), abs(x.sub(uMax.x)));
+  const lateral: N = abs(z.sub(center));
+  const along: N = float(1).sub(smoothstep(0, 16, edge));
+  const across: N = float(1).sub(smoothstep(uWaterHalf, uWaterHalf.add(2), lateral));
+  const weight: N = along.mul(across).mul(uOn).mul(uCorridorOn);
+  const eye: N = normalize(cameraPosition.sub(positionWorld));
+  const facing: N = clamp(abs(eye.y), 0, 1);
+  const fresnel: N = float(0.02).add(pow(float(1).sub(facing), 5).mul(0.98));
+  const sky: N = mix(horizon, zenith, smoothstep(0, 0.6, facing));
+  const scatter: N = vec3(0.012, 0.02, 0.014).mul(mix(horizon, zenith, 0.5));
+  return mix(color, vec4(scatter.add(sky.mul(fresnel)), 1), weight);
+}
+
 /**
  * Is this fragment's world position the river's: inside the rectangle and, when
  * a corridor is set, within the corridor's half width of the course.
  */
-function riverOwned(): N {
+function riverCoverage() {
   const d: N = (positionWorld as N).xz.sub(uOrigin);
   const lx: N = d.x.mul(uTurn.x).add(d.y.mul(uTurn.y));
   const lz: N = d.x.mul(uTurn.y).negate().add(d.y.mul(uTurn.x));
   const inside: N = lx.greaterThanEqual(uMin.x).and(lx.lessThanEqual(uMax.x)).and(lz.greaterThanEqual(uMin.y)).and(lz.lessThanEqual(uMax.y));
   const u: N = clamp(lx.sub(uMin.x).div(uMax.x.sub(uMin.x)), 0, 1);
   const center: N = texture(corridorCenter, vec2(u, 0.5)).r;
-  const inCorridor: N = uCorridorOn.lessThan(0.5).or(abs(lz.sub(center)).lessThan(uCorridorHalf));
-  return inside.and(inCorridor);
+  const margin: N = uCorridorHalf.sub(abs(lz.sub(center)));
+  const inCorridor: N = uCorridorOn.lessThan(0.5).or(margin.greaterThan(0));
+  const end: N = min(lx.sub(uMin.x), uMax.x.sub(lx));
+  return { owned: inside.and(inCorridor), margin, end };
+}
+
+function riverOwned(): N {
+  return riverCoverage().owned;
 }
 
 /**
@@ -159,12 +237,13 @@ export function riverWaterDiscard(): void {
 }
 
 /**
- * The bed's twin of `riverFootprintDiscard`: discard where the WORLD owns the
- * ground (outside the rectangle, or outside the corridor), so the bed draws only
- * where the world's terrain is cut. Off unless a cut is set.
+ * Bank shading uses the exact complement of the dry terrain pass.
  */
-export function riverBedOutsideDiscard(): void {
-  If(uOn.greaterThan(0.5), () => {
-    If(riverOwned().not(), () => { Discard(); });
-  });
+export function riverBedOutsideDiscard(): N {
+  const { owned, margin, end } = riverCoverage();
+  If(uOn.lessThan(0.5).or(owned.not()), () => { Discard(); });
+  // The cut decides which shader draws a triangle fragment. Its edge has
+  // no physical meaning, so return to the local soil before reaching it.
+  const side: N = smoothstep(0, uCorridorHalf.mul(0.65).max(0.1), margin);
+  return mix(float(1), side.mul(smoothstep(0, 12, end)), uCorridorOn);
 }

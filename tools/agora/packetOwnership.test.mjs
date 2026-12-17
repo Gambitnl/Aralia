@@ -191,8 +191,8 @@ function unchangedFixtureUnions(files) {
 
 test('WF283: existing task member premises cannot bypass the partition gate or grant quoted files', () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-  ensureRepoScratch(root);
-  const dir = fs.mkdtempSync(path.join(root, '.agent/scratch/wf283-task-'));
+  const scratchRoot = ensurePhysicalRepoScratch(root);
+  const dir = fs.mkdtempSync(path.join(scratchRoot, 'wf283-task-'));
   try {
     const file = path.relative(root, path.join(dir, 'vocabulary.ts')).replaceAll('\\', '/');
     const quote = 'export type Cultural = "shrine" | "garden";';
@@ -205,7 +205,7 @@ test('WF283: existing task member premises cannot bypass the partition gate or g
     const good = analyzePacketOwnership(p, [task(value.members)]);
     assert.equal(good.ok, true, formatPacketOwnershipReport(good));
     assert.ok(!formatPacketOwnershipReport(good).includes('unowned ' + file));
-  } finally { assert.equal(path.dirname(dir), path.join(root, '.agent/scratch')); assert.match(path.basename(dir), /^wf283-task-/); fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { assert.equal(path.dirname(dir), scratchRoot); assert.match(path.basename(dir), /^wf283-task-/); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 // Read-only premise checks use private JSON, never rewrite the game corpus.
@@ -953,8 +953,8 @@ test('WF256: conceptual surfaces use current quote evidence and still require al
     fs.writeFileSync(path.join(root, 'detail.ts'), 'export const Detail = () => sharedBonus();\n');
     // Absolute root tokens are normalized by the existing task path checker;
     // citation files remain repository-relative, under ignored disposable proof.
-    ensureRepoScratch(hereRoot(), '.agent/scratch/wfg256');
-    const sourceRoot = fs.mkdtempSync(path.resolve(hereRoot(), '.agent/scratch/wfg256/concept-test-'));
+    const scratchRoot = ensurePhysicalRepoScratch(hereRoot(), '.agent/scratch/wfg256');
+    const sourceRoot = fs.mkdtempSync(path.join(scratchRoot, 'concept-test-'));
     const relative = path.relative(hereRoot(), sourceRoot).replace(/\\/g, '/');
     try {
       fs.copyFileSync(path.join(root, 'skills.ts'), path.join(sourceRoot, 'skills.ts'));
@@ -971,17 +971,28 @@ test('WF256: conceptual surfaces use current quote evidence and still require al
       assert.equal(covered.titleTargets.length, 2); assert.match(formatPacketOwnershipReport(covered), /Skills tab.*skills\.ts/);
       fs.writeFileSync(path.join(sourceRoot, 'detail.ts'), 'export const Detail = () => stale();\n');
       assert.match(formatPacketOwnershipReport(analyzePacketOwnership(plan, [task])), /quoted source is missing/);
-    } finally { assert.ok(sourceRoot.startsWith(path.resolve(hereRoot(), '.agent/scratch/wfg256') + path.sep)); fs.rmSync(sourceRoot, { recursive: true, force: true }); }
+    } finally { assert.ok(sourceRoot.startsWith(scratchRoot + path.sep)); fs.rmSync(sourceRoot, { recursive: true, force: true }); }
   } finally { assert.equal(path.dirname(root), fs.realpathSync(os.tmpdir())); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 function hereRoot() { return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'); }
 
-// GG-664: a fresh clone has no gitignored `.agent/scratch` (nor the nested
-// fixture folder), and mkdtemp does not create parents. Create the disposable
-// in-repo root the guards require so the premise under test is reachable on CI.
-function ensureRepoScratch(repoRoot, relative = '.agent/scratch') {
-  fs.mkdirSync(path.join(repoRoot, relative), { recursive: true });
+// GG-664 & GG-701: a fresh clone has no gitignored `.agent/scratch` (nor the nested
+// fixture folder), and mkdtemp does not create parents. On workstations where
+// `.agent/scratch` is a directory junction outside the checkout, fall back to a
+// physical gitignored directory under `.agent/.test-fixtures` so the citation
+// guard keeps its full realpath containment strength on both CI and workstations.
+function ensurePhysicalRepoScratch(repoRoot, relative = '.agent/scratch') {
+  const target = path.join(repoRoot, relative);
+  fs.mkdirSync(target, { recursive: true });
+  const realRepo = fs.realpathSync(repoRoot);
+  const realTarget = fs.realpathSync(target);
+  const rel = path.relative(realRepo, realTarget);
+  if (!rel.startsWith('..') && !path.isAbsolute(rel)) return target;
+  const suffix = relative.replace(/^\.agent\/scratch\/?/, '');
+  const fallback = path.join(repoRoot, '.agent', '.test-fixtures', suffix);
+  fs.mkdirSync(fallback, { recursive: true });
+  return fallback;
 }
 
 test('WF256: actual partition, seed and dispatch reject title-only omissions with GET requests only', async () => {

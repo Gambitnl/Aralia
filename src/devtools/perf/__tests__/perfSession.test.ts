@@ -248,6 +248,49 @@ describe('PerfSession capture', () => {
     expect(report).toMatch(/1 frames over 33 ms/);
   });
 
+  it('discloses ambiguous gaps without contaminating accepted frame percentiles', () => {
+    const s = new PerfSession('x', 'Volume');
+    s.startRecording();
+    const base = performance.now() + 10;
+    for (const ms of [0, 16, 1516, 1532, 3832]) s.frame(base + ms, false);
+
+    const report = s.stopRecording();
+    expect(report).toContain('of accepted frame time, 2 frames');
+    expect(report).toContain('16.0 worst');
+    expect(report).toContain('2 visible intervals over 1000 ms excluded; longest 2300.0 ms');
+    expect(report).toContain('cause unknown');
+  });
+
+  it('retains the gap evidence when no frame was accepted', () => {
+    const s = new PerfSession('x', 'Volume');
+    s.startRecording();
+    const base = performance.now() + 10;
+    s.frame(base, false);
+    s.frame(base + 1500, false);
+
+    const report = s.stopRecording();
+    expect(report).toContain('no frames accepted');
+    expect(report).toContain('1 visible interval over 1000 ms excluded; longest 1500.0 ms');
+    expect(report).not.toContain('p99');
+  });
+
+  it('does not count pre-arm, hidden, and first resumed intervals as capture gaps', () => {
+    const s = new PerfSession('x', 'Volume');
+    const base = performance.now() + 10;
+    s.frame(base - 100, false);
+    s.startRecording();
+    s.frame(base + 1500, false);
+    s.frame(base + 3000, true);
+    s.frame(base + 4500, false);
+    s.suspend();
+    s.frame(base + 6000, false);
+    s.frame(base + 7000, false); // exact cutoff is still accepted
+
+    const report = s.stopRecording();
+    expect(report).toContain('1000.0 worst');
+    expect(report).toContain('of accepted frame time, 1 frame');
+    expect(report).toContain('0 visible intervals over 1000 ms excluded');
+  });
   it('returns nothing when no capture was running', () => {
     expect(new PerfSession('x', 'X').stopRecording()).toBeNull();
   });

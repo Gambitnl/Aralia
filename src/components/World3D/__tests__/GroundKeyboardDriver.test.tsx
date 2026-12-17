@@ -79,6 +79,20 @@ describe('GroundKeyboardDriver', () => {
     frameCallback!({},.1);expect(onGroundPick).not.toHaveBeenCalled();
   });
 
+  it('passes the exact current avatar yaw through on directional key release',()=>{
+    let feet={xM:100,zM:100,yM:1,yawRad:.7};
+    const intent:GroundMovementIntent={sprinting:false},stop=vi.fn();
+    render(<GroundKeyboardDriver sceneOrigin={{x:100,z:100}} playerGroundPos={feet}
+      getFootfall={()=>feet} onGroundPick={onGroundPick} onGroundStop={stop} movementIntent={intent}/>);
+    window.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyW',bubbles:true}));
+    frameCallback!({},.1);
+    feet={...feet,yawRad:1.1};
+    stop.mockClear();
+    window.dispatchEvent(new KeyboardEvent('keyup',{code:'KeyW',bubbles:true}));
+    expect(stop).toHaveBeenCalledExactlyOnceWith(feet);
+    expect(onGroundPick).not.toHaveBeenCalled();
+  });
+
   it('does not reuse an arrow event already handled by a UI control',()=>{
     render(<GroundKeyboardDriver sceneOrigin={{x:100,z:100}} playerGroundPos={{xM:100,zM:100}} onGroundPick={onGroundPick}/>);
     const handled=new KeyboardEvent('keydown',{code:'ArrowDown',bubbles:true,cancelable:true});handled.preventDefault();

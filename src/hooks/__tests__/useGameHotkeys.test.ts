@@ -51,6 +51,24 @@ describe('useGameHotkeys', () => {
     });
   });
 
+  it.each([false, true])('leaves Tab focus navigation native (shift=%s) during play and rest', (shiftKey) => {
+    const gameState = { ...createMockGameState(), phase: GamePhase.PLAYING };
+    const { rerender } = renderHook(({ isResting }) => useGameHotkeys({
+      gameState: { ...gameState, isLongRestModalVisible: isResting },
+      dispatch,
+      onAction,
+    }), { initialProps: { isResting: false } });
+
+    for (const isResting of [false, true]) {
+      rerender({ isResting });
+      const event = new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', cancelable: true, shiftKey });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(onAction).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+    }
+  });
+
   it('opens character sheet on KeyC for party[0]', () => {
     const mockCharacter = createMockPlayerCharacter({ name: 'Sir Testalot' });
     const mockState = {

@@ -163,6 +163,20 @@ const GRASS_DRAW_MATERIAL: THREE.Material = isWebGpuWorldEnabled()
   ? makeGrassWindNodeMaterial(GRASS_WIND)
   : GRASS_MATERIAL;
 
+/**
+ * Advances the shared wind clock once per frame from absolute elapsed time
+ * (not an increment), so every mounted GrassLayer reads the same value with
+ * no per-layer speed-up. Mount once in the scene: a driver inside each
+ * GrassLayer repeated the same write for every loaded chunk, including chunks
+ * that mount no grass mesh. ~0.9 rad/s = a slow, gentle breeze.
+ */
+export const GrassWindDriver: React.FC = () => {
+  useFrame(({ clock }) => {
+    GRASS_WIND.value = clock.elapsedTime * 0.9;
+  });
+  return null;
+};
+
 export const GrassLayer: React.FC<{
   chunk: LoadedChunk;
   anchor: { cx: number; cy: number };
@@ -177,13 +191,6 @@ export const GrassLayer: React.FC<{
       chunkSize: WORLD3D_CONFIG.CHUNK_WORLD_SIZE,
     });
   }, [near, terrain, chunk.cx, chunk.cy]);
-
-  // Advance the shared wind clock from absolute elapsed time (not an
-  // increment), so multiple mounted GrassLayers all write the same value
-  // idempotently — no per-layer speed-up. ~0.9 rad/s = a slow, gentle breeze.
-  useFrame(({ clock }) => {
-    GRASS_WIND.value = clock.elapsedTime * 0.9;
-  });
 
   const ref = useRef<THREE.InstancedMesh>(null);
   // A LAYOUT effect, not a passive one (ADR 0009 step 4, 2026-10-26). A passive

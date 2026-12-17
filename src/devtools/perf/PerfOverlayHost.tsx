@@ -83,11 +83,15 @@ function detach(): void {
  * Put the performance display on the page. Render this once, anywhere in the
  * tree; it adds nothing to the tree it sits in.
  */
-export const PerfOverlay: React.FC = () => {
+export const PerfOverlay: React.FC<{ keepSetupControlsClear?: boolean; dockPlayWarning?: boolean }> = ({ keepSetupControlsClear, dockPlayWarning }) => {
   useEffect(() => {
     attach();
     return detach;
   }, []);
+  useEffect(() => {
+    // Update the separate root without remounting its meter or the view.
+    root?.render(createElement(PerfOverlayView, { keepSetupControlsClear, dockPlayWarning }));
+  }, [keepSetupControlsClear, dockPlayWarning]);
   return null;
 };
 

@@ -21,6 +21,68 @@
 // @dependencies-end
 
 type TimerHost = Pick<Window, 'setTimeout' | 'setInterval'>;
+
+interface RecentTimerExec {
+  start: number;
+  end: number;
+  label: string;
+}
+
+const RECENT_TIMER_CAP = 64;
+const recentTimerExecs: RecentTimerExec[] = [];
+
+function recordRecentTimerExec(start: number, end: number, label: string): void {
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return;
+  recentTimerExecs.push({ start, end, label });
+  if (recentTimerExecs.length > RECENT_TIMER_CAP) recentTimerExecs.shift();
+}
+
+/**
+ * Resolves the wrapped user callback label for a Chrome Long Animation Frame
+ * script whose `sourceURL` stopped at `timerWorkProbe.ts` (for example when
+ * Promise microtasks drained inside the same timer macrotask).
+ */
+export function resolveTimerWrapperLabel(startMs: number, endMs: number): string | null {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return null;
+  const winStart = startMs - 2;
+  const winEnd = endMs + 2;
+  let best: RecentTimerExec | null = null;
+  let bestOverlap = 0;
+  for (let i = recentTimerExecs.length - 1; i >= 0; i--) {
+    const entry = recentTimerExecs[i];
+    const overlap = Math.min(entry.end, winEnd) - Math.max(entry.start, winStart);
+    if (overlap <= 0) continue;
+    if (overlap > bestOverlap || (overlap === bestOverlap && (!best || entry.start > best.start))) {
+      best = entry;
+      bestOverlap = overlap;
+    }
+  }
+  return best?.label ?? null;
+}
+
+export function clearRecentTimerWrappersForTests(): void {
+  recentTimerExecs.length = 0;
+}
+
+/**
+ * Extracts `filename:line` (stripping query params such as `?t=...`) from a JS
+ * stack trace, preferring application `/src/` frames over Vite dependency chunks
+ * so timer work points straight to the game file that scheduled it.
+ */
+export function extractTimerSource(stack: string | undefined): string | null {
+  if (!stack) return null;
+  const frames = stack
+    .split('\n')
+    .filter((line) => /https?:\/\//.test(line) && !line.includes('timerWorkProbe') && !line.includes('pageMessageBridge'));
+  const picked = frames.find((line) => line.includes('/src/')) ?? frames[0];
+  if (!picked) return null;
+  const rawUrl = picked.match(/https?:\/\/[^\s)]+/)?.[0];
+  if (!rawUrl) return null;
+  const tail = rawUrl.split('/').pop()?.replace(/\?[^:]*/, '') ?? '';
+  if (!tail) return null;
+  return tail.match(/^([^:]+:\d+)/)?.[1] ?? tail;
+}
+
 export function installTimerWorkProbe(
   report: (name: string, start: number, end: number) => void,
   enabled: () => boolean,
@@ -36,8 +98,7 @@ export function installTimerWorkProbe(
       let name = names.get(handler);
       if (!name) {
         // Resolve source once per function, outside its execution measurement.
-        const source = new Error().stack?.split('\n').find(line => /https?:\/\//.test(line) && !line.includes('timerWorkProbe'));
-        const file = source?.match(/https?:\/\/[^\s)]+/)?.[0].split('/').pop()?.replace(/\?.*?(?=:\d|$)/, '');
+        const file = extractTimerSource(new Error().stack);
         name = `${handler.name || 'anonymous'}${file ? ` in ${file}` : ' (source unavailable)'}`;
         names.set(handler, name);
       }
@@ -48,6 +109,7 @@ export function installTimerWorkProbe(
         try { return handler.apply(this, values); }
         finally {
           const end = clock();
+          recordRecentTimerExec(start, end, label);
           try { report(label, start, end); } catch { /* Only diagnostics failed. */ }
         }
       }, delay, ...args);
@@ -83,9 +145,8 @@ export function installMicrotaskWorkProbe(
     if(!name){
       let observed='anonymous';
       try{const value=Object.getOwnPropertyDescriptor(callback,'name')?.value;if(typeof value==='string'&&value)observed=value.slice(0,100);}catch{/* Metadata must not change scheduling. */}
-      const source=bookkeeping===null?undefined:new Error().stack?.split('\n').find(line=>/https?:\/\//.test(line)&&!line.includes('timerWorkProbe')&&!line.includes('pageMessageBridge'));
-      const file=source?.match(/https?:\/\/[^\s)]+/)?.[0].split('/').pop()?.replace(/\?.*?(?=:\d|$)/,'');
-      name='queueMicrotask: '+observed+(file?' in '+file:' (source unavailable)');names.set(callback,name);
+      const file = bookkeeping === null ? null : extractTimerSource(new Error().stack);
+      name = 'queueMicrotask: ' + observed + (file ? ' in ' + file : ' (source unavailable)'); names.set(callback, name);
     }
     const result=native.call(host,function(this: unknown, ...args: unknown[]){
       if(!active||!enabled())return Reflect.apply(callback,this,args);

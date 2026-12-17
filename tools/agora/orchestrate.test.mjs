@@ -24,13 +24,32 @@ import {
   withSeededTasks,
 } from './orchestrate.mjs';
 
-// GG-664: a fresh clone has no gitignored `.agent/scratch`, and mkdtemp does not
-// create parents, so these in-repo fixtures create the sanctioned scratch root
-// themselves. CI failed here with ENOENT while a workstation passed only because
-// an earlier test had already created the directory. The citation read still
-// requires the physical in-repo path, so the guard keeps its full strength.
+// GG-664 & GG-701: a fresh clone has no gitignored `.agent/scratch`, and mkdtemp
+// does not create parents, so these in-repo fixtures create the sanctioned scratch
+// root themselves. On workstations where `.agent/scratch` is a directory junction
+// pointing outside the repo (e.g. G:\AraliaScratch), the WF283 citation guard
+// rightly refuses files whose realpath escapes the checkout. When a fixture needs
+// a physically in-repo scratch root, fall back to `.agent/.test-fixtures` (which
+// is still under gitignored `.agent/` and physically inside the checkout) so the
+// citation guard keeps its full strength everywhere.
 function ensureRepoScratch(repoRoot, relative = '.agent/scratch') {
-  fs.mkdirSync(path.join(repoRoot, relative), { recursive: true });
+  const target = path.join(repoRoot, relative);
+  fs.mkdirSync(target, { recursive: true });
+  return target;
+}
+
+function ensurePhysicalRepoScratch(repoRoot, relative = '.agent/scratch') {
+  const target = ensureRepoScratch(repoRoot, relative);
+  const realRepo = fs.realpathSync(repoRoot);
+  const realTarget = fs.realpathSync(target);
+  const rel = path.relative(realRepo, realTarget);
+  if (!rel.startsWith('..') && !path.isAbsolute(rel)) return target;
+  // Target resolved outside the checkout (e.g. via a Windows junction); use a
+  // physical gitignored sibling inside `.agent/` instead of weakening the guard.
+  const suffix = relative.replace(/^\.agent\/scratch\/?/, '');
+  const fallback = path.join(repoRoot, '.agent', '.test-fixtures', suffix);
+  fs.mkdirSync(fallback, { recursive: true });
+  return fallback;
 }
 
 const plan = {
@@ -64,8 +83,8 @@ test('WF283: packet member declarations refuse unavailable source and retain wor
 
 test('WF283: quoted command and count members never authorize verification or create measurement obligations', () => {
   const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-  ensureRepoScratch(repo);
-  const dir = fs.mkdtempSync(path.join(repo, '.agent/scratch/wf283-reference-'));
+  const scratchRoot = ensurePhysicalRepoScratch(repo);
+  const dir = fs.mkdtempSync(path.join(scratchRoot, 'wf283-reference-'));
   try {
     const file = path.relative(repo, path.join(dir, 'labels.ts')).replaceAll('\\', '/');
     const quote = 'export type Label = "npm run build" | "npm run typecheck" | "20 files" | "30 files";';
@@ -79,14 +98,14 @@ test('WF283: quoted command and count members never authorize verification or cr
       assert.ok(prompt.includes('REFERENCE-ONLY: SOURCE-MEMBERS: ' + JSON.stringify(claim)));
       assert.equal(prompt.includes('\nGuidance:\n' + guidance), false, 'retain quoted records in the reference section, not operational guidance');
     }
-  } finally { assert.equal(path.dirname(dir), path.join(repo, '.agent/scratch')); assert.match(path.basename(dir), /^wf283-reference-/); fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { assert.equal(path.dirname(dir), scratchRoot); assert.match(path.basename(dir), /^wf283-reference-/); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('WF283: incorrect packet members refuse native seed before mutations; verified records persist in tasks and all prompts', async () => {
   const { seedPlan } = await import('./orchestrate.mjs');
   const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-  ensureRepoScratch(repo);
-  const sourceDir = fs.mkdtempSync(path.join(repo, '.agent/scratch/wf283-seed-'));
+  const scratchRoot = ensurePhysicalRepoScratch(repo);
+  const sourceDir = fs.mkdtempSync(path.join(scratchRoot, 'wf283-seed-'));
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-member-seed-'));
   const app = createAgoraServer({ dir: path.join(root, 'server'), seatRosterPath: null });
   try {
@@ -142,7 +161,7 @@ test('WF283: incorrect packet members refuse native seed before mutations; verif
       assert.deepEqual(snapshot(), beforeRefusal, 'all native refusals precede registration, seed, prompt output or worker launch');
     } finally { assert.equal(path.dirname(seedPath), path.join(repo, '.agent/scratch/orchestrate')); fs.unlinkSync(seedPath); }
   } finally {
-    await app.close(); assert.equal(path.dirname(sourceDir), path.join(repo, '.agent/scratch')); assert.match(path.basename(sourceDir), /^wf283-seed-/); fs.rmSync(sourceDir, { recursive: true, force: true });
+    await app.close(); assert.equal(path.dirname(sourceDir), scratchRoot); assert.match(path.basename(sourceDir), /^wf283-seed-/); fs.rmSync(sourceDir, { recursive: true, force: true });
     assert.equal(path.dirname(root), fs.realpathSync(os.tmpdir())); assert.match(path.basename(root), /^agora-member-seed-/); fs.rmSync(root, { recursive: true, force: true });
   }
 });

@@ -20,8 +20,8 @@
 // directory so the daily snapshot cannot publish it.
 // ============================================================================
 
-import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { fork, spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -87,6 +87,10 @@ export function parseHarnessArgs(argv = []) {
     }
     if (argument === '--headed') {
       options.headed = true;
+      continue;
+    }
+    if (argument === '--check-server-lifecycle') {
+      options.checkServerLifecycle = true;
       continue;
     }
     if (argument === '--base-url') {
@@ -190,80 +194,81 @@ export function validatePlayingMapEvidence(evidence, expectedSeed = DEFAULT_SEED
 async function isServerReady(baseUrl) {
   try {
     const response = await fetch(baseUrl, { signal: AbortSignal.timeout(2_000) });
-    return response.status < 500;
+    await response.body?.cancel();
+    return response.ok;
   } catch {
     return false;
   }
 }
 
-async function waitForServer(baseUrl, child, timeoutMs, serverLog) {
-  const deadline = Date.now() + timeoutMs;
-
-  // Poll the exact Aralia base path instead of trusting process startup text.
-  // This proves the route can answer before Playwright begins its stricter wait.
-  while (Date.now() < deadline) {
-    if (await isServerReady(baseUrl)) return;
-    if (child.exitCode != null) {
-      throw new Error(`Vite exited before serving Aralia.\n${serverLog.join('')}`);
-    }
-    await new Promise((resolveDelay) => setTimeout(resolveDelay, 500));
-  }
-  throw new Error(`Vite did not serve ${baseUrl} within ${timeoutMs} ms.`);
-}
-
 async function ensureServer(baseUrl, timeoutMs) {
   if (await isServerReady(baseUrl)) {
-    return { child: null, reused: true, log: [] };
+    return { reused: true, close: async () => {} };
   }
 
   const target = new URL(baseUrl);
-  if (!['127.0.0.1', 'localhost'].includes(target.hostname)) {
-    throw new Error(`The harness will not start a server for non-local host ${target.hostname}.`);
+  if (target.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(target.hostname)) {
+    throw new Error('The harness starts only an HTTP loopback server.');
   }
 
-  const npmCommand = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  const token = randomUUID();
+  const worker = join(SCRIPT_DIR, 'owned-vite-child.mjs');
+  const port = Number(target.port || 80);
   const serverLog = [];
-  const child = spawn(
-    npmCommand,
-    ['run', 'dev', '--', '--host', '127.0.0.1', '--port', target.port || '3000', '--strictPort'],
-    {
-      cwd: REPO_ROOT,
-      shell: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    },
-  );
-
-  // Keep a bounded startup transcript for failure evidence without flooding the
-  // command output or writing another tracked/runtime artifact.
-  const rememberServerOutput = (chunk) => {
+  const child = fork(worker, [String(port), token], {
+    cwd: REPO_ROOT, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true,
+  });
+  const rememberOutput = chunk => {
     serverLog.push(String(chunk));
     if (serverLog.length > 80) serverLog.shift();
   };
-  child.stdout?.on('data', rememberServerOutput);
-  child.stderr?.on('data', rememberServerOutput);
-  await waitForServer(baseUrl, child, timeoutMs, serverLog);
-  return { child, reused: false, log: serverLog };
-}
-
-async function stopOwnedServer(child) {
-  if (!child || child.exitCode != null) return;
-
-  // Windows npm wrappers create a child process tree. End only the wrapper this
-  // harness started so Vite cannot linger after the headed browser closes.
-  if (process.platform === 'win32' && child.pid) {
-    await new Promise((resolveStop) => {
-      const stopper = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
-        shell: false,
-        stdio: 'ignore',
-        windowsHide: true,
-      });
-      stopper.on('close', resolveStop);
-      stopper.on('error', resolveStop);
+  child.stdout?.on('data', rememberOutput);
+  child.stderr?.on('data', rememberOutput);
+  const closed = new Promise(resolveClosed => {
+    child.once('exit', resolveClosed);
+    child.once('close', resolveClosed);
+  });
+  let shutdown;
+  const close = () => shutdown ??= (async () => {
+    // A private inherited IPC channel refers to this exact ChildProcess,
+    // even before its readiness receipt. Never signal a PID, group or port.
+    if (child.connected) child.send({ event: 'stop-owned-vite', token }, error => {
+      if (error && child.connected) child.disconnect();
     });
-    return;
+    let deadline;
+    try {
+      await Promise.race([closed, new Promise((_, reject) => {
+        deadline = setTimeout(() => reject(new Error('Owned Vite did not acknowledge close; no other process was signalled.')), 5_000);
+      })]);
+    } finally { clearTimeout(deadline); }
+  })();
+  const retire = () => { void close().catch(error => { console.error(error.message); process.exitCode = 1; }); };
+  process.once('SIGINT', retire);
+  process.once('SIGTERM', retire);
+  closed.then(() => {
+    process.off('SIGINT', retire);
+    process.off('SIGTERM', retire);
+  });
+
+  try {
+    let deadline;
+    const ready = new Promise((resolveReady, rejectReady) => {
+      child.once('error', rejectReady);
+      child.on('message', receipt => {
+        if (receipt?.token === token && receipt.pid === child.pid && receipt.port === port && receipt.event === 'vite-listening') {
+          resolveReady();
+        }
+      });
+      closed.then(() => rejectReady(new Error('Owned Vite exited before readiness.')));
+      deadline = setTimeout(() => rejectReady(new Error('Owned Vite startup timed out.')), timeoutMs);
+    });
+    try { await ready; } finally { clearTimeout(deadline); }
+    if (!await isServerReady(baseUrl)) throw new Error('Owned Vite did not serve the requested Aralia URL.');
+    return { reused: false, close };
+  } catch (error) {
+    await close();
+    throw new Error(`${error.message}\n${serverLog.join('')}`, { cause: error });
   }
-  child.kill('SIGTERM');
 }
 
 // ============================================================================
@@ -598,9 +603,9 @@ export async function runLiveMapHarness(options = parseHarnessArgs(process.argv.
   let browser;
   const consoleEntries = [];
   const startedAt = new Date().toISOString();
-  const sourceFingerprint = await fingerprintCurrentMapSources();
-
   try {
+    if (options.checkServerLifecycle) return { server: { reusedExistingServer: server.reused } };
+    const sourceFingerprint = await fingerprintCurrentMapSources();
     browser = await chromium.launch({
       // Use installed Chrome updates and retain its process sandbox.
       channel: 'chrome',
@@ -683,8 +688,7 @@ export async function runLiveMapHarness(options = parseHarnessArgs(process.argv.
     await writeFile(join(PROOF_ROOT, 'failure.json'), `${JSON.stringify(failure, null, 2)}\n`, 'utf8');
     throw error;
   } finally {
-    await browser?.close();
-    await stopOwnedServer(server.child);
+    try { await browser?.close(); } finally { await server.close(); }
   }
 }
 
@@ -693,6 +697,10 @@ export async function runLiveMapHarness(options = parseHarnessArgs(process.argv.
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   runLiveMapHarness()
     .then((proof) => {
+      if (!proof.route) {
+        process.stdout.write('Server lifecycle verified: '+(proof.server.reusedExistingServer ? 'reused listener left untouched.' : 'owned listener closed.')+'\n');
+        return;
+      }
       process.stdout.write(
         `Live PLAYING MapPane verified for seed ${proof.route.worldSeed}.\nProof: ${relative(REPO_ROOT, join(PROOF_ROOT, 'proof.json')).replaceAll('\\', '/')}\n`,
       );

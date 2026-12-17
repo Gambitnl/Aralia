@@ -2,7 +2,7 @@ import {describe, expect, it} from 'vitest';
 import type {GroundWorld} from '@/systems/worldforge/bridge/groundChunkLoader';
 import {playerCameraFrame, cameraBodyHeightAt, cameraBodyFocusHeight, sameRoomCameraCompanions, type PlayerCameraRoom} from '../playerCameraFrame';
 import * as THREE from 'three';
-import {createPlayerCameraSightline} from '../playerCameraVisibility';
+import {createPlayerCameraSightline, playerCameraSightlineStats} from '../playerCameraVisibility';
 
 function fixture(parts: Array<Record<string, unknown>> = []): GroundWorld {
   return {cols: 1, rows: 1, heights: [0], buildings: [{id: 'home', xM: 100, zM: 100,
@@ -50,7 +50,10 @@ describe('camera return to accepted footing', () => {
     }
     scene.add(terrain);
     const ground = fixture(); ground.heights = [1];
+    const collected = playerCameraSightlineStats.collectSceneCalls, bounds = playerCameraSightlineStats.rootBoundsCalls;
     expect(playerCameraFrame(ground, foot, origin, 23, createPlayerCameraSightline(() => scene))).toBeNull();
+    expect(playerCameraSightlineStats.collectSceneCalls - collected).toBe(1);
+    expect(playerCameraSightlineStats.rootBoundsCalls - bounds).toBe(1);
   });
 
   it('retains a high outdoor arm when the drawn open courtyard walls block lower wide eyes', () => {
@@ -83,12 +86,58 @@ describe('camera return to accepted footing', () => {
     scene.add(building);
     const query = createPlayerCameraSightline(() => scene);
     const ground = fixture(), before = JSON.stringify(ground);
+    const collected = playerCameraSightlineStats.collectSceneCalls, bounds = playerCameraSightlineStats.rootBoundsCalls;
     const frame = playerCameraFrame(ground, foot, origin, 9, query)!;
+    expect(playerCameraSightlineStats.collectSceneCalls - collected).toBe(1);
+    expect(playerCameraSightlineStats.rootBoundsCalls - bounds).toBe(1);
+    expect(frame).toMatchObject({kind: 'player', nonce: 9, target: [20, 1.15, 10], position: [20, 2.6, 7], footing: [20, 0, 10]});
     expect(Math.hypot(frame.position![0] - 20, frame.position![2] - 10)).toBeCloseTo(3);
     expect(frame.position![2]).toBeCloseTo(7);
     expect(query(frame.target, frame.position!)).toBeNull();
     expect(JSON.stringify(ground)).toBe(before);
     expect(foot).toEqual({xM: 100, zM: 100, yM: 0});
+  });
+
+
+  it('re-reads a world mutation during the explicit camera search and after it', () => {
+    const scene = new THREE.Scene(), building = new THREE.Group(), streamed = new THREE.Group();
+    building.name = streamed.name = 'world3d:site-building';
+    const material = new THREE.MeshBasicMaterial({side: THREE.DoubleSide});
+    const meshes: THREE.Mesh[] = [];
+    const wall = (root: THREE.Group, x: number, z: number, w: number, d: number, h = 3) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+      mesh.position.set(x + 20, h / 2, z + 10);
+      root.add(mesh); meshes.push(mesh);
+      return mesh;
+    };
+    for (const [x, z, w, d] of [[-.8, 0, .1, 8], [.8, 0, .1, 8], [0, 1.2, 2, .1], [0, -3.4, 2, .1]]) {
+      wall(building, x, z, w, d);
+    }
+    wall(streamed, 0, -1.2, 2, .1, 12);
+    const custom = wall(building, 0, 0, .08, .08, 4);
+    let insertions = 0;
+    custom.raycast = () => {
+      if (streamed.parent === null) { insertions++; scene.add(streamed); }
+    };
+    scene.add(building);
+    const query = createPlayerCameraSightline(() => scene, () => 0);
+    try {
+      const frame = playerCameraFrame(fixture(), foot, origin, 40, query);
+      expect(insertions).toBe(1);
+      expect(streamed.parent).toBe(scene);
+      expect(frame?.position?.[0]).toBeCloseTo(20.7071067812);
+      expect(frame?.position?.[2]).toBeCloseTo(10.7071067812);
+      // The exact corridor arm selected without the mounted door is blocked.
+      expect(query([20, 1.15, 10], [20, 2.6, 7])).not.toBeNull();
+
+      // A new explicit solve must not retain this roster or raycast callback.
+      scene.remove(streamed);
+      building.remove(custom);
+      expect(playerCameraFrame(fixture(), foot, origin, 41, query)?.position).toEqual([20, 2.6, 7]);
+    } finally {
+      for (const mesh of meshes) mesh.geometry.dispose();
+      material.dispose();
+    }
   });
 
   it('checks the eye-line at an indoor height instead of rejecting it at walking width', () => {

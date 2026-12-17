@@ -9,7 +9,7 @@ import React from 'react';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
-import World3DScene from '../World3DScene';
+import World3DScene, { FurnishingHoverLabel } from '../World3DScene';
 import { buildRoofGeometry } from '@/systems/world3d/buildingModels';
 import type { ChunkLoader } from '@/systems/world3d/types';
 import { ActorPersonalSpaceContext, ResidentPoseContext } from '../ActorPersonalSpaceContext';
@@ -51,7 +51,8 @@ vi.mock('@react-three/fiber', () => ({
   useFrame: vi.fn(),
   // The shared performance probe reads the renderer through useThree.
   useThree: (select?: (s: unknown) => unknown) => {
-    const state = { gl: { info: { render: {}, memory: {} } } };
+    // Mounted vegetation reads the camera projection even in a scene with no trees.
+    const state = { camera: new THREE.PerspectiveCamera(), gl: { info: { render: {}, memory: {} } } };
     return select ? select(state) : state;
   },
   Canvas: ({ children, camera, onCreated }: any) => {
@@ -109,6 +110,12 @@ vi.mock('../useChunkStreaming', () => ({
         bundle: {
           cx: 4,
           cy: 2,
+          decks: {
+            positions: new Float32Array([0, 1, 0, 0, 1, 1, 1, 1, 0]),
+            indices: new Uint32Array([0, 1, 2]),
+            normals: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]),
+            colors: new Float32Array(9).fill(1),
+          },
           terrain: {
             positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]),
             indices: new Uint32Array([0, 1, 2]),
@@ -391,6 +398,11 @@ describe('World3DScene lifecycle proof', () => {
 
     // A loaded chunk should become actual scene content, not just an empty canvas shell.
     expect(container.querySelector('mesh')).not.toBeNull();
+    // GG-704: both visible faces, separate shadow pass. Actual WebGPU output
+    // is checked by reloading the saved town in the game.
+    const deck = container.querySelector('mesh[name="world3d:decks"] meshstandardmaterial');
+    expect(deck?.getAttribute('side')).toBe(String(THREE.DoubleSide));
+    expect(deck?.getAttribute('shadowside')).toBe(String(THREE.BackSide));
     // The second wall remains in the streamed payload for tactical extraction,
     // but the owning neighbor alone is allowed to draw shared masonry.
     expect(container.querySelector('mesh[position="3,1.5,0"]')).toBeNull();
@@ -435,4 +447,10 @@ describe('World3DScene lifecycle proof', () => {
     const roofMaterial = roofMesh?.querySelector('meshstandardmaterial');
     expect(roofMaterial).toHaveAttribute('side', String(THREE.DoubleSide));
   });
+});
+
+it('identifies direct mesh hover without promising the object is reachable', () => {
+  render(<FurnishingHoverLabel kind="supply_crate" />);
+  expect(screen.getByText('supply crate', {exact:true})).toBeInTheDocument();
+  expect(screen.queryByText(/^Examine /)).not.toBeInTheDocument();
 });

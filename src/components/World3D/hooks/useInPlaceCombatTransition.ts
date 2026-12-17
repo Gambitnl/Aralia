@@ -83,14 +83,25 @@ export function attachWorldforgeBattleMapProvenance(
  * under a town is still "Grassland", which would otherwise theme a street fight
  * as open country.
  */
+function containsTownFootprint(town: GroundWorld['towns'][number], xM: number, zM: number): boolean {
+  return Math.abs(xM - town.xM) <= town.halfM && Math.abs(zM - town.zM) <= town.halfM;
+}
+
+export function settlementNameAtCombatAnchor(
+  ground: Pick<GroundWorld, 'towns'>,
+  xM: number,
+  zM: number,
+): string | undefined {
+  const containing = (ground.towns ?? []).filter((town) => containsTownFootprint(town, xM, zM));
+  return containing.length === 1 ? containing[0].name.trim() || undefined : undefined;
+}
+
 export function standsInSettlement(
   ground: Pick<GroundWorld, 'towns'>,
   xM: number,
   zM: number,
 ): boolean {
-  return (ground.towns ?? []).some((town) => (
-    Math.abs(xM - town.xM) <= town.halfM && Math.abs(zM - town.zM) <= town.halfM
-  ));
+  return (ground.towns ?? []).some((town) => containsTownFootprint(town, xM, zM));
 }
 
 // ============================================================================
@@ -268,6 +279,7 @@ export function useInPlaceCombatTransition({
         sceneOrigin: { x: wfGroundView.start[0], z: wfGroundView.start[2] },
         anchor: { playerXM: x, playerZM: z },
         surfaceY: groundSurfaceYM(ground, x, z),
+        settlementName: settlementNameAtCombatAnchor(ground, x, z),
         worldSeed,
       });
     };
@@ -735,6 +747,7 @@ export function useInPlaceCombatTransition({
         sceneOrigin: { x: wfGroundView.start[0], z: wfGroundView.start[2] },
         anchor: { playerXM: x, playerZM: z },
         surfaceY: groundSurfaceYM(ground, x, z),
+        settlementName: settlementNameAtCombatAnchor(ground, x, z),
         worldSeed: state.worldSeed ?? 42,
       });
     }

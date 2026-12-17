@@ -74,20 +74,27 @@ type N = TslNode;
 export const WORLD_GPU_AO = {
   /** Half resolution, as N8AO `halfRes`. */
   resolutionScale: 0.5,
-  /** Sampling radius in meters, as N8AO `aoRadius`. */
-  radiusM: 7,
-  /** Depth range (m) within which a sample counts as an occluder. 2 m and above darkens tiled roofs near the camera; see the file comment. */
-  thicknessM: 1.5,
-  /** `pow(ao, scale)`, as N8AO `intensity`; 5 matches N8AO's contact darkening with the thin depth range. */
-  scale: 5,
-  /** Horizon samples per pixel. */
-  samples: 16,
+  /**
+   * Sampling radius in meters. Tightened from 7 -> 2.5 m so close-up walls behind
+   * characters don't darken heavily and bleed a bright half-res denoise halo
+   * around the player's head and shoulders.
+   */
+  radiusM: 2.5,
+  /**
+   * Depth range (m) within which a sample counts as an occluder. Tightened from
+   * 1.5 -> 0.9 m so foreground silhouettes don't cast a coarse halo onto walls behind them.
+   */
+  thicknessM: 0.9,
+  /** `pow(ao, scale)`: lowered from 5 -> 2.4 to stop over-darkening close walls into a stippled rim. */
+  scale: 2.4,
+  /** Horizon samples per pixel (halved from 16 -> 8 to cut GPU cost). */
+  samples: 8,
   /**
    * View distance (m) where the AO starts to fade, and where it is gone
    * (agora-257c, 2026-10-28). The AO rebuilds normals from depth, and far out
    * the depth steps are coarser than the ground's relief: GTAO read that
    * stepping as creases and drew a dark noisy band along the horizon, 500 m
-   * and more out (Remy's walk; an A/B with scale 0 removed it). A 7 m radius
+   * and more out (Remy's walk; an A/B with scale 0 removed it). A 2.5 m radius
    * adds no visible contact shadow at that range, so the AO now fades to open.
    */
   fadeStartM: 150,
@@ -125,6 +132,8 @@ export interface WorldGpuPostHandle {
   render(): void;
   /** Release the passes. The handle is dead after this. */
   dispose(): void;
+  /** True once `post.renderAsync()` rejects so the scene can fall back safely. */
+  isBroken(): boolean;
 }
 
 let current: WorldGpuPostHandle | null = null;
@@ -239,16 +248,65 @@ export async function buildWorldGpuPost(renderer: WebGPURenderer, scene: Scene, 
   const meterQuad = new QuadMesh(meterMaterial);
   // WebGPU copies rows at a 256-byte stride: 64 RGBA8 texels exactly.
   const rowTexels = Math.ceil((METER_W * 4) / 256) * 64;
-  const meter = async (): Promise<void> => {
-    if (disposed) return;
-    const previous = renderer.getRenderTarget();
-    renderer.setRenderTarget(meterTarget);
-    await meterQuad.renderAsync(renderer);
-    renderer.setRenderTarget(previous);
-    eye.read(() => renderer.readRenderTargetPixelsAsync(meterTarget, 0, 0, METER_W, METER_H) as Promise<ArrayLike<number>>, METER_W, METER_H, rowTexels);
+  let disposed = false;
+  let broken = false;
+
+  // Watch the WebGPU device for async validation errors and self-heal: Chrome
+  // reports invalid command buffers through `uncapturederror` instead of a synchronous
+  // throw, which otherwise freezes the swapchain silently while JS keeps ticking.
+  type GpuDeviceEventTargetLike = {
+    addEventListener?: (type: string, listener: (event: unknown) => void) => void;
+    removeEventListener?: (type: string, listener: (event: unknown) => void) => void;
+  };
+  const gpuDevice = (renderer as unknown as { backend?: { device?: GpuDeviceEventTargetLike } })
+    .backend?.device;
+  let sawGpuErrorSinceLastRender = false;
+  let consecutiveGpuErrors = 0;
+  const onUncapturedError = (event: unknown): void => {
+    const err = (event as { error?: { message?: string } } | null)?.error;
+    const message = err?.message ?? String(err ?? 'Unknown WebGPU error');
+    console.error('[world3d-webgpu] GPU uncapturederror in post chain:', message);
+    sawGpuErrorSinceLastRender = true;
+    consecutiveGpuErrors += 1;
+    if (consecutiveGpuErrors >= 2 && !broken) {
+      broken = true;
+      console.warn(
+        '[world3d-webgpu] disabling post chain after repeated GPU validation errors; falling back to direct render',
+      );
+    }
+  };
+  gpuDevice?.addEventListener?.('uncapturederror', onUncapturedError);
+
+  // Run the luminance meter synchronously inside `useFrame` right after
+  // `post.render()` finishes, and always restore the screen framebuffer (`null`)
+  // in `finally` so a failed meter draw can never strand `meterTarget` on the renderer.
+  const meter = (): void => {
+    if (disposed || broken) return;
+    try {
+      renderer.setRenderTarget(meterTarget);
+      meterQuad.render(renderer);
+      if (!disposed && !broken) {
+        eye.read(
+          () =>
+            renderer.readRenderTargetPixelsAsync(
+              meterTarget,
+              0,
+              0,
+              METER_W,
+              METER_H,
+            ) as Promise<ArrayLike<number>>,
+          METER_W,
+          METER_H,
+          rowTexels,
+        );
+      }
+    } catch (e: unknown) {
+      console.warn('[world3d-webgpu] eye adaptation meter failed:', e);
+    } finally {
+      renderer.setRenderTarget(null);
+    }
   };
 
-  let disposed = false;
   const handle: WorldGpuPostHandle = {
     renderer,
     scene,
@@ -262,23 +320,39 @@ export async function buildWorldGpuPost(renderer: WebGPURenderer, scene: Scene, 
     eye,
     baseExposure,
     setComposite(fn) {
-      if (disposed) return;
+      if (disposed || broken) return;
       applyOutput(fn ? fn(defaultLit(), { sceneColor, sceneDepth, aoFactor }) : defaultLit());
     },
     render() {
-      if (disposed) return;
-      // The repo's other R3F WebGPU pages fire renderAsync and do not await it:
-      // useFrame is synchronous and the renderer is already initialized.
-      const drawn = post.renderAsync();
-      if (eye.hold === null && eye.wantsReading()) {
-        drawn.then(meter).catch((e: unknown) => {
-          console.warn('[world3d-webgpu] eye adaptation meter failed:', e);
-        });
+      if (disposed || broken) return;
+      if (!sawGpuErrorSinceLastRender) {
+        consecutiveGpuErrors = 0;
       }
+      sawGpuErrorSinceLastRender = false;
+      // Ensure the screen composite always targets the visible canvas before
+      // running the synchronous WebGPU post pass (`renderer.init()` is already complete).
+      renderer.setRenderTarget(null);
+      try {
+        post.render();
+      } catch (e: unknown) {
+        if (!broken) {
+          broken = true;
+          console.warn('[world3d-webgpu] post render failed; falling back to direct render:', e);
+        }
+        renderer.setRenderTarget(null);
+        return;
+      }
+      if (!broken && !disposed && eye.hold === null && eye.wantsReading()) {
+        meter();
+      }
+    },
+    isBroken() {
+      return broken;
     },
     dispose() {
       if (disposed) return;
       disposed = true;
+      gpuDevice?.removeEventListener?.('uncapturederror', onUncapturedError);
       if (current === handle) publish(null);
       // r172's PostProcessing declares dispose() in its types but its JS has
       // none; the passes own the render targets, so they are released here.

@@ -1,7 +1,8 @@
-import React, { useContext } from 'react';
+import React, { useContext, useEffect, useRef } from 'react';
 import SpellContext from '../../context/SpellContext';
 import GlossaryContext from '../../context/GlossaryContext';
 import { LoadingSpinner } from '../ui/LoadingSpinner';
+import { markLoadPhase } from '../../devtools/perf/loadFreezeTracker';
 
 interface DataLoaderGateProps {
   children: React.ReactNode;
@@ -16,8 +17,17 @@ interface DataLoaderGateProps {
 export const DataLoaderGate: React.FC<DataLoaderGateProps> = ({ children }) => {
   const spellData = useContext(SpellContext);
   const glossaryData = useContext(GlossaryContext);
+  const ready = spellData !== null && glossaryData !== null;
+  const lastStateRef = useRef<'init' | 'loading' | 'ready'>('init');
 
-  if (spellData === null || glossaryData === null) {
+  useEffect(() => {
+    const nextState = ready ? 'ready' : 'loading';
+    if (lastStateRef.current === nextState) return;
+    lastStateRef.current = nextState;
+    markLoadPhase(ready ? 'Game data ready' : 'Game data loading');
+  }, [ready]);
+
+  if (!ready) {
     return <LoadingSpinner message="Loading ancient archives..." />;
   }
 

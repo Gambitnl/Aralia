@@ -59,9 +59,9 @@
  * ARCHITECTURAL ADVISORY:
  * SHARED UTILITY: Multiple systems rely on these exports.
  *
- * Last Sync: 17/10/2026, 08:41:43
- * Dependents: components/DesignPreview/steps/water/RiverScene.tsx, components/World3D/water/riverEditHandles.ts, components/World3D/water/riverLiveClient.ts, components/World3D/water/riverReachScene.ts, components/World3D/water/riverReceivingRefiner.ts, systems/world3d/river/riverMapWorker.ts, systems/world3d/river/riverWorker.ts
- * Imports: 15 files
+ * Last Sync: 13/12/2026, 17:21:30
+ * Dependents: components/DesignPreview/steps/water/RiverScene.tsx, components/World3D/water/riverEditHandles.ts, components/World3D/water/riverLiveClient.ts, components/World3D/water/riverReachScene.ts, components/World3D/water/riverReceivingRefiner.ts, components/World3D/water/riverWaterLayer.ts, components/World3D/water/riverWorldSite.ts, systems/world3d/river/riverMapWorker.ts, systems/world3d/river/riverWorker.ts
+ * Imports: 18 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -69,6 +69,8 @@
  * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
  */
 // @dependencies-end
+
+import {planWaterBrush, type WaterBrush} from './riverWaterBrush';
 
 import { RiverTerrainBrush, type RiverTerrainBrushCommand, type TerrainBrushBounds } from './riverTerrainBrush';
 import {
@@ -543,6 +545,31 @@ export interface LiveRiverParts {
 }
 
 export class LiveRiver {
+  // The world worker serializes this with simulation slices. Added water
+  // enters at rest. Withdrawing water removes its share of momentum.
+  editWater(edit: WaterBrush) {
+    const s = this.solver;
+    const {depth, change} = planWaterBrush(s, edit);
+    const u = new Float64Array(depth.length), v = new Float64Array(depth.length);
+    for (let c=0; c<depth.length; c++) {
+      const divisor = Math.max(s.h[c], depth[c]);
+      if (divisor > 0) { u[c] = s.hu[c]/divisor; v[c] = s.hv[c]/divisor; }
+    }
+    s.setState(depth, u, v);
+    s.refreshWaveSpeed();
+    if (change.volume > 0) this.editAddedM3 += change.volume;
+    else this.editLostM3 -= change.volume;
+    this.frameAll = true;
+    for (let c=0; c<depth.length; c++) {
+      this.disp.h[c] = s.h[c];
+      this.disp.qu[c] = s.hu[c];
+      this.disp.qv[c] = s.hv[c];
+      this.disp.q2[c] = s.h[c]*(u[c]*u[c]+v[c]*v[c]);
+    }
+    this.checkHealth();
+    return change;
+  }
+
   private readonly terrainBrush = new RiverTerrainBrush();
   private terrainBrushBounds: TerrainBrushBounds | null = null;
 
@@ -878,7 +905,7 @@ export class LiveRiver {
     // With a world bed the default shape carries the world river's own flow
     // (one water, 2026-10-30); on the page it is RIVER_SHAPE_DEFAULT, as before.
     this.shape = getRiverShape();
-    const reach = parts?.reach ?? buildRiverReach(seed, headwaters ? headwatersGrid(reconstructed) : RIVER_GRID);
+    const reach = parts?.reach ?? buildRiverReach(seed, headwaters ? headwatersGrid(reconstructed) : getRiverWorldBed()?.grid ?? RIVER_GRID);
     this.reach = reach;
     this.grid = reach.grid;
     const { nx, nz, dx, x0, z0 } = reach.grid;

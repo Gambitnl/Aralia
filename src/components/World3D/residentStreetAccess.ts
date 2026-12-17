@@ -8,8 +8,8 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 08/11/2026, 05:47:21
- * Dependents: components/World3D/residentWorldOwner.ts
+ * Last Sync: 14/12/2026, 00:52:13
+ * Dependents: components/World3D/residentStreetMotion.ts, components/World3D/residentWorldOwner.ts
  * Imports: 12 files
  *
  * MULTI-AGENT SAFETY:
@@ -54,7 +54,7 @@ export function createResidentStreetAccess(ground:GroundWorld,burgId:number,memb
   const orientation=siteOrientationFromQuad(building.cornersM),c=Math.cos(orientation.rotationY),s=Math.sin(orientation.rotationY);
   const world=(x:number,z:number)=>({x:building.xM+x*c+z*s,z:building.zM-x*s+z*c});
   const rectangle=(x:number,z:number,w:number,d:number)=>[[-w/2,-d/2],[w/2,-d/2],[w/2,d/2],[-w/2,d/2]].map(([dx,dz])=>world(x+dx,z+dz));
-  const surface=groundSurfaceYM(ground,building.xM,building.zM);
+  const surface=(building.waterfront?.baseY ?? groundSurfaceYM(ground,building.xM,building.zM));
   const floors=building.parts.filter(p=>p.walkSurface==='floor'&&!p.furnishing&&!p.door&&p.renderRole!=='tactical-only'
    &&[p.x,p.z,p.w,p.d,p.h,p.baseY??0].every(Number.isFinite)&&p.w>0&&p.d>0&&p.h>0).map(part=>{
     const offset=sitePartLocalOffset(part,orientation.doorZSign),bottom=surface+(part.baseY??0)+part.h;
@@ -81,7 +81,7 @@ export function createResidentStreetAccess(ground:GroundWorld,burgId:number,memb
   const privateAccess=home&&claim?.length===1?claim[0].privateDoorAccess:undefined;
   const cells:Cell[]=[];
   for(const floor of visit!.plan.floors){
-   const support=floors.filter(f=>Math.abs((f.bottom-groundSurfaceYM(ground,building.xM,building.zM))-floor.level*STOREY)<.25);
+   const support=floors.filter(f=>Math.abs((f.bottom-(building.waterfront?.baseY ?? groundSurfaceYM(ground,building.xM,building.zM)))-floor.level*STOREY)<.25);
    // Missing structural support cannot be supplied by a room label.
    if(!support.length)return unresolved();
    const bottom=Math.min(...support.map(f=>f.bottom));

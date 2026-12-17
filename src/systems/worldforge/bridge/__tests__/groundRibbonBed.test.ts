@@ -79,6 +79,20 @@ function renderHit(mesh:{positions:Float32Array;indices:Uint32Array},cx:number,c
  try{return new THREE.Raycaster(new THREE.Vector3(x,100,z),new THREE.Vector3(0,-1,0)).intersectObject(object)[0]?.point.y;}
  finally{geometry.dispose();material.dispose();}
 }
+describe('continuous riverbank terrain', () => {
+ it('carries the bed and both banks in one terrain across a mixed-detail border', () => {
+  const g=source(65.532,4);
+  g.rivers[0].points[1].x=175;
+  const left=buildChunkBundle(sampleGroundChunk(g,0,0,17)).terrain;
+  const right=buildChunkBundle(sampleGroundChunk(g,1,0,5)).terrain;
+  for (const z of [57.5,60.9,62.2,65.532,68.7,70.2,73.4]) {
+   const expected=groundSurfaceY(g,128,z);
+   expect(renderHit(left,0,0,128,z)).toBeCloseTo(expected,3);
+   expect(renderHit(right,1,0,128,z)).toBeCloseTo(expected,3);
+  }
+ }, 15000);
+});
+
 describe('paired native polygon water and source terrain',()=>{
  it('exposes a lake between coarse vertices and keeps emitted water identical across display LODs',()=>{
   const g=lakeSource(),before=JSON.stringify(g),meshes=[2,17,65,129].map(r=>buildChunkBundle(sampleGroundChunk(g,0,0,r)));
@@ -166,5 +180,19 @@ describe('paired polygon source refusal and variation',()=>{
    expect(renderHit(b.water!,0,0,64,64)).toBeCloseTo(2,5);expect(renderHit(b.terrain,0,0,64,64)).toBeCloseTo(-2,5);
   }
   expect(JSON.stringify(g)).toBe(before);
+ });
+ it('keeps road and verge vertices overhanging a watered chunk border inside the copied bed packet',()=>{
+  const m=GROUND_METERS_PER_CELL;
+  const g=source(118,4);
+  g.cols=200;g.rows=200;
+  g.heights=Array.from({length:g.cols*g.rows},(_,i)=>metersToHeight(Math.abs(Math.floor(i/g.cols)*m-118)<4?-2:6));
+  g.biomeIds=Array(g.cols*g.rows).fill('plains');
+  g.extentMetersX=g.cols*m;g.extentMetersZ=g.rows*m;
+  // Route a road straight across chunk 0's eastern edge (x=128) with a wide ribbon
+  // so mitered corners and dirt verges overhang past the standard 1-cell border halo.
+  g.roads=[{points:[{x:110,z:118},{x:138,z:118}],widthM:5,surfaceWidthM:[5,5],colorHex:'#5a4b3c'}];
+  const bundle=buildChunkBundle(sampleGroundChunk(g,0,0,17));
+  expect(bundle.terrain.positions.length).toBeGreaterThan(0);
+  expect(bundle.roads?.indices.length??0).toBeGreaterThan(0);
  });
 });

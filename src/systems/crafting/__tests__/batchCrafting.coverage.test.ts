@@ -15,7 +15,8 @@ const rollDiceMock = vi.hoisted(() => vi.fn<(notation: string) => number>());
 vi.mock('../../dice/rollers', () => ({ rollDice: rollDiceMock }));
 
 import type { CraftingRecipe } from '../alchemyRecipes';
-import { attemptBatchCraft, DEFAULT_BATCH_CONFIG, getBatchDCDisplay } from '../batchCrafting';
+import { attemptBatchCraft, generateBatchCraftActions, DEFAULT_BATCH_CONFIG, getBatchDCDisplay } from '../batchCrafting';
+import type { BatchCraftResult } from '../batchCrafting';
 
 const recipe: CraftingRecipe = {
     id: 'batch_coverage_tonic',
@@ -26,7 +27,7 @@ const recipe: CraftingRecipe = {
     craftingDays: 1,
     goldCost: 5,
     ingredients: [{ itemId: 'rowan_berry', quantity: 1, name: 'Rowan Berry' }],
-    outputItemId: 'batch_coverage_tonic',
+    outputItemId: 'antitoxin',
     outputQuantity: 1,
     toolRequired: 'herbalism_kit',
     category: 'potion'
@@ -118,5 +119,38 @@ describe('getBatchDCDisplay', () => {
     it('uses the config DC step', () => {
         expect(getBatchDCDisplay(10, 3, { maxBatchSize: 5, dcIncreasePerItem: 2, timeMultiplier: 1 })).toBe('DC 14 (+4)');
         expect(getBatchDCDisplay(10, 4, { maxBatchSize: 5, dcIncreasePerItem: 0, timeMultiplier: 1 })).toBe('DC 10');
+    });
+});
+
+describe('batch crafting output preflight', () => {
+    const missingOutputRecipe: CraftingRecipe = {
+        ...recipe,
+        id: 'batch_missing_output',
+        outputItemId: 'batch_unregistered_output'
+    };
+
+    it('rolls nothing and reports no time or XP when the output cannot be granted', () => {
+        const result = attemptBatchCraft(missingOutputRecipe, 2, 0);
+        expect(rollDiceMock).not.toHaveBeenCalled();
+        expect(result.quantity).toBe(0);
+        expect(result.results).toEqual([]);
+        expect(result.totalSuccess).toBe(0);
+        expect(result.totalFailed).toBe(0);
+        expect(result.totalXpGained).toBe(0);
+        expect(result.totalTimeSpent).toBe(0);
+        expect(result.summary).toContain('not in the item catalog');
+    });
+
+    it('emits no deduction actions when the recipe output cannot be granted', () => {
+        const staleBatchResult: BatchCraftResult = {
+            quantity: 2,
+            results: [{ success: true, quality: 'standard', roll: 15, dc: 10 }],
+            totalSuccess: 1,
+            totalFailed: 1,
+            totalXpGained: 12,
+            totalTimeSpent: 864,
+            summary: 'stale result'
+        };
+        expect(generateBatchCraftActions(missingOutputRecipe, staleBatchResult)).toEqual([]);
     });
 });

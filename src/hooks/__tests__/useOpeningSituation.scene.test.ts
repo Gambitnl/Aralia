@@ -1,9 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { useOpeningSituation } from '../useOpeningSituation';
 import { createMockGameState } from '../../utils/core';
 import { INITIAL_GAME_ENTRY_STATE, type OpeningSituation } from '../../systems/gameEntry/types';
 import type { GameState } from '../../types';
+import { useReducer } from 'react';
+import type { AppAction } from '../../state/actionTypes';
+import { gameEntryReducer } from '../../state/reducers/gameEntryReducer';
 
 const SITUATION: OpeningSituation = {
   setting: { place: 'the docks', timeOfDay: 'dusk', weather: 'a cold drizzle' },
@@ -117,5 +120,80 @@ describe('useOpeningSituation — opening scene illustration', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(dispatched).toEqual([]);
+  });
+});
+
+function deferredScene() {
+  let resolve!: (url: string) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<string>((onResolve, onReject) => {resolve = onResolve; reject = onReject;});
+  return { promise, resolve, reject };
+}
+
+function renderCommittedOpening(generateScene: (prompt: string) => Promise<string>) {
+  const dispatched = vi.fn<(action: AppAction) => void>();
+  const generate = vi.fn().mockResolvedValue(SITUATION);
+  const hook = renderHook(() => {
+    const [state, dispatch] = useReducer(
+      (previous: GameState, action: AppAction) => ({...previous, ...gameEntryReducer(previous, action)}),
+      generatingState(),
+    );
+    useOpeningSituation(state, action => {dispatched(action);dispatch(action);}, {generate,generateScene,enableScene:true});
+    return {entry:state.gameEntry, dispatch};
+  });
+  return {...hook,dispatched};
+}
+
+describe('useOpeningSituation with a committed entry reducer', () => {
+  it.each(['ready', 'error'] as const)('settles delayed scene result as %s after the narrative commits',async expected=>{
+    const pending=deferredScene(),generateScene=vi.fn(()=>pending.promise);
+    const opening=renderCommittedOpening(generateScene);
+    await waitFor(()=>expect(opening.result.current.entry).toMatchObject({
+      status:'in-situation',sceneImage:{status:'generating'},
+    }));
+    expect(generateScene).toHaveBeenCalledOnce();
+    expect(opening.dispatched.mock.calls.map(([action])=>action.type)).toContain('START_CONVERSATION');
+    await act(async()=>{
+      if(expected==='ready')pending.resolve('assets/images/scenes/generated/opening_1.png');
+      else pending.reject(new Error('Scene service unavailable.'));
+    });
+    expect(opening.result.current.entry).toMatchObject({
+      status:'in-situation',sceneImage:expected==='ready'
+        ?{status:'ready',url:'assets/images/scenes/generated/opening_1.png',error:null}
+        :{status:'error',url:null,error:'Scene service unavailable.'},
+    });
+  });
+
+  it('does not attach the first illustration to a newly committed opening',async()=>{
+    const first=deferredScene(),second=deferredScene();
+    const generateScene=vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const opening=renderCommittedOpening(generateScene);
+    await waitFor(()=>expect(generateScene).toHaveBeenCalledTimes(1));
+    act(()=>{
+      opening.result.current.dispatch({type:'RESET_OPENING_SITUATION'});
+      opening.result.current.dispatch({type:'BEGIN_OPENING_SITUATION'});
+    });
+    await waitFor(()=>expect(generateScene).toHaveBeenCalledTimes(2));
+    await act(async()=>first.reject(new Error('Previous illustration failed.')));
+    expect(opening.result.current.entry).toMatchObject({
+      status:'in-situation',sceneImage:{status:'generating',url:null,error:null},
+    });
+    await act(async()=>second.resolve('assets/images/scenes/generated/current.png'));
+    expect(opening.result.current.entry?.sceneImage?.url).toBe('assets/images/scenes/generated/current.png');
+  });
+
+  it.each(['reset','unmount'] as const)('ignores a pending illustration after %s',async exit=>{
+    const pending=deferredScene(),opening=renderCommittedOpening(()=>pending.promise);
+    await waitFor(()=>expect(opening.result.current.entry).toMatchObject({
+      status:'in-situation',sceneImage:{status:'generating'},
+    }));
+    if(exit==='reset')act(()=>opening.result.current.dispatch({type:'RESET_OPENING_SITUATION'}));
+    else opening.unmount();
+    opening.dispatched.mockClear();
+    await act(async()=>pending.resolve('assets/images/scenes/generated/stale.png'));
+    expect(opening.dispatched).not.toHaveBeenCalled();
+    if(exit==='reset')expect(opening.result.current.entry).toMatchObject({
+      status:'idle',sceneImage:{status:'idle',url:null,error:null},
+    });
   });
 });

@@ -121,6 +121,8 @@ import type { AnimationState } from './characters/characterActor/models';
 import { TEAM_COLORS } from './characters/characterActor/actorTheme';
 import { actorHpColor } from './characters/characterActor/actorChromeHtml';
 import { GpuActorChrome } from './gpu/GpuActorChrome';
+import { GpuFrozenIce } from './gpu/GpuFrozenIce';
+import { isFrozenCombatant } from './characters/characterActor/frozenVisual';
 import { getDistance } from '../../utils/combat/combatUtils';
 import { heightM } from '@/systems/entities3d/types';
 import { registerAllParts } from '@/systems/entities3d/parts';
@@ -129,8 +131,10 @@ import { recipeFromCombatant } from '@/systems/entities3d/recipeFromCombatant';
 import {
   setEntityConditionTint,
   setEntityDeathFade,
+  setEntitySkinVeins,
   swapEntityMaterialsForGpu,
 } from '@/systems/entities3d/three/gpu/gpuMaterialSwap';
+import { skinVeinAppearanceFor } from '@/systems/entities3d/three/skinVeins';
 import { resolveDominantCondition } from '@/utils/visuals/conditionPalette';
 
 // WebGPU R3F requires the JSX intrinsics (<mesh>, <group>, ...) to resolve
@@ -621,6 +625,9 @@ const CharacterToken: React.FC<{
   activeCharacterId: string | null;
 }> = ({ character, allCharacters, groundY, isActive, isSelected, activeCharacterId }) => {
   const alive = character.currentHP > 0;
+  // Shared 3D Frozen read (agora-f821.4): reads conditions through the
+  // condition palette and returns false at 0 HP, so death keeps precedence.
+  const isFrozen = isFrozenCombatant(character);
   const team = character.team === 'player' ? 'player' : character.team === 'enemy' ? 'enemy' : 'neutral';
   const teamHex = team === 'player' ? '#4ea1ff' : team === 'enemy' ? '#e05a4a' : '#eab308';
   const ringHex = team === 'player' ? '#fbbf24' : team === 'enemy' ? '#ff2020' : '#fbbf24';
@@ -697,6 +704,7 @@ const CharacterToken: React.FC<{
     const { alive: isAlive, dominant } = bodyCuesRef.current;
     setEntityDeathFade(root, isAlive ? 0 : 1);
     setEntityConditionTint(root, dominant?.tintColor ?? null, dominant?.tintStrength ?? 0);
+    setEntitySkinVeins(root, skinVeinAppearanceFor(dominant?.key)?.strength ?? 0);
   }, []);
 
   // And these keep the cues current when the character changes WITHOUT the
@@ -710,6 +718,10 @@ const CharacterToken: React.FC<{
       bodyRootRef.current,
       dominantCondition?.tintColor ?? null,
       dominantCondition?.tintStrength ?? 0,
+    );
+    setEntitySkinVeins(
+      bodyRootRef.current,
+      skinVeinAppearanceFor(dominantCondition?.key)?.strength ?? 0,
     );
   }, [alive, blueprint, dominantCondition]);
 
@@ -773,7 +785,7 @@ const CharacterToken: React.FC<{
       animTimeRef.current = 0;
     }
     if (!groupRef.current) return;
-    groupRef.current.rotation.y = facing + (alive ? Math.sin(s.clock.elapsedTime * 0.8 + character.position.x) * 0.05 : 0);
+    groupRef.current.rotation.y = facing + (alive && !isFrozen ? Math.sin(s.clock.elapsedTime * 0.8 + character.position.x) * 0.05 : 0);
   });
 
   const x = character.position.x + 0.5;
@@ -797,7 +809,9 @@ const CharacterToken: React.FC<{
             animState={alive ? animState : 'death'}
             animTimeRef={animTimeRef}
             adaptMaterials={adaptMaterials}
+            holdPose={isFrozen}
           />
+          {isFrozen && <GpuFrozenIce frame={blueprint.frame} />}
         </group>
       </group>
       {/* Nameplate, HP pip, defeat + temp-HP markers, defense/condition chips. */}

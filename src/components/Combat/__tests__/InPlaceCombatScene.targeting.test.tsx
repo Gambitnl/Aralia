@@ -1,4 +1,5 @@
 import React from 'react';
+import { BufferGeometry, Mesh, PlaneGeometry, Scene } from 'three';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Ability, BattleMapData, BattleMapTile, CombatAction, CombatCharacter } from '../../../types/combat';
@@ -29,20 +30,34 @@ let lastLayerProps: {
 } = {};
 
 let lastSceneLoader: unknown = null;
+let lastTerrainTrace: { onCommit: (scene: Scene) => void; onFrame: () => void } | undefined;
+let notifyChunks: ((count: number) => void) | undefined;
+let sampleCanvas: ((frame: {scene: Scene; clock: {elapsedTime: number}}) => void) | undefined;
+let sceneTime = 0;
+const frame = (scene: Scene) => act(()=>sampleCanvas?.({scene,clock:{elapsedTime:sceneTime += 1}}));
+vi.mock('@react-three/fiber', () => ({ useFrame: (cb: typeof sampleCanvas) => {sampleCanvas = cb;} }));
 vi.mock('../../World3D/World3DScene', () => ({
-  default: ({ combatLayer, loader }: { combatLayer?: React.ReactNode; loader?: unknown }) => {
+  default: ({ combatLayer, loader, onChunkUpdate, terrainCommitTrace }: { combatLayer?: React.ReactNode; loader?: unknown; onChunkUpdate?: (count: number) => void; terrainCommitTrace?: typeof lastTerrainTrace }) => {
+    notifyChunks = onChunkUpdate;
     lastSceneLoader = loader;
+    lastTerrainTrace = terrainCommitTrace;
     return <div data-testid="mock-world3d-scene">{combatLayer}</div>;
   },
 }));
 
 // The fight builds its own worker chunk loader (2026-10-30); jsdom has no
 // Worker, so the loader is a recorded stand-in.
+const pendingChunks: Array<{ promise: Promise<unknown>; resolve: (value: unknown) => void }> = [];
 const loaderLog: Array<{ ground: unknown; disposed: boolean; loader: unknown }> = [];
 vi.mock('../../World3D/createGroundWorkerChunkLoader', () => ({
   createGroundWorkerChunkLoader: (ground: unknown) => {
     const entry = { ground, disposed: false, loader: null as unknown };
-    const loader = Object.assign(() => new Promise(() => {}), { dispose: () => { entry.disposed = true; } });
+    const loader = Object.assign(() => {
+      let resolve!: (value: unknown) => void;
+      const promise = new Promise(ready => { resolve = ready; });
+      pendingChunks.push({ promise, resolve });
+      return promise;
+    }, { dispose: () => { entry.disposed = true; } });
     entry.loader = loader;
     loaderLog.push(entry);
     return loader;
@@ -132,10 +147,10 @@ function makeGoblin(position: { x: number; y: number }): CombatCharacter {
   });
 }
 
-function renderScene(characters: CombatCharacter[]) {
+function renderScene(characters: CombatCharacter[], ready = true) {
   const committed: CombatAction[] = [];
   const notices: string[] = [];
-  render(
+  const { unmount } = render(
     <InPlaceCombatScene
       characters={characters}
       mapData={makePatch()}
@@ -149,7 +164,18 @@ function renderScene(characters: CombatCharacter[]) {
       onNotify={(message) => notices.push(message)}
     />,
   );
-  return { committed, notices };
+  if (ready) proveMountedTerrain();
+  return { committed, notices, unmount };
+}
+
+function proveMountedTerrain() {
+  const scene=new Scene(), geometry=new PlaneGeometry(1,1);
+  const terrain=new Mesh(geometry);
+  terrain.name='world3d:terrain';
+  scene.add(terrain);
+  act(()=>notifyChunks?.(1));
+  frame(scene);
+  geometry.dispose();
 }
 
 /** Drive the layer's own ground-pick callback — the callback a real raycast hit invokes. */
@@ -160,6 +186,10 @@ function groundPick(xM: number, zM: number) {
 describe('InPlaceCombatScene in-scene targeting', () => {
   beforeEach(() => {
     lastLayerProps = {};
+    pendingChunks.length = 0;
+    notifyChunks = undefined;
+    sampleCanvas = undefined;
+    sceneTime = 0;
     setFightInPlaceHandoff({
       ground: { heights: [7] },
       loader: {},
@@ -178,6 +208,134 @@ describe('InPlaceCombatScene in-scene targeting', () => {
   // ==========================================================================
   // Pure referee helpers
   // ==========================================================================
+
+  it('withholds map guidance and selection until the owned canvas mounts nonempty admitted terrain', () => {
+    renderScene([makeHero([makeSwordAbility()])], false);
+    const loading=()=>expect(screen.getByText('Loading local battlefield… 2D available.')).toBeVisible();
+    loading();
+    expect(lastLayerProps.onGroundPick).toBeUndefined();
+
+    const scene=new Scene(), geometry=new PlaneGeometry(1,1), emptyGeometry=new BufferGeometry();
+    const wrongMesh=new Mesh(geometry);
+    wrongMesh.name='world3d:terrain-skirt';
+    const terrain=new Mesh<BufferGeometry>(geometry);
+    terrain.name='world3d:terrain';
+    scene.add(wrongMesh,terrain);
+    frame(scene);loading();
+    terrain.geometry=emptyGeometry;
+    act(()=>notifyChunks?.(1));
+    frame(scene);loading();
+    terrain.geometry=geometry;
+    terrain.visible=false;
+    frame(scene);loading();
+    terrain.visible=true;
+    frame(scene);
+    expect(screen.getByText(/click the ground to move/i)).toBeVisible();
+    expect(lastLayerProps.onGroundPick).toBeTypeOf('function');
+
+    act(()=>notifyChunks?.(0));loading();
+    expect(lastLayerProps.onGroundPick).toBeUndefined();
+    geometry.dispose();emptyGeometry.dispose();
+  });
+
+
+  it('only emits bounded, deduplicated readiness labels when explicitly opted in', () => {
+    const oldURL = window.location.href;
+    const oldMark = Object.getOwnPropertyDescriptor(window.performance, 'mark');
+    const mark = vi.fn();
+    Object.defineProperty(window.performance, 'mark', { configurable: true, value: mark });
+    try {
+      window.history.replaceState(null, '', '/');
+      const withoutTrace = renderScene([makeHero([])], false);
+      expect(screen.getByText(/Loading local battlefield.*2D available/)).toBeVisible();
+      withoutTrace.unmount();
+      expect(mark).not.toHaveBeenCalled();
+
+      window.history.replaceState(null, '', '/?combatReadyTrace=1');
+      const traced = renderScene([makeHero([])], false);
+      act(() => notifyChunks?.(1));
+      act(() => notifyChunks?.(7)); // same effective state
+      frame(new Scene()); // first production scan runs, but finds no eligible terrain
+      proveMountedTerrain();
+      act(() => notifyChunks?.(0));
+      traced.unmount();
+      renderScene([makeHero([])], false).unmount();
+
+      const labels = mark.mock.calls.map(([label]) => label);
+      const generations = labels.map(label => label.split(':')[2]);
+      expect(new Set(generations.slice(0, 9)).size).toBe(1);
+      expect(generations[9]).not.toBe(generations[0]);
+      expect(labels.map(label => label.split(':').slice(3).join(':'))).toEqual([
+        'loaded-chunks-zero:material-terrain-unmounted:pending:banner-visible',
+        'admission-subscriber-mounted',
+        'loaded-chunks-positive:material-terrain-unmounted:pending:banner-visible',
+        'first-admission-frame-empty',
+        'admission-positive-enqueued',
+        'ready-dom-committed',
+        'loaded-chunks-positive:material-terrain-mounted:ready:banner-hidden',
+        'loaded-chunks-zero:material-terrain-unmounted:pending:banner-visible',
+        'owner-ended',
+        'loaded-chunks-zero:material-terrain-unmounted:pending:banner-visible',
+        'owner-ended',
+      ]);
+    } finally {
+      window.history.replaceState(null, '', oldURL);
+      if (oldMark) Object.defineProperty(window.performance, 'mark', oldMark);
+      else Reflect.deleteProperty(window.performance, 'mark');
+    }
+  });
+
+
+  it('distinguishes raw chunk, visible commit and frame without accepting a retired loader', async () => {
+    const oldURL = window.location.href;
+    const oldMark = Object.getOwnPropertyDescriptor(window.performance, 'mark');
+    const mark = vi.fn();
+    Object.defineProperty(window.performance, 'mark', { configurable: true, value: mark });
+    const terrain = { positions: new Float32Array(9), indices: new Uint32Array(3) };
+    const scene = new Scene(), geometry = new PlaneGeometry(1, 1);
+    const mesh = new Mesh(geometry);
+    mesh.name = 'world3d:terrain';
+    try {
+      window.history.replaceState(null, '', '/');
+      const off = renderScene([makeHero([])], false);
+      expect(lastTerrainTrace).toBeUndefined();
+      expect(lastSceneLoader).toBe(loaderLog.at(-1)?.loader);
+      off.unmount();
+      window.history.replaceState(null, '', '/?combatReadyTrace=1');
+      const obsolete = renderScene([makeHero([])], false);
+      const oldRequest = (lastSceneLoader as () => Promise<unknown>)();
+      expect(oldRequest).toBe(pendingChunks.at(-1)?.promise);
+      const oldResolve = pendingChunks.at(-1)!.resolve;
+      obsolete.unmount();
+      const current = renderScene([makeHero([])], false);
+      const trace = lastTerrainTrace!;
+      const labels = () => mark.mock.calls.map(([label]) => label.split(':').at(-1))
+        .filter(label => label?.startsWith('first-'));
+      oldResolve({ terrain });
+      await oldRequest;
+      const emptyRequest = (lastSceneLoader as () => Promise<unknown>)();
+      pendingChunks.at(-1)!.resolve({ terrain: { ...terrain, indices: new Uint32Array() } });
+      await emptyRequest;
+      trace.onCommit(scene);
+      trace.onFrame();
+      expect(labels()).toEqual(['first-canvas-frame']);
+      const valid = (lastSceneLoader as () => Promise<unknown>)();
+      pendingChunks.at(-1)!.resolve({ terrain });
+      await valid;
+      expect(labels()).toEqual(['first-canvas-frame', 'first-worker-terrain-triangles']);
+      scene.add(mesh);
+      trace.onCommit(scene);
+      expect(labels().at(-1)).toBe('first-terrain-commit');
+      trace.onFrame(); trace.onFrame(); trace.onCommit(scene);
+      expect(labels()).toEqual(['first-canvas-frame', 'first-worker-terrain-triangles', 'first-terrain-commit', 'first-frame-after-terrain-commit']);
+      current.unmount();
+    } finally {
+      geometry.dispose();
+      window.history.replaceState(null, '', oldURL);
+      if (oldMark) Object.defineProperty(window.performance, 'mark', oldMark);
+      else Reflect.deleteProperty(window.performance, 'mark');
+    }
+  });
 
   it('streams the world through its own chunk loader, built from the handed-over ground and disposed at the end', () => {
     // Exploration disposes its own loader when it unmounts at the phase swap,

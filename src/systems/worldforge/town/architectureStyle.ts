@@ -614,13 +614,15 @@ export function resolveArchitectureVariant(
     roofForm = 'flat';
   }
 
-  // Temple must never present a flat roof (temples get a pitched top); keep MAY
-  // be flat (parapet). If a flat form slipped through for a temple, lift it to
-  // the family's first non-flat form (or 'gable' as the universal pitched form).
+  // Temple must never present a flat roof (temples get a pitched top). If a
+  // flat form slipped through for a temple, lift it to the family's first
+  // non-flat form (or 'gable' as the universal pitched form). Keeps follow
+  // the same family/climate grammar as other buildings (owner ruling
+  // 2026-12-17, GG-223: no always-flat keep override; flat only where the
+  // family offers it / arid climate selects it, above).
   if (roofForm === 'flat' && buildingType === 'temple') {
     roofForm = family.roofForms.find((f) => f !== 'flat') ?? 'gable';
   }
-  if (buildingType === 'keep') roofForm = 'flat';
 
   // Silhouette changes stay within a narrow band. Detached/courtyard roofs gain
   // individual profile variation; connected rows repeat one block rhythm while
@@ -685,13 +687,14 @@ export function resolveStyle(input: ResolveStyleInput, path: SeedPath): StyleRes
   const offers = (f: RoofForm) => fam.roofForms.includes(f);
   if (input.climate === 'cold' && offers('steep')) roofForm = 'steep';
   else if (input.climate === 'arid' && offers('flat')) roofForm = 'flat';
-  // Temple must never present a flat roof (temples get a pitched top); keep MAY
-  // be flat (parapet). If a flat form slipped through for a temple, lift it to
-  // the family's first non-flat form (or 'gable' as the universal pitched form).
+  // Temple must never present a flat roof (temples get a pitched top). If a
+  // flat form slipped through for a temple, lift it to the family's first
+  // non-flat form (or 'gable' as the universal pitched form). Keeps follow
+  // the same family/climate grammar as other buildings (owner ruling
+  // 2026-12-17, GG-223: no always-flat keep override).
   if (roofForm === 'flat' && input.buildingType === 'temple') {
     roofForm = fam.roofForms.find((f) => f !== 'flat') ?? 'gable';
   }
-  if (input.buildingType === 'keep') roofForm = 'flat';
 
   // Roof pitch starts from the approved form/climate rule. Identified buildings
   // then receive a small individual scale, which changes the skyline without

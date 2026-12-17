@@ -23,7 +23,12 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { CombatCharacter, CombatAction, BattleMapData } from '../../types/combat';
-import { evaluateCombatTurn, type CombatTurnOptions } from '../../utils/combat/combatAI';
+import {
+    evaluateCombatTurn,
+    type AllyTacticsPolicy,
+    type AllyTacticsPreset,
+    type CombatTurnOptions,
+} from '../../utils/combat/combatAI';
 import type { CombatDifficulty } from '../../config/combatConfig';
 import { useAIConfig, resolveThinkingDelayMs } from '../../context/AIConfigContext';
 import { useOptionalGameState } from '../../state/GameContext';
@@ -56,6 +61,8 @@ interface UseCombatAIProps {
     endTurn: () => void;
     /** Set of character IDs that are controlled by AI (in addition to 'enemy' team) */
     autoCharacters: Set<string>;
+    /** Optional per-character tactics policy or preset for AI-controlled allies (G31 / GG-214). */
+    allyTactics?: Record<string, AllyTacticsPolicy | AllyTacticsPreset>;
 }
 
 /**
@@ -76,15 +83,16 @@ export const useCombatAI = ({
     executeAction,
     executeAbility,
     endTurn,
-    autoCharacters
+    autoCharacters,
+    allyTactics,
 }: UseCombatAIProps) => {
-    // State machine for the AI's turn execution
-    // idle: Not an AI turn, or waiting for turn start
-    // thinking: Simulating "thought" delay before acting
-    // acting: Currently calculating or executing an action (prevents double-execution)
-    // done: AI has finished its actions for the turn
-    const [aiState, setAiState] = useState<'idle' | 'thinking' | 'acting' | 'done'>('idle');
-
+    // One claim per active actor boundary. A completed enemy's phase, action
+    // budget, and pending async result do not belong to its successor.
+    type AiTurnOwner = { id: string; actions: number; inFlight: boolean };
+    type AiPhase = 'idle' | 'thinking' | 'acting' | 'done';
+    const turnOwner = useRef<AiTurnOwner | null>(null);
+    const [machine, setMachine] = useState<{ owner: AiTurnOwner; phase: AiPhase } | null>(null);
+    useEffect(() => () => { turnOwner.current = null; }, []);
     // Pacing comes from context, so a host can retune the per-difficulty delays
     // or give one creature its own pace. With no provider mounted the context
     // default reproduces the table this hook used to import directly.
@@ -116,8 +124,13 @@ export const useCombatAI = ({
      */
     const turnOptionsFor = (character: CombatCharacter): CombatTurnOptions => {
         const memory = npcMemory?.[character.id];
-        if (!memory || !gameTime) return { activeLightSources };
-        return { activeLightSources, stance: { memory, gameDay: getGameDay(gameTime) } };
+        const tactics = allyTactics?.[character.id];
+        if (!memory || !gameTime) return { activeLightSources, ...(tactics ? { tactics } : {}) };
+        return {
+            activeLightSources,
+            stance: { memory, gameDay: getGameDay(gameTime) },
+            ...(tactics ? { tactics } : {}),
+        };
     };
 
     const thinkingDelayFor = (character: CombatCharacter): number => resolveThinkingDelayMs(
@@ -127,52 +140,32 @@ export const useCombatAI = ({
         readTemplateId(character)
     );
 
-    // Track actions to prevent infinite loops while still allowing a full
-    // move/action sequence to resolve within the current turn.
-    const [aiActionsPerformed, setAiActionsPerformed] = useState(0);
-    const aiActionsPerformedRef = useRef(0);
-    // Paying a cost publishes a roster update before an awaited attack has
-    // finished. Claim the decision synchronously so that render cannot plan
-    // End Turn (or another attack) against the half-resolved action.
-    const actionInFlightRef = useRef(false);
-    const activeActorRef = useRef<string | null>(null);
-
     /**
      * Effect: Turn Start / AI Activation
      * Watches for changes in the current active character.
      * If the new character is an enemy or auto-controlled, initiates the AI workflow.
      */
     useEffect(() => {
-        if (!currentCharacterId) return;
+        if (turnOwner.current?.id !== currentCharacterId) {
+            turnOwner.current = currentCharacterId
+                ? { id: currentCharacterId, actions: 0, inFlight: false }
+                : null;
+        }
+        const owner = turnOwner.current;
+        if (!owner) return;
 
-        // We must find the character object to check its team
-        const character = characters.find(c => c.id === currentCharacterId);
+        const character = characters.find(c => c.id === owner.id);
         if (!character) return;
-
-        // Roster/resource changes are still the same turn. They must not
-        // replenish the bounded AI action budget.
-        if (activeActorRef.current !== currentCharacterId) {
-            activeActorRef.current = currentCharacterId;
-            aiActionsPerformedRef.current = 0;
-            setTimeout(() => setAiActionsPerformed(0), 0);
-        }
-
         const isAiControlled = character.team === 'enemy' || autoCharacters.has(character.id);
-
-        if (isAiControlled) {
-            // It is an AI turn. 
-            // We introduce a delay to allow the UI to update and creating a natural pacing.
-            // This transitions the state to 'thinking' only if we are idle (turn just started).
-            const delay = thinkingDelayFor(character);
-            const timer = setTimeout(() => {
-                setAiState(prev => prev === 'idle' ? 'thinking' : prev);
-            }, delay);
-
-            return () => clearTimeout(timer);
-        } else {
-            // Human turn, ensure AI is idle
-            setTimeout(() => setAiState('idle'), 0);
-        }
+        const timer = setTimeout(() => {
+            if (turnOwner.current !== owner) return;
+            if (!isAiControlled) {
+                setMachine(prev => prev?.owner === owner && prev.phase === 'idle' ? prev : { owner, phase: 'idle' });
+            } else {
+                setMachine(prev => prev?.owner !== owner || prev.phase === 'idle' ? { owner, phase: 'thinking' } : prev);
+            }
+        }, isAiControlled ? thinkingDelayFor(character) : 0);
+        return () => clearTimeout(timer);
     }, [currentCharacterId, characters, autoCharacters, difficulty, aiConfig]);
 
 
@@ -182,14 +175,17 @@ export const useCombatAI = ({
      * It evaluates the board, chooses an action, executes it, and then loops or ends.
      */
     useEffect(() => {
-        if (aiState !== 'thinking' || actionInFlightRef.current) return;
-
+        const owner = turnOwner.current;
+        if (!owner || machine?.owner !== owner || machine.phase !== 'thinking' || owner.inFlight) return;
+        const transition = (phase: AiPhase) => {
+            if (turnOwner.current === owner) setMachine({ owner, phase });
+        };
         // 1. Validate Context
         // We need the current character to perform any action plan.
         const character = characters.find(c => c.id === currentCharacterId);
         if (!character) {
             // If character disappeared (e.g. died mid-turn?), abort to idle
-            setTimeout(() => setAiState('idle'), 0);
+            setTimeout(() => transition('idle'), 0);
             return;
         }
 
@@ -197,15 +193,15 @@ export const useCombatAI = ({
         // due to an untracked setTimeout carrying over from the previous enemy turn.
         const isAiControlled = character.team === 'enemy' || autoCharacters.has(character.id);
         if (!isAiControlled) {
-            setTimeout(() => setAiState('idle'), 0);
+            setTimeout(() => transition('idle'), 0);
             return;
         }
 
         // 2. Safety / Existential Checks
         // Prevent infinite loops with a hard cap on actions per turn (e.g. Move + Action + Bonus)
         // Also requires mapData to be present for pathfinding.
-        if (aiActionsPerformedRef.current >= MAX_AI_ACTIONS_PER_TURN || !mapData) {
-            setAiState('done');
+        if (owner.actions >= MAX_AI_ACTIONS_PER_TURN || !mapData) {
+            transition('done');
             endTurn();
             return;
         }
@@ -214,10 +210,10 @@ export const useCombatAI = ({
         // We use an async function to allow for potential future async evaluations,
         // though evaluateCombatTurn is currently synchronous.
         const performTurnLogic = async () => {
-            actionInFlightRef.current = true;
+            owner.inFlight = true;
             try {
             // Lock the state to prevent re-entry while processing
-            setAiState('acting');
+            transition('acting');
 
             // 4. Evaluate Best Move
             // evaluateCombatTurn (in combatAI.ts) analyzes the board and returns the optimal CombatAction.
@@ -226,7 +222,7 @@ export const useCombatAI = ({
 
             if (action.type === 'end_turn') {
                 // AI decided it has nothing productive left to do
-                setAiState('done');
+                transition('done');
                 endTurn();
             } else if (action.type === 'ability' && action.abilityId) {
                 const ability = character.abilities.find(a => a.id === action.abilityId);
@@ -237,12 +233,12 @@ export const useCombatAI = ({
                         action.targetPosition || character.position,
                         action.targetCharacterIds || []
                     );
-                    aiActionsPerformedRef.current += 1;
-                    setAiActionsPerformed(aiActionsPerformedRef.current);
-                    setTimeout(() => setAiState('thinking'), thinkingDelayFor(character));
+                    if (turnOwner.current !== owner) return;
+                    owner.actions += 1;
+                    setTimeout(() => transition('thinking'), thinkingDelayFor(character));
                 } else {
                     console.warn(`AI Action failed: Ability ${action.abilityId} not found.`);
-                    setAiState('done');
+                    transition('done');
                     endTurn();
                 }
             } else {
@@ -250,28 +246,28 @@ export const useCombatAI = ({
                 // Attempt to perform the chosen action (Move/Attack/etc).
                 // executeAction handles the game engine updates.
                 const success = await executeAction(action);
+                if (turnOwner.current !== owner) return;
 
                 if (success) {
                     // Increment counter to eventually hit determining condition (max actions or end_turn decision)
-                    aiActionsPerformedRef.current += 1;
-                    setAiActionsPerformed(aiActionsPerformedRef.current);
+                    owner.actions += 1;
 
                     // 6. Loop Back
                     // After a successful action, we go back to 'thinking'.
                     // This allows the AI to make a *sequence* of moves (e.g., Move then Attack).
                     // We apply the delay again for pacing between individual actions.
                     // This delay is also configurable via the difficulty setting.
-                    setTimeout(() => setAiState('thinking'), thinkingDelayFor(character));
+                    setTimeout(() => transition('thinking'), thinkingDelayFor(character));
                 } else {
                     // Action failed (e.g., resource exhaustion not caught by planner).
                     // Fallback to ending turn to prevent getting stuck in 'acting' state.
                     console.warn(`AI Action failed: ${action.type}. Ending turn.`);
-                    setAiState('done');
+                    transition('done');
                     endTurn();
                 }
             }
             } finally {
-                actionInFlightRef.current = false;
+                owner.inFlight = false;
             }
         };
 
@@ -283,7 +279,7 @@ export const useCombatAI = ({
         // sufficient to prevent double-execution. Consider using a ref for characters if
         // performance issues arise in large battles.
     }, [
-        aiState,
+        machine,
         characters,
         mapData,
         activeLightSources,
@@ -301,5 +297,5 @@ export const useCombatAI = ({
     ]);
 
     // Return the state mostly for debug/visualization purposes if needed
-    return { aiState };
+    return { aiState: machine?.owner.id === currentCharacterId ? machine?.phase ?? 'idle' : 'idle' };
 };

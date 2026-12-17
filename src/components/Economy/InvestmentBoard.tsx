@@ -64,6 +64,9 @@ const InvestmentBoard: React.FC<InvestmentBoardProps> = ({
                             <h3 className="text-lg font-cinzel text-amber-300 mb-3 flex items-center gap-2">
                                 <span>🐪</span> Caravan Ventures
                             </h3>
+                            <p className="mb-3 text-sm text-amber-100/80">
+                                At arrival, market conditions can change actual returns.
+                            </p>
                             {activeRoutes.length === 0 ? (
                                 <p className="text-amber-500/50 italic text-sm">No active trade routes available for investment.</p>
                             ) : (
@@ -121,7 +124,7 @@ const CaravanNotice: React.FC<{
                 <div>
                     <p className="font-cinzel text-amber-200">{route.name}</p>
                     <p className="text-xs text-amber-500/60 mt-1">
-                        {route.goods.join(', ')} | Profit potential: {route.profitability}%
+                        {route.goods.join(', ')} | Base profitability score: {route.profitability}/100
                     </p>
                     <p className={`text-xs mt-1 ${riskColor}`}>
                         Risk: {riskLabel} ({(route.riskLevel * 100).toFixed(0)}%)

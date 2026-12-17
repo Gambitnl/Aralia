@@ -24,7 +24,7 @@ import { getBridgeAtlas, getWorldforgeLocalForCell } from '../bridge/legacySubma
 import { entry3DAnchorForCell } from '../local/gridAtlasBridge';
 import { biomeIdForCell } from '../local/biomeForCell';
 import { FEET_PER_FMG_PIXEL } from '../adapter/atlasArtifact';
-import { generateRegionFromSource as generateRegion,type TerrainSourceRevision } from '../region/terrainSource';
+import { CURRENT_TERRAIN_REVISION, generateRegionFromSource as generateRegion,type TerrainSourceRevision } from '../region/terrainSource';
 import { makeSeedPath, rootSeedPath, rngFromPath } from '../seedPath';
 import { landSpeedFactor, landDanger, navDC, climbFactorFor } from './routeTerrain';
 import { planFastestRoute, type RoutePlan, type TravelGraph } from '../../travel/routePlanning';
@@ -221,7 +221,7 @@ export function planLocalTerrainRoute(
 
 const terrainCache = new Map<string, RegionArtifact[]>();
 function journeyRegions(seed: number, cell: number, origin: Point, destination: Point, terrainRevision?:TerrainSourceRevision): RegionArtifact[] {
-  const key = `${seed}:${cell}:${origin.join(',')}:${destination.join(',')}:terrain:${terrainRevision ?? 2}`;
+  const key = `${seed}:${cell}:${origin.join(',')}:${destination.join(',')}:terrain:${terrainRevision ?? CURRENT_TERRAIN_REVISION}`;
   const cached = terrainCache.get(key); if (cached) return cached;
   const atlas = getBridgeAtlas(seed), result: RegionArtifact[] = [];
   const loX = Math.min(origin[0], destination[0]) - PADDING_FT - STEP_FT;
@@ -311,7 +311,7 @@ export function quoteLocalGroundJourney(state: GameState, drilldown: AtlasGround
     ...(forced ? { forcedMarch: forced } : {}),
     ...(dangerRoll.encounter ? { encounterMessage: 'Danger interrupts your journey.', encounter: { kind: 'land-route-ambush' as const, monsters: pickTravelEncounterMonsters(route, path), routeCells: route.cells } } : {}),
   };
-  const key = JSON.stringify([state.worldforgeTerrainRevision ?? 2, path, origin, destination, state.party.map(p => [p.id, p.hp, p.conditions]), state.inventory, state.travelMinutesRemainder, meta,
+  const key = JSON.stringify([state.worldforgeTerrainRevision ?? CURRENT_TERRAIN_REVISION, path, origin, destination, state.party.map(p => [p.id, p.hp, p.conditions]), state.inventory, state.travelMinutesRemainder, meta,
     ...(townRoute ? ['town-streets', route.points] : [])]);
   return { key, label: drilldown.focus.label, biomeId, route, meta, totalSeconds, encounterChance: dangerRoll.chance,
     ...(townRoute ? {routeKind: 'town-streets' as const} : {}),

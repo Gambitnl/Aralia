@@ -46,6 +46,25 @@ describe('explicit local compute choice',()=>{
   }));
   expect(fetchMock).not.toHaveBeenCalled();
  });
+ it('requests a final answer with a bounded 800-token local Qwen3 opening budget',async()=>{
+  vi.mocked(resolveModelForTask).mockResolvedValue('qwen3:8b-q4_K_M');
+  await new OllamaClient().generateForTask({taskType:'opening_situation',prompt:'Opening'});
+  expect(bodyAt()).toMatchObject({model:'qwen3:8b-q4_K_M',think:false,format:'json',options:{num_predict:800}});
+  expect(bodyAt().options).not.toHaveProperty('think');
+ });
+ it('keeps task and provider defaults for other requests',async()=>{
+  vi.mocked(resolveModelForTask).mockResolvedValueOnce('qwen3:8b-q4_K_M').mockResolvedValueOnce('llama3.2');
+  await new OllamaClient().generateForTask({taskType:'npc_dialogue',prompt:'Hello'});
+  await new OllamaClient().generateForTask({taskType:'opening_situation',prompt:'Opening'});
+  expect(bodyAt(0)).not.toHaveProperty('think');
+  expect(bodyAt(1)).not.toHaveProperty('think');
+  expect(bodyAt(1).options.num_predict).toBe(420);
+  cloud.active=true;
+  cloud.generate.mockResolvedValueOnce({ok:true,data:{response:'cloud'},model:'chosen-cloud'});
+  await new OllamaClient().generateForTask({taskType:'opening_situation',prompt:'Opening'});
+  expect(cloud.generate).toHaveBeenLastCalledWith({taskType:'opening_situation',prompt:'Opening'});
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+ });
  it('does not add a device override for the default Automatic choice',async()=>{
   await new OllamaClient().generateForTask({taskType:'npc_dialogue',prompt:'Hello'});
   expect(bodyAt().options).not.toHaveProperty('num_gpu');

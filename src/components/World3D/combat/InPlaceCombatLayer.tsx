@@ -27,13 +27,14 @@
  * colored pawn stays for a token without its combatant.
  */
 import React, { useMemo, useRef } from 'react';
-import { useFrame, type ThreeEvent } from '@react-three/fiber';
+import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import type { SceneOrigin } from '@/systems/world3d/sceneOrigin';
 import { worldToScene } from '@/systems/world3d/sceneOrigin';
 import type { GroundWorld } from '@/systems/worldforge/bridge/groundChunkLoader';
 import { groundSurfaceYM } from '../terrain/groundSurfaceYM';
+import { adaptWorldEntityForWebGpu } from '../worldEntityGpu';
 import { CharacterActor } from '@/components/BattleMap/characters';
 import type { CombatCharacter } from '@/types/combat';
 import {
@@ -188,6 +189,8 @@ interface ActorBodyProps {
 const ActorBody: React.FC<ActorBodyProps> = ({
   token, character, characters, ground, sceneOrigin, anchorXM, anchorZM, patchDims, activeCharacterId, onGroundPick,
 }) => {
+  // This actor draws inside the world canvas, not the arena renderer.
+  const webGpu = useThree(({ gl }) => (gl as { isWebGPURenderer?: boolean }).isWebGPURenderer === true);
   const o = arenaGroupOriginM(token, character.position, { xM: anchorXM, zM: anchorZM }, patchDims);
   const origin = worldToScene(o.xM, o.zM, sceneOrigin);
   // The ground under the token, in arena units (the group scales units to meters).
@@ -207,6 +210,7 @@ const ActorBody: React.FC<ActorBodyProps> = ({
         activeCharacterId={activeCharacterId}
         // The quiet marker set: the arena's chrome shouts over a lit town.
         chrome="town"
+        adaptBodyMaterials={webGpu ? adaptWorldEntityForWebGpu : undefined}
       />
     </group>
   );

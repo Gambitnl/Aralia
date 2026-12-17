@@ -67,7 +67,7 @@ import {
   planFeetToSiteLocal,
   type SitePlacement,
 } from "./interiorPlacement";
-import OccupantFigure from "./OccupantFigure";
+import OccupantFigure, { type OccupantMotionSignal } from "./OccupantFigure";
 import { useInteriorClockRef } from "./InteriorHourContext";
 import { GroundFurnishingContext } from './GroundFurnishingContext';
 import { residentWithinContactRange, type ReadResidentPick } from './groundResidentInteraction';
@@ -82,7 +82,7 @@ import { resolveGroundWaterWalk } from './groundWaterMovement';
 import { groundWalkHeight, isGroundBodyClear, canGroundBodyTurn, resolveGroundWalk, type GroundWalkSurfaces } from './groundBuildingMotion';
 import { appendDebugLog } from '../../utils/debugLog';
 import {createInteriorRouteTask,type InteriorRouteSearch} from './groundInteriorRoute';
-import {marketIntermediateOccupied,residentMarketDetourSteps} from './residentMarketDetour';
+import {marketDetourCrowdForReplan,marketIntermediateOccupied,residentMarketDetourSteps} from './residentMarketDetour';
 import {advanceResidentStreetMotion,cancelResidentStreetMotion,type ResidentStreetMotionState} from './residentStreetMotion';
 import {marketRouteContains,type BusinessMarketDetour} from '../../systems/economy/businessMarketVisit';
 import { siteDoorKey, worldOffsetToSiteLocal } from '@/systems/worldforge/bridge/sitePartTransform';
@@ -90,6 +90,7 @@ import {cancelResidentInteriorPlanning,createResidentPlanningFrameBudget,type Re
 import type { TownRoster } from '@/systems/worldforge/roster/types';
 import {residentStreetTarget} from './residentStreetProgress';
 import {placeNewResidentStreetBody} from './residentStreetPlacement';
+import {beginWorld3DWork,cutResidentWorkPhase,endWorld3DWork,RESIDENT_PHASE_DETAILS,ResidentWorkPhase} from '@/devtools/perf/world3dLivePerf';
 
 /**
  * Only villagers near the accepted player (or the preview camera) get a full generated body. Interior figures
@@ -126,6 +127,14 @@ export interface InteriorBodyCandidate {
   inView?: boolean;
 }
 
+type BodySelectionPosition = { x: number; y: number; z: number };
+const finiteBodyPosition = (position: BodySelectionPosition | null | undefined): position is BodySelectionPosition =>
+  !!position && Number.isFinite(position.x) && Number.isFinite(position.y) && Number.isFinite(position.z);
+const bodySelectionDistance = (position: BodySelectionPosition, anchor: BodySelectionPosition): number =>
+  Math.hypot(position.x - anchor.x, position.y - anchor.y, position.z - anchor.z);
+const bodySelectionRadius = (previous: ReadonlySet<string>, key: string): number =>
+  previous.has(key) ? BODY_RADIUS_EXIT_M : BODY_RADIUS_M;
+
 /**
  * Choose nearby residents with enter/exit hysteresis. Accepted player feet
  * keep ordinary contact independent of camera framing; they grant no reach,
@@ -144,21 +153,14 @@ export function selectInteriorBodyKeys(
   limit = MAX_LIVE_INTERIOR_BODIES,
   acceptedPlayer?: {x:number;y:number;z:number} | null,
 ): ReadonlySet<string> {
-  const player = acceptedPlayer && [acceptedPlayer.x,acceptedPlayer.y,acceptedPlayer.z].every(Number.isFinite)
-    ? acceptedPlayer : undefined;
+  const player = finiteBodyPosition(acceptedPlayer) ? acceptedPlayer : undefined;
   const anchor = player ?? camera;
   // Keep the existing full-height radius and ten-body budget. A camera move
   // is not a player journey and cannot remove the people standing beside them.
   const eligible = candidates
     .map((candidate) => {
-      const distance = Math.hypot(
-        candidate.x - anchor.x,
-        candidate.y - anchor.y,
-        candidate.z - anchor.z,
-      );
-      const radius = previous.has(candidate.key)
-        ? BODY_RADIUS_EXIT_M
-        : BODY_RADIUS_M;
+      const distance = bodySelectionDistance(candidate, anchor);
+      const radius = bodySelectionRadius(previous, candidate.key);
       return { candidate, distance, eligible: distance < radius };
     })
     .filter((entry) => entry.eligible)
@@ -191,6 +193,65 @@ export function selectInteriorBodyKeys(
     .slice(0, Math.max(0, limit));
 
   return new Set(eligible.map((entry) => entry.candidate.key));
+}
+
+type BodySelectionMotion = { position: BodySelectionPosition; moving?: boolean };
+interface BodySelectionReaders<Figure, Location> {
+  marketPosition(figure: Figure): BodySelectionPosition | null | undefined;
+  retainedPosition(figure: Figure): BodySelectionPosition | null | undefined;
+  location(figure: Figure): Location | null;
+  indoorMotion(location: Location): BodySelectionMotion | null;
+  streetMotion?(figure: Figure): BodySelectionMotion | null;
+  inView(position: BodySelectionPosition): boolean;
+}
+
+/** Shortlist rendering detail only; frame-owned walking and admission never use this result as position evidence. */
+export function selectResidentBodiesForTick<Figure extends {key: string; doorPosition: BodySelectionPosition}, Location>(
+  figures: readonly Figure[],
+  camera: BodySelectionPosition,
+  previous: ReadonlySet<string>,
+  player: BodySelectionPosition | undefined,
+  readers: BodySelectionReaders<Figure, Location>,
+): ReadonlySet<string> {
+  const anchor = finiteBodyPosition(player) ? player : camera;
+  const finiteAnchor = finiteBodyPosition(anchor);
+  const candidates: InteriorBodyCandidate[] = [];
+  const reserved: string[] = [];
+  let streetSampled = false;
+
+  for (const figure of figures) {
+    // One snapshot serves both reservation and authoritative position. Overflow
+    // merchants still compete with ordinary candidates at their market feet.
+    const market = readers.marketPosition(figure);
+    const reserve = !!market && reserved.length < MAX_LIVE_INTERIOR_BODIES;
+    if (reserve) reserved.push(figure.key);
+    const known = market ?? readers.retainedPosition(figure);
+    const outside = finiteAnchor && finiteBodyPosition(known)
+      && bodySelectionDistance(known, anchor) >= bodySelectionRadius(previous, figure.key);
+    const needsCandidate = !reserve && !outside;
+    if (!needsCandidate && (streetSampled || !readers.streetMotion)) continue;
+
+    const location = readers.location(figure);
+    let motion: BodySelectionMotion | null = null;
+    if (location !== null) {
+      if (needsCandidate) motion = readers.indoorMotion(location);
+    } else if (readers.streetMotion && (needsCandidate || !streetSampled)) {
+      // The first shared street sample on this clock updates facing history
+      // for all residents. Preserve its original position in figure order.
+      motion = readers.streetMotion(figure);
+      streetSampled = true;
+    }
+    if (!needsCandidate) continue;
+
+    const position = known ?? motion?.position ?? figure.doorPosition;
+    candidates.push({ key: figure.key, ...position, interiorOwned: motion !== null,
+      moving: motion?.moving, inView: readers.inView(position) });
+  }
+
+  const reservedKeys = new Set(reserved);
+  const selected = selectInteriorBodyKeys(candidates.filter(({ key }) => !reservedKeys.has(key)),
+    camera, previous, MAX_LIVE_INTERIOR_BODIES - reserved.length, player);
+  return new Set([...reserved, ...selected]);
 }
 
 /**
@@ -722,6 +783,8 @@ export const InteriorOccupantNameplate: React.FC<{
   // Three's hidden groups do not hide Drei's DOM labels. Keep absent people
   // out of pointer and keyboard interaction as their schedule changes.
   useFrame(() => {
+    const _occLabelT0 = beginWorld3DWork();
+    try {
     // Follow the same measured body used for physical admission. A fixed tall
     // anchor can leave the viewport while a shorter resident remains visible.
     // The legacy height is only a fallback until that body reports its bounds.
@@ -737,6 +800,9 @@ export const InteriorOccupantNameplate: React.FC<{
     label.disabled = !onSelect || !selectable;
     label.setAttribute('aria-label', selectable ? `Meet ${occupant.name}` : occupant.name);
     label.style.cursor = onSelect && selectable ? 'pointer' : 'default';
+    } finally {
+      endWorld3DWork('gameplay: resident labels', _occLabelT0);
+    }
   });
   return (
   <Html onUpdate={attachAnchor} center position={[0, 2.15, 0]} zIndexRange={[35, 0]}>
@@ -782,11 +848,42 @@ export const InteriorOccupantNameplate: React.FC<{
  */
 export function applyInteriorOccupantMotion(
   group: Pick<Group, "visible" | "position" | "rotation">,
-  motionRef: React.MutableRefObject<{ moving: boolean }>,
+  motionRef: React.MutableRefObject<OccupantMotionSignal>,
   motion: InteriorOccupantMotion | null,
+  delta?: number,
+  source?: unknown,
+  originX = 0,
+  originZ = 0,
 ): void {
   group.visible = motion !== null;
-  motionRef.current.moving = motion?.moving ?? false;
+  const signal = motionRef.current;
+  signal.moving = motion?.moving ?? false;
+  if (delta !== undefined) {
+    const previous = signal.admitted ??= { x: 0, z: 0, distanceM: 0, stepM: 0, epoch: 0,
+      valid: false, source, originX, originZ };
+    previous.stepM = 0;
+    const point = motion?.position;
+    const valid = !!point && Number.isFinite(point.x) && Number.isFinite(point.y) && Number.isFinite(point.z)
+      && Number.isFinite(delta) && delta > 0;
+    if (!valid || !point) {
+      if (previous.valid) previous.epoch++;
+      previous.valid = false;
+    } else {
+      const continuous = previous.valid && previous.source === source && previous.originX === originX && previous.originZ === originZ;
+      const step = continuous ? Math.hypot(point.x - previous.x, point.z - previous.z) : 0;
+      // Guard the animation from discontinuities without vetoing the actual
+      // pose. Resident step controllers cap one physics frame at .1 seconds.
+      const plausible = step <= 1.8 * Math.min(.1, delta) + .015;
+      if (!continuous || !plausible) previous.epoch++;
+      if (continuous && plausible && signal.moving) {
+        previous.stepM = step;
+        previous.distanceM += step;
+      }
+      previous.x = point.x; previous.z = point.z;
+      previous.source = source; previous.originX = originX; previous.originZ = originZ;
+      previous.valid = true;
+    }
+  }
   if (!motion) return;
   group.position.set(motion.position.x, motion.position.y, motion.position.z);
   group.rotation.set(0, motion.rotationY, 0);
@@ -840,7 +937,7 @@ export const InteriorOccupantActor: React.FC<{
   planningBudget?: ResidentPlanningFrameBudget;
 }> = ({ figure, clockRef, streetMotion, ground, walkingSurfaces, planningBudget }) => {
   const groupRef = useRef<Group>(null);
-  const motionRef = useRef({ moving: false });
+  const motionRef = useRef<OccupantMotionSignal>({ moving: false });
   const bodyHovered = useRef(false);
   const bodyTap = useRef(createGroundMoveGesture());
   const clearBodyTap = useRef<() => void>(() => {});
@@ -918,7 +1015,16 @@ export const InteriorOccupantActor: React.FC<{
     // final action still checks the real room and unobstructed access.
     // Preview callers without a ground keep their existing inspection behavior.
     if(!ground)return !streetMotion||readPick()!==null;
-    const nearby=residentWithinContactRange(readPick(),personalSpace?.get('player'));
+    // readPick uses these same rendered feet. Reject out-of-range nameplates
+    // before repeating the actor's route and market work; nearby still needs
+    // the full, source-qualified pick and never gains access from distance.
+    const group=groupRef.current,player=personalSpace?.get('player');
+    const feet=group?.visible&&interaction?{pose:{
+      xM:group.position.x+interaction.origin.x,
+      zM:group.position.z+interaction.origin.z,
+      yM:group.position.y,
+    }}:null;
+    const nearby=residentWithinContactRange(feet,player)&&residentWithinContactRange(readPick(),player);
     if(!nearby&&bodyHovered.current){
       bodyHovered.current=false;
       if(document.body.style.cursor==='pointer')document.body.style.cursor='auto';
@@ -942,6 +1048,10 @@ export const InteriorOccupantActor: React.FC<{
   useLayoutEffect(()=>()=>cancelMarketDetour(),[bodyKey,planningBudget]);
   useLayoutEffect(()=>()=>{cancelResidentInteriorPlanning(bodyKey,interiorRoute.current,planningBudget);planningBudget?.forget(bodyKey);},[bodyKey,planningBudget]);
   useFrame((frame, delta) => {
+    const _occActorT0 = beginWorld3DWork();
+    let phaseStart = RESIDENT_PHASE_DETAILS ? _occActorT0 : -1;
+    let phase = ResidentWorkPhase.Schedule;
+    try {
     const sampledClock = readInteriorActorClock(clockRef);
     let location = residentLocationAtClock(figure, sampledClock);
     let motion = location ? occupantMotionAtClock(
@@ -1004,6 +1114,7 @@ export const InteriorOccupantActor: React.FC<{
       group.position.set(retained.xM-(interaction?.origin.x??0),retained.yM,retained.zM-(interaction?.origin.z??0));
       group.rotation.y=retained.yawRad;
       poseJoined.current=true;
+      if (motionRef.current.admitted) motionRef.current.admitted.valid = false;
     }
     if(market&&marketWalk.current?.id!==market.id)marketDetourReported.current.clear();
     if(!market||market.phase!=='outbound'&&market.phase!=='inbound')cancelMarketDetour();
@@ -1027,6 +1138,7 @@ export const InteriorOccupantActor: React.FC<{
     // display a second copy. The ordinary shared planner admits every step;
     // saved route points and time changes are destinations, never arrival.
     if(wantsStreetPlanner&&retained&&interaction){
+      if(phaseStart>=0){phaseStart=cutResidentWorkPhase(phase,phaseStart);phase=ResidentWorkPhase.Street;}
       // Detailed and instanced bodies follow the same original corner through
       // the same planner. A refused source or missing measured body holds feet;
       // generic courtesy must not then move the person toward a clock sample.
@@ -1044,6 +1156,7 @@ export const InteriorOccupantActor: React.FC<{
       if(shape&&personalSpace)personalSpace.set(bodyKey,{xM:motion.position.x+interaction.origin.x,yM:motion.position.y,zM:motion.position.z+interaction.origin.z,
         ...shape,footprint:shape.footprint?{...shape.footprint,yawRad:motion.rotationY}:undefined});
     }else if(market&&ground&&interaction&&personalSpace&&shape){
+      if(phaseStart>=0){phaseStart=cutResidentWorkPhase(phase,phaseStart);phase=ResidentWorkPhase.Market;}
       if(marketWalk.current?.id!==market.id)marketWalk.current={id:market.id,revision:market.revision,
         facing:market.facingY??group.rotation.y,
         position:{...(personalSpace.get(bodyKey)??market.position)},index:market.routeIndex,
@@ -1081,11 +1194,12 @@ export const InteriorOccupantActor: React.FC<{
             step={position:{...from},rotationY:walk.facing,moving:false,status:'blocked'};
             if(walk.travel===0){
               const stamp=JSON.stringify([market.id,market.phase,market.route,walk.index,from,walk.facing,[...openDoors??[]].sort()]);
-              const crowd=JSON.stringify([...personalSpace].map(([key,b])=>[key,b.xM,b.yM,b.zM,b.radiusM,b.heightM,b.footprint]));
-              // Keep frozen search progress through unrelated crowd motion.
+              const prior=marketDetour.current;
+              // Unrelated crowd motion does not invalidate a search in progress.
               // A finished refusal may retry when the actual crowd changes.
-              if(marketDetour.current?.stamp!==stamp||marketDetour.current.ground!==ground||marketDetour.current.surfaces!==walkingSurfaces
-                ||marketDetour.current.done&&marketDetour.current.crowd!==crowd){
+              const crowd=marketDetourCrowdForReplan(personalSpace,
+                prior?.stamp===stamp&&prior.ground===ground&&prior.surfaces===walkingSurfaces?prior:undefined);
+              if(crowd!==undefined){
                 cancelMarketDetour();const choice:{rejoinIndex?:number}={};
                 const query={bodyRadiusM:residentRouteRadius({...from,...shape}),standingHeightM:shape.heightM,
                   bodyFootprint:shape.footprint?{...shape.footprint,marginM:0}:undefined,doors:openDoors??NO_OPEN_DOORS,surfaces:walkingSurfaces,
@@ -1176,6 +1290,7 @@ export const InteriorOccupantActor: React.FC<{
       motion={position:{x:walk.position.xM-interaction.origin.x,y:walk.position.yM,z:walk.position.zM-interaction.origin.z},rotationY:facing,moving};
       personalSpace.set(bodyKey,{...walk.position,...shape,footprint:shape.footprint?{...shape.footprint,yawRad:facing}:undefined});
     }else if(profiled&&location){
+      if(phaseStart>=0){phaseStart=cutResidentWorkPhase(phase,phaseStart);phase=ResidentWorkPhase.Interior;}
       const accepted=personalSpace?.get(bodyKey);
       // Opt-in physical movement starts at an existing accepted body whenever
       // one exists. A changed clock/source never snaps it to a new station.
@@ -1225,6 +1340,7 @@ export const InteriorOccupantActor: React.FC<{
       }else {cancelPlanning();motion=group.visible?{position:{x:group.position.x,y:group.position.y,z:group.position.z},rotationY:group.rotation.y,moving:false}:destination?{position:destination,rotationY:location.placement.rotationY,moving:false}:null;}
     }
     if(!plannedStreet&&!market&&!profiled&&personalSpace&&motion&&shape&&ground&&interaction){
+      if(phaseStart>=0){phaseStart=cutResidentWorkPhase(phase,phaseStart);phase=ResidentWorkPhase.YieldWalk;}
       const desired={xM:motion.position.x+interaction.origin.x,yM:motion.position.y,zM:motion.position.z+interaction.origin.z};
       let from=yielded.current ?? personalSpace.get(bodyKey) ?? desired;
       // A different scheduled floor is a route request, never permission to
@@ -1277,21 +1393,28 @@ export const InteriorOccupantActor: React.FC<{
           rotationY:yieldRoute.current.following?group.rotation.y:moving?Math.atan2(dx,dz):motion.rotationY,moving};
       }
       if(shape.footprint){
-        const feet={xM:motion.position.x+interaction.origin.x,yM:motion.position.y,zM:motion.position.z+interaction.origin.z};
-        // Translating safely does not grant room to swing a long body. Keep
-        // the current facing for a close sidestep when the turn is obstructed.
-        if(!canActorTurn(feet,bodyKey,{...feet,...shape},motion.rotationY,personalSpace)
-          ||!canGroundBodyTurn(ground,feet,shape.heightM,shape.footprint,motion.rotationY,openDoors,walkingSurfaces))motion={...motion,rotationY:group.rotation.y};
+        // Translating safely does not grant room to swing a long body. Still
+        // admit real turns, but do not rescan solids when either result would
+        // preserve the same facing. Translation was checked above.
+        if(!Number.isFinite(motion.rotationY)||!Object.is(motion.rotationY,group.rotation.y)){
+          const feet={xM:motion.position.x+interaction.origin.x,yM:motion.position.y,zM:motion.position.z+interaction.origin.z};
+          if(!canActorTurn(feet,bodyKey,{...feet,...shape},motion.rotationY,personalSpace)
+            ||!canGroundBodyTurn(ground,feet,shape.heightM,shape.footprint,motion.rotationY,openDoors,walkingSurfaces))motion={...motion,rotationY:group.rotation.y};
+        }
         shape.footprint={...shape.footprint,yawRad:motion.rotationY};
       }
       personalSpace.set(bodyKey,{xM:motion.position.x+interaction.origin.x,yM:motion.position.y,zM:motion.position.z+interaction.origin.z,...shape,yielding:underPressure||yielded.current!==null});
     } else if(!plannedStreet&&!market&&!profiled&&personalSpace){personalSpace.delete(bodyKey);yielded.current=null;yieldRoute.current={};}
+    if(phaseStart>=0){phaseStart=cutResidentWorkPhase(phase,phaseStart);phase=ResidentWorkPhase.Placement;}
     // A model waiting for measured anatomy cannot overwrite an earlier
     // representation's accepted feet with its freshly sampled destination.
     if(!market&&retained&&interaction&&!shape)motion={position:{x:retained.xM-interaction.origin.x,y:retained.yM,
       z:retained.zM-interaction.origin.z},rotationY:retained.yawRad,moving:false};
-    applyInteriorOccupantMotion(group,motionRef,motion);
+    applyInteriorOccupantMotion(group, motionRef, motion, delta,
+      interaction?.residentLife?.readObservation()?.sourceIdentity ?? ground,
+      interaction?.origin.x, interaction?.origin.z);
     if(!market&&routineTarget&&priorRoutineFeet&&motion&&interaction&&shape){
+      if(phaseStart>=0){phaseStart=cutResidentWorkPhase(phase,phaseStart);phase=ResidentWorkPhase.RoutineLog;}
       const acceptedFeet={xM:group.position.x+interaction.origin.x,yM:group.position.y,zM:group.position.z+interaction.origin.z};
       const remaining=Math.hypot(acceptedFeet.xM-routineTarget.xM,acceptedFeet.yM-routineTarget.yM,acceptedFeet.zM-routineTarget.zM);
       const moved=Math.hypot(acceptedFeet.xM-priorRoutineFeet.xM,acceptedFeet.yM-priorRoutineFeet.yM,acceptedFeet.zM-priorRoutineFeet.zM);
@@ -1322,6 +1445,7 @@ export const InteriorOccupantActor: React.FC<{
       }
     }
     if(motion&&interaction&&shape){
+      if(phaseStart>=0){phaseStart=cutResidentWorkPhase(phase,phaseStart);phase=ResidentWorkPhase.Ledger;}
       // Goods trips keep their existing reducer acknowledgement boundary. A
       // pending rendered step cannot become another model's committed arrival.
       residentPoses?.accept(figure.key,market?{...market.position,yawRad:market.facingY??retained?.yawRad??group.rotation.y}
@@ -1331,8 +1455,14 @@ export const InteriorOccupantActor: React.FC<{
       poseJoined.current=true;
     }
     if(shape&&interaction?.marketLife&&ground&&group.visible){
+      if(phaseStart>=0){phaseStart=cutResidentWorkPhase(phase,phaseStart);phase=ResidentWorkPhase.MarketPrep;}
       interaction.marketLife.prepare(figure.occ.burgId,()=>livePick.current(),{xM:group.position.x+interaction.origin.x,yM:group.position.y,zM:group.position.z+interaction.origin.z,...shape},walkingSurfaces);
     }
+    } finally {
+      if(phaseStart>=0)cutResidentWorkPhase(phase,phaseStart);
+      endWorld3DWork('gameplay: resident movement', _occActorT0);
+    }
+    motionRef.current.poseAfterAdmission?.(frame, delta);
   });
 
 
@@ -1402,6 +1532,7 @@ export const InteriorOccupantActor: React.FC<{
         race={figure.occ.race}
         position={[0, 0, 0]}
         motionRef={motionRef}
+        driveAfterAdmission
         onBodySpace={receiveBody}
       />
       <InteriorOccupantNameplate occupant={figure.occ} onSelect={select} readVisible={() => groupRef.current?.visible ?? false}
@@ -1551,54 +1682,46 @@ const InteriorOccupants: React.FC<{
     return () => { if (bodyOwners.current === nearKeys) bodyOwners.current = new Set(); };
   }, [bodyOwners, nearKeys]);
   const sinceCheck = useRef(1);
+  const sincePrep = useRef(0);
   useFrame(({ camera }, delta) => {
-    interaction?.marketLife?.stepPreparation();
+    const _occSelectT0 = beginWorld3DWork();
+    try {
+    // Throttle market-life preparation and resident body scanning so large towns do not pay ~6 ms every frame.
+    sincePrep.current += delta;
+    if (sincePrep.current >= 0.15) {
+      sincePrep.current = 0;
+      interaction?.marketLife?.stepPreparation();
+    }
     sinceCheck.current += delta;
-    if (sinceCheck.current < 0.5) return;
+    if (sinceCheck.current < 1.0) return;
     sinceCheck.current = 0;
     bodyView.frustum.setFromProjectionMatrix(
       bodyView.matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse),
       camera.coordinateSystem, camera.reversedDepth,
     );
     setNearKeys((prev) => {
-      // Resolve the current-hour station before spending a live-body slot. A
-      // resident who is OUT should not crowd out someone actually visible in a
-      // nearby room.
-      const candidates: InteriorBodyCandidate[] = [];
       const sampledClock = readInteriorActorClock(clockRef);
-      for (const f of figures) {
-        const location = residentLocationAtClock(f, sampledClock);
-        const motion = location ? occupantMotionAtClock(
-          location.occ,
-          sampledClock,
-          location.frame,
-          location.placement,
-          location.surfaceY,
-          location.doorPosition,
-        ) : (bodyOwners ? streetMotion(f.key, sampledClock) : null);
-        const market=f.occ.householdMemberId?interaction?.marketLife?.read(f.occ.burgId,f.occ.householdMemberId):null;
-        const retained=residentPoses?.read(f.key);
-        // A delayed walker stays near their actual feet even after the clock's
-        // target reaches a distant home. Camera/detail allocation is no arrival.
-        const pos = market?{x:market.position.xM-origin.x,y:market.position.yM,z:market.position.zM-origin.z}
-          :retained?{x:retained.xM-origin.x,y:retained.yM,z:retained.zM-origin.z}:motion?.position ?? f.doorPosition;
-        bodyView.sphere.center.set(pos.x, pos.y + 1, pos.z);
-        // OUT actors stay mounted at their door for lifecycle continuity; the
-        // per-frame owner decision still keeps their group invisible.
-        candidates.push({
-          key: f.key,
-          ...pos,
-          interiorOwned: motion !== null,
-          moving: motion?.moving,
-          inView: bodyView.frustum.intersectsSphere(bodyView.sphere),
-        });
-      }
       const foot = readFootfall?.();
       const player = foot ? {x:foot.xM-origin.x,y:foot.yM,z:foot.zM-origin.z} : undefined;
-      const reserved=figures.filter(f=>f.occ.householdMemberId&&interaction?.marketLife?.read(f.occ.burgId,f.occ.householdMemberId))
-        .map(f=>f.key).slice(0,MAX_LIVE_INTERIOR_BODIES);
-      const selected=selectInteriorBodyKeys(candidates.filter(c=>!reserved.includes(c.key)), camera.position, prev, MAX_LIVE_INTERIOR_BODIES-reserved.length, player);
-      const next=new Set([...reserved,...selected]);
+      const next = selectResidentBodiesForTick(figures, camera.position, prev, player, {
+        marketPosition: (f) => {
+          const market = f.occ.householdMemberId
+            ? interaction?.marketLife?.read(f.occ.burgId, f.occ.householdMemberId) : null;
+          return market ? {x:market.position.xM-origin.x,y:market.position.yM,z:market.position.zM-origin.z} : null;
+        },
+        retainedPosition: (f) => {
+          const retained = residentPoses?.read(f.key);
+          return retained ? {x:retained.xM-origin.x,y:retained.yM,z:retained.zM-origin.z} : null;
+        },
+        location: (f) => residentLocationAtClock(f, sampledClock),
+        indoorMotion: (location) => occupantMotionAtClock(location.occ, sampledClock,
+          location.frame, location.placement, location.surfaceY, location.doorPosition),
+        streetMotion: bodyOwners ? (f) => streetMotion(f.key, sampledClock) : undefined,
+        inView: (position) => {
+          bodyView.sphere.center.set(position.x, position.y + 1, position.z);
+          return bodyView.frustum.intersectsSphere(bodyView.sphere);
+        },
+      });
 
       // Preserve the Set object when membership is unchanged. This prevents a
       // 2 Hz distance check from causing an otherwise identical React render.
@@ -1606,6 +1729,9 @@ const InteriorOccupants: React.FC<{
         next.size !== prev.size || [...next].some((key) => !prev.has(key));
       return changed ? next : prev;
     });
+    } finally {
+      endWorld3DWork('gameplay: resident body selection', _occSelectT0);
+    }
   });
 
   if (figures.length === 0) return null;

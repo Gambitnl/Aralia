@@ -270,3 +270,68 @@ test('campaigns carry the same repo field (WF-G119)', async () => {
   assert.equal(local.status, 201, local.raw);
   assert.equal(local.json.campaign.repo, 'Aralia');
 });
+
+test('WF-G369: partial grant retains refused reservation path and FIFO sequence until fulfillment', async () => {
+  const holder = await registerAgent('partial-holder');
+  const first = await registerAgent('partial-first');
+  const second = await registerAgent('partial-second');
+  const A = 'src/wfg369/first.ts', B = 'src/wfg369/second.ts';
+  const lock = async (agent, paths) => request('POST', '/locks', {token: agent.token, body: {paths}});
+  const reserve = async (agent, paths) => request('POST', '/reservations', {token: agent.token, body: {paths}});
+  const current = async id => (await request('GET','/reservations')).json.reservations.find(row=>row.id===id);
+  const held = await lock(holder,[B]);
+  assert.equal(held.status,201,held.raw);
+  const head = (await reserve(first,[A,B])).json.reservation;
+  const tail = (await reserve(second,[B])).json.reservation;
+  const grantA = await lock(first,[A]);
+  assert.equal(grantA.status,201,grantA.raw);
+  assert.equal((await lock(first,[B])).status,409);
+  const leftover = await current(head.id);
+  assert.ok(leftover,'the original FIFO entry must survive a partial grant');
+  assert.deepEqual(leftover.paths,[B]);
+  assert.equal(leftover.queueSeq,head.queueSeq);
+  await request('DELETE','/locks/'+held.json.lock.id,{token:holder.token});
+  const jump = await lock(second,[B]);
+  assert.equal(jump.status,409,jump.raw);
+  assert.equal(jump.json.conflict.reservation.id,head.id);
+  const grantB = await lock(first,[B]);
+  assert.equal(grantB.status,201,grantB.raw);
+  assert.equal(await current(head.id),undefined);
+  assert.equal((await current(tail.id)).position,1);
+  await request('DELETE','/locks/'+grantA.json.lock.id,{token:first.token});
+  await request('DELETE','/locks/'+grantB.json.lock.id,{token:first.token});
+  const secondB = await lock(second,[B]);
+  assert.equal(secondB.status,201,secondB.raw);
+  assert.equal(await current(tail.id),undefined);
+  await request('DELETE','/locks/'+secondB.json.lock.id,{token:second.token});
+});
+
+test('WF-G369: an owned earlier reservation cannot jump an unrelated foreign FIFO head in one lock batch', async () => {
+  const first = await registerAgent('mixed-first');
+  const competitor = await registerAgent('mixed-competitor');
+  const A = 'src/wfg369/mixed-a.ts', B = 'src/wfg369/mixed-b.ts';
+  const r1 = await request('POST','/reservations',{token:first.token,body:{paths:[A]}});
+  const r2 = await request('POST','/reservations',{token:competitor.token,body:{paths:[B]}});
+  const requestBatch = await request('POST','/locks',{token:first.token,body:{paths:[A,B]}});
+  assert.equal(requestBatch.status,409,requestBatch.raw);
+  assert.equal(requestBatch.json.conflict.reservation.id,r2.json.reservation.id);
+  const current = (await request('GET','/reservations')).json.reservations;
+  assert.ok(current.some(row=>row.id===r1.json.reservation.id),'refusal must not consume any owned reservation');
+  const ownerLocks = (await request('GET','/locks')).json.locks.filter(row=>row.agentId===first.id);
+  assert.equal(ownerLocks.length,0);
+});
+
+test('WF-G369: granting a concrete file never consumes the surrounding reserved glob', async () => {
+  const agent = await registerAgent('glob-head');
+  const held = await request('POST','/reservations',{token:agent.token,body:{globs:['src/wfg369-glob/**']}});
+  assert.equal(held.status,201,held.raw);
+  const piece = await request('POST','/locks',{token:agent.token,body:{paths:['src/wfg369-glob/one.ts']}});
+  assert.equal(piece.status,201,piece.raw);
+  const current = (await request('GET','/reservations')).json.reservations.find(row=>row.id===held.json.reservation.id);
+  assert.deepEqual(current.globs,['src/wfg369-glob/**']);
+  const full = await request('POST','/locks',{token:agent.token,body:{globs:['src/wfg369-glob/**']}});
+  assert.equal(full.status,201,full.raw);
+  assert.ok(!(await request('GET','/reservations')).json.reservations.some(row=>row.id===current.id));
+  await request('DELETE','/locks/'+piece.json.lock.id,{token:agent.token});
+  await request('DELETE','/locks/'+full.json.lock.id,{token:agent.token});
+});

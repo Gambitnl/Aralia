@@ -83,6 +83,8 @@ const gameContext = vi.hoisted(() => {
 });
 
 const combatAI = vi.hoisted(() => ({ useCombatAI: vi.fn() }));
+const initiativeEntry = vi.hoisted(() => ({ startsEmpty: false, roll: vi.fn(), clear: vi.fn() }));
+const fightPlace = vi.hoisted(() => ({ current: null as null | { settlementName?: string } }));
 const resolvedLog = vi.hoisted(() => ({ entries: [] as CombatLogEntry[], emit: null as null | ((entry: CombatLogEntry) => void) }));
 
 const targetingAbility: Ability = {
@@ -148,13 +150,21 @@ vi.mock('../../../utils/combat', () => ({
   createPlayerCombatCharacter: () => combatants.player,
 }));
 
+function useInitiativeFixture() {
+  const [order, setOrder] = React.useState<string[]>(() => initiativeEntry.startsEmpty
+    ? [] : [combatants.player.id, combatants.enemy.id]);
+  return {
+    turnState: { turnOrder: order, currentCharacterId: order[0] },
+    initializeCombat: () => {
+      initiativeEntry.roll();
+      setOrder([combatants.player.id, combatants.enemy.id]);
+    },
+  };
+}
+
 vi.mock('../../../hooks/combat/useTurnManager', () => ({
   useTurnManager: () => ({
-    turnState: {
-      turnOrder: [combatants.player.id, combatants.enemy.id],
-      currentCharacterId: combatants.player.id,
-    },
-    initializeCombat: vi.fn(),
+    ...useInitiativeFixture(),
     getCurrentCharacter: () => combatants.player,
     isCharacterTurn: (id: string) => id === combatants.player.id,
     endTurn: vi.fn(),
@@ -215,7 +225,7 @@ vi.mock('../../../hooks/combat/useCombatMessaging', () => ({
   useCombatMessaging: () => ({
     messages: [],
     addMessage: vi.fn(),
-    clearMessages: vi.fn(),
+    clearMessages: initiativeEntry.clear,
   }),
 }));
 
@@ -230,7 +240,7 @@ vi.mock('../../../utils/combat/combatLogToMessageAdapter', () => ({
   convertLogEntryToMessage: () => ({ id: 'message-1', text: 'Log entry' }),
 }));
 vi.mock('../../../systems/combat/fightInPlace/fightInPlaceHandoff', () => ({
-  getFightInPlaceHandoff: () => null,
+  getFightInPlaceHandoff: () => fightPlace.current,
   clearFightInPlaceHandoff: vi.fn(),
 }));
 
@@ -252,9 +262,64 @@ describe('CombatView responsive layout', () => {
     gameContext.battlefieldSourceGap = null;
     gameContext.dispatch.mockClear();
     combatAI.useCombatAI.mockClear();
+    initiativeEntry.startsEmpty = false;
+    initiativeEntry.roll.mockClear();
+    initiativeEntry.clear.mockClear();
+    fightPlace.current = null;
     resolvedLog.entries = [];
     resolvedLog.emit = null;
     combatants.player.currentHP = 10;
+  });
+
+  it('uses the verified settlement in the toolbar even when changing to 2D', async () => {
+    fightPlace.current = { settlementName: 'Felmen' };
+    render(
+      <SpellContext.Provider value={{} as any}>
+        <CombatView party={[{ id: 'hero', name: 'Hero' } as any]}
+          enemies={[combatants.enemy] as any} biome="forest" onBattleEnd={vi.fn()} />
+      </SpellContext.Provider>,
+    );
+    expect(await screen.findByText('Felmen')).toBeVisible();
+    expect(screen.queryByText(/Forest/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /2D View/ }));
+    expect(screen.getByText('Felmen')).toBeVisible();
+  });
+
+  it('keeps the existing terrain label for encounters with no verified settlement', () => {
+    render(
+      <SpellContext.Provider value={{} as any}>
+        <CombatView party={[{ id: 'hero', name: 'Hero' } as any]}
+          enemies={[combatants.enemy] as any} biome="forest" onBattleEnd={vi.fn()} />
+      </SpellContext.Provider>,
+    );
+    expect(screen.getByText(/Forest/)).toBeVisible();
+  });
+
+  it('initializes one source-backed turn order per fight under StrictMode effect replay', () => {
+    initiativeEntry.startsEmpty = true;
+    const battle = (
+      <React.StrictMode>
+        <SpellContext.Provider value={{} as any}>
+          <CombatView party={[{ id: 'hero', name: 'Hero' } as any]}
+            enemies={[combatants.enemy] as any} biome="forest" onRoundElapsed={vi.fn()} onBattleEnd={vi.fn()} />
+        </SpellContext.Provider>
+      </React.StrictMode>
+    );
+    // A real source-missing encounter remains uninitialized.
+    gameContext.extractedBattleMap = null;
+    render(battle).unmount();
+    expect(initiativeEntry.roll).not.toHaveBeenCalled();
+    expect(initiativeEntry.clear).not.toHaveBeenCalled();
+
+    gameContext.extractedBattleMap = gameContext.worldBattleMap;
+    render(battle).unmount();
+    expect(initiativeEntry.roll).toHaveBeenCalledTimes(1);
+    expect(initiativeEntry.clear).toHaveBeenCalledTimes(1);
+
+    // A different fight gets a fresh mount after returning from exploration.
+    render(battle);
+    expect(initiativeEntry.roll).toHaveBeenCalledTimes(2);
+    expect(initiativeEntry.clear).toHaveBeenCalledTimes(2);
   });
 
   it('lets mobile combat rails expand in the page while desktop keeps bounded rail scrolling', () => {

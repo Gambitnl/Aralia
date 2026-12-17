@@ -121,7 +121,7 @@ function requestUrl(url, { timeoutMs = DEFAULT_TIMEOUT_MS, readBody = false } = 
       },
     );
 
-    request.on('error', (error) => finish({ ok: false, error: error.message }));
+    request.on('error', (error) => finish({ ok: false, error: error.message, errorCode: error.code }));
     request.end();
   });
 }
@@ -490,7 +490,29 @@ async function runCli(argv = process.argv.slice(2)) {
   if (mode === 'supervise') {
     if (!consent) throw new Error('supervise requires --consent-restart-owned-child');
     if (childCommand.length < 2) throw new Error('supervise requires `-- node <vite executable> ...`');
-    ownedRecord = launchOwnedViteChild({ command: childCommand[0], args: childCommand.slice(1) });
+    const [command, ...args] = childCommand;
+    if (!isViteLaunch(command, args) || args.includes('--')) {
+      throw new Error('supervise requires a direct Node Vite command and Vite options');
+    }
+    const existing = await probeDevServer(probeOptions);
+    const resolvedEvidencePath = appendEvidence(evidencePath, { event: 'supervise_preflight', ...existing });
+    if (existing.ok) {
+      printResult(existing, resolvedEvidencePath);
+      process.stdout.write('WF-G393 configured listener is already healthy; use it as-is. No child was started or taken over.\n');
+      return 0;
+    }
+    // A non-2xx response, stale source, timeout, or ambiguous connection does not
+    // prove the endpoint is vacant. Never try to replace another person's server.
+    if (existing.liveness?.errorCode !== 'ECONNREFUSED') {
+      printResult(existing, resolvedEvidencePath);
+      process.stderr.write('WF-G393 could not prove the configured listener is vacant; stopped without starting a child.\n');
+      return 2;
+    }
+    // A listener can bind after the probe. For launches and restarts, ask Vite
+    // to refuse that race instead of opening a second port.
+    const strictArgs = args.filter(arg => arg !== '--strictPort' && arg !== '--no-strictPort' && !arg.startsWith('--strictPort='));
+    strictArgs.push('--strictPort');
+    ownedRecord = launchOwnedViteChild({ command, args: strictArgs });
     appendEvidence(evidencePath, {
       event: 'owned_child_started',
       at: new Date().toISOString(),

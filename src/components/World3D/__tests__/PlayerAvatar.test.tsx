@@ -364,7 +364,7 @@ describe('GG-537 load step for saved feet that lost their support', () => {
     expect(camera.y).toBeCloseTo(10 - 7.45); expect(controls.target.y).toBeCloseTo(1 - 7.45);
     // 8.45 - 1 is 7.4499... in floating point, so the notice rounds to 7.4.
     expect(view.getByTestId('ground-footing-reseated').textContent)
-      .toBe('The ground or water here changed since this save. You were moved 7.4 m to the nearest ground to stand.');
+      .toBe('There was no firm footing here. You were moved 7.4 m to the nearest ground to stand.');
     expect(view.queryByTestId('ground-footing-unavailable')).toBeNull();
     // The step runs once per load: later frames neither move nor re-announce it.
     stopped.mockClear();

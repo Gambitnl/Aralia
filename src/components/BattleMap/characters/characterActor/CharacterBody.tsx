@@ -43,10 +43,13 @@ export interface CharacterBodyProps {
   animState: AnimationState;
   animTimeRef: React.MutableRefObject<number>;
   controlPose: Parameters<typeof EntityModel>[0]['controlPose'];
+  /** Hold the living body pose while Frozen; death still wins in EntityModel. */
+  holdPose?: boolean;
   /** Y rotation the body faces, in radians. */
   facingRotation: number;
   /** Shared aquatic presentation; ordinary actors retain their original body and materials. */
   proceduralWater?: boolean;
+  adaptMaterials?: Parameters<typeof EntityModel>[0]['adaptMaterials'];
 }
 
 /**
@@ -57,18 +60,29 @@ export interface CharacterBodyProps {
  * carried by the team rings, ink outlines, and indicators.
  */
 export const CharacterBody = React.forwardRef<THREE.Group, CharacterBodyProps>(
-  ({ blueprint, animState, animTimeRef, controlPose, facingRotation, proceduralWater = false }, ref) => (
-    <group ref={ref} scale={MODEL_SCALE} rotation={[0, facingRotation, 0]}>
-      <EntityModel
-        blueprint={blueprint}
-        animState={animState}
-        animTimeRef={animTimeRef}
-        controlPose={controlPose}
-        bodyTech={proceduralWater ? 'segments' : undefined}
-        adaptMaterials={proceduralWater ? adaptWaterMaterials : undefined}
-      />
-    </group>
-  )
+  ({ blueprint, animState, animTimeRef, controlPose, holdPose = false, facingRotation, proceduralWater = false, adaptMaterials }, ref) => {
+    const materialAdapter = React.useMemo(() => {
+      if (!proceduralWater) return adaptMaterials;
+      if (!adaptMaterials) return adaptWaterMaterials;
+      return (root: THREE.Object3D) => {
+        adaptWaterMaterials(root);
+        adaptMaterials(root);
+      };
+    }, [proceduralWater, adaptMaterials]);
+    return (
+      <group ref={ref} scale={MODEL_SCALE} rotation={[0, facingRotation, 0]}>
+        <EntityModel
+          blueprint={blueprint}
+          animState={animState}
+          animTimeRef={animTimeRef}
+          controlPose={controlPose}
+          holdPose={holdPose}
+          bodyTech={proceduralWater ? 'segments' : undefined}
+          adaptMaterials={materialAdapter}
+        />
+      </group>
+    );
+  }
 );
 
 CharacterBody.displayName = 'CharacterBody';

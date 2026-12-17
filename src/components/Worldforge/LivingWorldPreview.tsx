@@ -9,27 +9,34 @@
  * Headless proof: window.__livingWorldPreview.{ setSeed, setYears, setPopulation,
  * current() } drives it and reads back stats for automated verification.
  */
+
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * LOCAL HELPER: This file has a small, manageable dependency footprint.
+ *
+ * Last Sync: 13/12/2026, 02:25:35
+ * Dependents: components/screens/AppPhaseContent.tsx
+ * Imports: 8 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 // GG-378: shared button style and control roles.
 import { Button } from '../ui/Button';
-import { SeededRandom } from '../../utils/random/seededRandom';
-import { makeSeedPath, seedFromPath } from '../../systems/worldforge/seedPath';
-import { buildDemoTownPlan } from '../../systems/worldforge/town/demoTownPlan';
-import { generateTownRoster } from '../../systems/worldforge/roster/generateTownRoster';
-import { assignFamilies } from '../../systems/worldforge/roster/family';
-import { assignKeyNpcs } from '../../systems/worldforge/townsim/keyNpcs';
+import { foundDemo } from './century/history';
 import { initTownSimState, ageOf } from '../../systems/worldforge/townsim/townSim';
 import { advanceTown } from '../../systems/worldforge/townsim/townSimRegistry';
 import { summarizeChronicle } from '../../systems/worldforge/townsim/chronicle';
 import { DAYS_PER_YEAR } from '../../systems/worldforge/townsim/constants';
 import type { InstitutionRole, LivingVillager } from '../../systems/worldforge/townsim/types';
 
-const GIVEN = ['Ada', 'Bryn', 'Cael', 'Dara', 'Edda', 'Finn', 'Gwen', 'Hale', 'Isa', 'Joss', 'Kael', 'Lira', 'Maro', 'Nessa', 'Orin', 'Pell', 'Rhys', 'Sable', 'Tam', 'Vesna'];
-const SUR = ['Ash', 'Brook', 'Crane', 'Dale', 'Frost', 'Gale', 'Holt', 'Lark', 'Mire', 'Quill', 'Reed', 'Stone', 'Thorn', 'Vale', 'Wren'];
-
-function pickName(rng: { next(): number }): string {
-  return `${GIVEN[Math.floor(rng.next() * GIVEN.length)]} ${SUR[Math.floor(rng.next() * SUR.length)]}`;
-}
+const VillageCentury = React.lazy(() => import('./century/VillageCentury'));
 
 const ROLE_LABEL: Record<InstitutionRole, string> = {
   lord: 'Lord',
@@ -42,18 +49,19 @@ const ROLE_LABEL: Record<InstitutionRole, string> = {
 };
 
 const LivingWorldPreview: React.FC = () => {
+  if (new URLSearchParams(window.location.search).get('century') === '1') {
+    return <React.Suspense fallback={<p>Drawing the village…</p>}><VillageCentury /></React.Suspense>;
+  }
+  return <DemoControls />;
+};
+
+const DemoControls: React.FC = () => {
   const [seed, setSeed] = useState(7777);
   const [years, setYears] = useState(40);
   const [population, setPopulation] = useState(2000);
 
   const sim = useMemo(() => {
-    const demo = buildDemoTownPlan(seed, { burgId: 1, population });
-    const roster = generateTownRoster(demo.plan, makeSeedPath(seed, 'burg:1', 's:roster'), {
-      nameFor: pickName,
-    });
-    const families = assignFamilies(roster.occupants, makeSeedPath(seed, 'burg:1', 's:family'));
-    const keyRng = new SeededRandom(seedFromPath(makeSeedPath(seed, 'burg:1', 's:keynpc')));
-    const keyRoles = assignKeyNpcs(demo.plan, roster, { rng: keyRng });
+    const { roster, families, keyRoles } = foundDemo(seed, population);
     let state = initTownSimState(1, roster, families, keyRoles, 0);
     state = advanceTown(state, seed, Math.round(years * DAYS_PER_YEAR));
     return { roster, state };
@@ -102,7 +110,7 @@ const LivingWorldPreview: React.FC = () => {
       <h1 style={{ fontSize: 22, fontWeight: 700, marginBottom: 4 }}>Living-World Town Sim — Preview</h1>
       <p style={{ color: '#9ca3af', marginBottom: 16, fontSize: 13 }}>
         A demo town aged {years} years: deaths, inheritance, role succession, births, coming-of-age.
-        (New marriages — and self-sustaining population — arrive with the relationships layer.)
+        The chronicle shows recent events. <a style={{ color: '#fbbf24' }} href="?phase=livingworld&century=1">Watch a full century →</a>
       </p>
 
       <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap', marginBottom: 16 }}>
@@ -127,12 +135,12 @@ const LivingWorldPreview: React.FC = () => {
         {([
           ['Townsfolk at start', stats.started],
           ['Living now', stats.living],
-          ['Died', stats.dead],
-          ['Born', stats.births],
-          ['Marriages', stats.marriages],
+          ['Retained dead', stats.dead],
+          ['Recent births', stats.births],
+          ['Recent marriages', stats.marriages],
           ['Prosperity', stats.prosperity],
-          ['Total ever', stats.totalEver],
-          ['Events', stats.events],
+          ['Retained people', stats.totalEver],
+          ['Recent events', stats.events],
         ] as const).map(([label, value]) => (
           <div key={label} style={{ background: '#111827', border: '1px solid #1f2937', borderRadius: 8, padding: '8px 14px', minWidth: 96 }}>
             <div style={{ fontSize: 20, fontWeight: 700 }} data-testid={`stat-${label}`}>{value}</div>

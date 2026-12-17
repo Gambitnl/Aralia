@@ -270,6 +270,67 @@ function buildDeckGeometry(data: ChunkData, slabTops?: number[]): DeckMesh {
       const lift = (t: number) => rise * 4 * t * (1 - t);
       const spanTop = (t: number) => (profile ? profile.endHeightsM[0] + (profile.endHeightsM[1] - profile.endHeightsM[0]) * t : top) + lift(t);
 
+      // Build the parapet and its coping from the exact endpoints of
+      // each slab strip. The old horizontal boxes left daylight underneath
+      // their uphill halves, most visibly where the two banks differ.
+      type V = [number, number, number];
+      const face = (a: V, b: V, c: V, d: V, shade: number, reverse = false, paving = false) => {
+        if (reverse) [b,d] = [d,b];
+        const ex=b[0]-a[0], ey=b[1]-a[1], ez=b[2]-a[2];
+        const fx=d[0]-a[0], fy=d[1]-a[1], fz=d[2]-a[2];
+        const nx=ey*fz-ez*fy, ny=ez*fx-ex*fz, nz=ex*fy-ey*fx;
+        const len = Math.hypot(nx,ny,nz) || 1;
+        const base = positions.length/3;
+        for (const p of [a,b,c,d]) {
+          positions.push(...p);
+          if (paving) normals.push(0,1,0);
+          else normals.push(nx/len,ny/len,nz/len);
+          colors.push(cr*shade,cg*shade,cb*shade);
+        }
+        indices.push(base,base+1,base+2,base+2,base+3,base);
+      };
+      const rail = (a: {x:number;z:number}, b: {x:number;z:number}) => {
+        const length = elen(a,b), nx = (a.z-b.z)/length, nz = (b.x-a.x)/length;
+        const visible = Array.from({length: ARCH_STRIPS}, (_, i) => {
+          if (profile) return true; // both thresholds already fitted to terrain
+          const p = lerp(a,b,i/ARCH_STRIPS), q = lerp(a,b,(i+1)/ARCH_STRIPS);
+          return Math.max(terrainYAt(p.x,p.z),terrainYAt(q.x,q.z)) <= spanTop((i+.5)/ARCH_STRIPS)+RAIL_BURY_CLIP_M;
+        });
+        // Widen the dressed cap slightly beyond the stone cheeks. Keep
+        // bottom and top edges coincident across the entire arch.
+        const opposite = a === longEdges[0][0] ? longEdges[1][0] : longEdges[0][0];
+        const insideRight = (opposite.x-a.x)*nx + (opposite.z-a.z)*nz > 0;
+        const half = profile ? .16 : RAIL_THICK_M/2;
+        const cap = half + (profile ? .055 : 0);
+        const section = (i: number, side: number, dy: number): V => {
+          const t = i / ARCH_STRIPS, p = lerp(a,b,t);
+          return [p.x+nx*side,spanTop(t)+dy,p.z+nz*side];
+        };
+        for (let i=0;i<ARCH_STRIPS;i++) {
+          if (!visible[i]) continue;
+          for (const [width,low,high,tint] of [[half,0,RAIL_HEIGHT_M-.16,.51],[cap,RAIL_HEIGHT_M-.16,RAIL_HEIGHT_M,.79]]) {
+            const l = section(i,-width,low), r = section(i,width,low);
+            const L = section(i,-width,high), R = section(i,width,high);
+            const m = section(i+1,-width,low), n = section(i+1,width,low);
+            const M = section(i+1,-width,high), N = section(i+1,width,high);
+            face(l,L,M,m,tint);
+            face(r,n,N,R,tint);
+            if (width === cap && high === RAIL_HEIGHT_M) face(L,R,N,M,tint);
+            if (!visible[i-1]) face(l,r,R,L,tint);
+            if (!visible[i+1]) face(m,M,N,n,tint);
+            // Close only the overhang. The inboard half rests on the paving.
+            if (low === 0) {
+              if (insideRight) face(l,m,section(i+1,0,0),section(i,0,0),.42);
+              else face(r,section(i,0,0),section(i+1,0,0),n,.42);
+            }
+            if (low > 0 && cap > half) {
+              face(l,m,section(i+1,-half,low),section(i,-half,low),.42);
+              face(r,section(i,half,low),section(i+1,half,low),n,.42);
+            }
+          }
+        }
+      };
+
       if (shapedSpan) {
         // Arched bridge — replace the flat fan with strips along the long axis;
         // the top lifts by archRiseM·4t(1−t), peaking mid-span.
@@ -279,17 +340,29 @@ function buildDeckGeometry(data: ChunkData, slabTops?: number[]): DeckMesh {
           const a0 = lerp(edgeA[0], edgeA[1], t0), b0 = lerp(edgeB[0], edgeB[1], t0);
           const a1 = lerp(edgeA[0], edgeA[1], t1), b1 = lerp(edgeB[0], edgeB[1], t1);
           const y0 = spanTop(t0), y1 = spanTop(t1);
-          const base = positions.length / 3;
-          positions.push(a0.x, y0, a0.z); normals.push(0, 1, 0); pushColor();
-          positions.push(b0.x, y0, b0.z); normals.push(0, 1, 0); pushColor();
-          positions.push(a1.x, y1, a1.z); normals.push(0, 1, 0); pushColor();
-          positions.push(b1.x, y1, b1.z); normals.push(0, 1, 0); pushColor();
-          // Strip quad wound so its geometric normal points up (the lift only
-          // moves Y, so the horizontal cross sign is exact); see the flat fan.
-          const stripUp = (b0.z - a0.z) * (b1.x - a0.x) - (b0.x - a0.x) * (b1.z - a0.z) > 0;
-          if (stripUp) indices.push(base, base + 1, base + 3, base + 3, base + 2, base);
-          else indices.push(base + 3, base + 1, base, base, base + 2, base + 3);
-          slabTops?.push(...indices.slice(-6));
+          const flip = (b0.z-a0.z)*(b1.x-a0.x) - (b0.x-a0.x)*(b1.z-a0.z) < 0;
+          const point = (t: number, f: number, drop = 0): V => {
+            const p = lerp(lerp(a0,b0,f),lerp(a1,b1,f),t);
+            return [p.x, y0+(y1-y0)*t-drop, p.z];
+          };
+          // Keep matching flagstone edges along every joint so the walking
+          // mesh has no T junctions after Float32 rounding. No overlay
+          // can flicker or drift away from the surface used for walking.
+          const rows = profile ? Math.min(10, Math.max(1,Math.round(elen(a0,a1)/.75))) : 1;
+          const cols = profile ? Math.min(12, Math.max(3,Math.round(elen(a0,b0)/1.05))) : 1;
+          for (let r=0;r<rows;r++) {
+            const row = i*rows+r;
+            for (let j=0;j<cols;j++) {
+              const u=r/rows, v=(r+1)/rows, x=j/cols, z=(j+1)/cols;
+              const tint = profile ? .40+((row*13+j*7+row*j*3)%11)*.009 : 1;
+              face(point(u,x),point(u,z),point(v,z),point(v,x),tint,flip,true);
+              slabTops?.push(...indices.slice(-6));
+            }
+          }
+          // The support query already accounts for this thickness. Close
+          // the visible soffit too, without adding a second walkable face.
+          face(point(0,0,DECK_THICK_M),point(0,1,DECK_THICK_M),
+            point(1,1,DECK_THICK_M),point(1,0,DECK_THICK_M),.34,!flip);
           // Per-slice side skirts along both long edges. The bottom edge
           // follows the arch at constant slab thickness — dropping to the flat
           // underside instead builds a bare wall up to archRiseM + thickness
@@ -335,7 +408,7 @@ function buildDeckGeometry(data: ChunkData, slabTops?: number[]): DeckMesh {
       if (detail.pilingSpacingM > 0) {
         for (const [a, b] of longEdges) {
           const edgeLen = elen(a, b);
-          const posts = Math.max(2, Math.round(edgeLen / detail.pilingSpacingM));
+          const posts = Math.max(2, Math.round(edgeLen / (profile ? Math.max(6, detail.pilingSpacingM) : detail.pilingSpacingM)));
           for (let k = 0; k <= posts; k++) {
             const t = k / posts;
             const p = lerp(a, b, t);
@@ -344,7 +417,10 @@ function buildDeckGeometry(data: ChunkData, slabTops?: number[]): DeckMesh {
             if (terrainY >= soffitY - PILING_MIN_CLEAR_M) continue;
             const baseY = terrainY - PILING_EMBED_M;
             // Post top tucks 0.1 m into the slab so no hairline gap opens.
-            pushBox(p.x, p.z, baseY, PILING_SIDE_M, soffitY + 0.1 - baseY, PILING_SIDE_M, 0, postColor);
+            const side = profile ? .72 : PILING_SIDE_M;
+            const yaw = profile ? Math.atan2(b.z-a.z,b.x-a.x) : 0;
+            pushBox(p.x, p.z, baseY, side, soffitY + 0.1 - baseY, side, yaw, profile ? [cr*.43,cg*.43,cb*.43] : postColor);
+            if (profile) pushBox(p.x,p.z,soffitY-.36,1.08,.38,.96,yaw,[cr*.56,cg*.56,cb*.56]);
           }
         }
       }
@@ -357,22 +433,7 @@ function buildDeckGeometry(data: ChunkData, slabTops?: number[]): DeckMesh {
         for (const [a, b] of longEdges) {
           const yaw = Math.atan2(b.z - a.z, b.x - a.x);
           if (shapedSpan) {
-            // Arched bridge — the rail follows the deck: one segment per arch
-            // strip, each based on that slice's lifted top (river/coastal styles
-            // pair railing:true with archRiseM>0, so a single flat rail at topY
-            // would clip through a 1.5 m arch mid-span). Segments the bank has
-            // buried are skipped — a straight deck crossing a concave rising
-            // bank otherwise leaves stray rail tips cresting out of the ground.
-            for (let i = 0; i < ARCH_STRIPS; i++) {
-              const t0 = i / ARCH_STRIPS, t1 = (i + 1) / ARCH_STRIPS;
-              const p0 = lerp(a, b, t0), p1 = lerp(a, b, t1);
-              const baseY = spanTop((t0 + t1) / 2);
-              const bankY = Math.max(terrainYAt(p0.x, p0.z), terrainYAt(p1.x, p1.z));
-              if (bankY > baseY + RAIL_BURY_CLIP_M) continue;
-              const segLen = Math.hypot(p1.x - p0.x, p1.z - p0.z);
-              const mid = lerp(a, b, (t0 + t1) / 2);
-              pushBox(mid.x, mid.z, baseY, segLen, RAIL_HEIGHT_M, RAIL_THICK_M, yaw, railColor);
-            }
+            rail(a,b);
           } else {
             const edgeLen = elen(a, b);
             const mid = lerp(a, b, 0.5);
@@ -424,7 +485,7 @@ function buildDeckGeometry(data: ChunkData, slabTops?: number[]): DeckMesh {
     if (profile) {
       // Replace the disconnected flat abutments only for this explicit source.
       // Render and body queries receive the same closed masonry wedges.
-      const approach = buildBridgeApproachGeometry(profile, { x: data.cx * S, z: data.cy * S }, [cr * .8, cg * .8, cb * .8]);
+      const approach = buildBridgeApproachGeometry(profile, { x: data.cx * S, z: data.cy * S }, [cr * .42, cg * .42, cb * .42]);
       const offset = positions.length / 3;
       for (const value of approach.positions) positions.push(value);
       for (const value of approach.normals) normals.push(value);

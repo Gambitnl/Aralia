@@ -111,6 +111,17 @@ import {
   type LiveSdfShellOverlay,
 } from '../three/cloth/liveSkinnedSdf';
 import { JoltClothGarment } from '../three/cloth/joltClothGarment';
+import { NedoClothGarment, type NedoClothTelemetry } from '../three/cloth/nedoClothGarment';
+import {
+  NedoLiveSdf,
+  createNedoLiveSdfOverlay,
+  type NedoLiveSdfOverlay,
+} from '../three/cloth/nedoLiveSdf';
+import {
+  NedoSkinnedClothMesh,
+  type WildkinFittedClothRole,
+} from '../three/cloth/nedoSkinnedClothMesh';
+import type { ClothEngine } from '../three/assembleEntity';
 import type { ClothPanel } from '../three/cloth/garmentPanels';
 import type { ClothCollider } from '../three/cloth/bodyColliders';
 import type { ClothSdfColliderSet } from '../three/cloth/sdfColliders';
@@ -129,6 +140,17 @@ import {
   wildkinSdfColliders,
   type WildkinColliderCoverage,
 } from './wildkinCloth';
+import {
+  SHOWCASE_SLUNG_GEAR_ITEMS,
+  buildExtraShowcaseGarments,
+  buildSkinnedSlungGearMeshes,
+  cloneClothShowcaseConfig,
+  createDefaultClothShowcaseConfig,
+  hasExtraShowcaseCloth,
+  showcaseConfigSignature,
+  type ClothShowcaseConfig,
+  type SlungGearAssembly,
+} from './showcaseClothAndGear';
 
 // ============================================================================
 // WILDKIN METAHUMAN CATALOG & PIECE CONTRACTS
@@ -265,7 +287,9 @@ export interface WildkinCharacterHandle extends ProceduralCharacterHandle {
    * the GLB itself is never reloaded, so the toggle is cheap after that.
    */
   setClothCape(enabled: boolean): void;
-  setClothEngine(engine: 'gpu' | 'jolt'): void;
+  setClothEngine(engine: ClothEngine): void;
+  /** Live solver telemetry when `clothEngine === 'nedo'`, or null otherwise. */
+  getNedoTelemetry?: () => NedoClothTelemetry | null;
   /** Drop the cut and rebuild it on the CURRENT pose, which also re-initialises
    * the cloth from its rest drape. `setClothCape(false)` then `(true)` is not
    * enough: the worn signature is unchanged, so `buildClothCape` hands back the
@@ -287,6 +311,11 @@ export interface WildkinCharacterHandle extends ProceduralCharacterHandle {
   setClothClipFrozen(frozen: boolean): void;
   /** Live counts from the cloth clipping visualizer (null when Jolt cape is not active). */
   getClothClipVizStats(): { clippedTris: number; tightVerts: number; worstDepthMm: number } | null;
+  /** Toggle multi-garment showcase (`cloak`, `robe`, `hood`, `tabard`, `skirt`) and slung gear (`quiver`, `lute`, `back_shield`). */
+  setClothShowcase(cfg: ClothShowcaseConfig): void;
+  getClothShowcase(): ClothShowcaseConfig;
+  /** Active simulated cloth garments (for live raycast / 3D Cloak Tug in Doll Poser 2.0). */
+  getActiveClothHandles(): Array<ClothGarment | JoltClothGarment | NedoClothGarment | NedoSkinnedClothMesh>;
 }
 
 /** One frame's answer from the cape: what the check needs, nothing more. */
@@ -685,6 +714,13 @@ function loadWildkinTemplate(
   return promise;
 }
 
+/** Preloads a Wildkin M5 GLB template into the shared session cache ahead of first spawn. */
+export async function preloadWildkinMetaHumanTemplate(
+  id: Exclude<WildkinMetaHumanId, 'none'>,
+): Promise<void> {
+  await loadWildkinTemplate(id);
+}
+
 // ============================================================================
 // DRIVER CONTRACT ALIGNMENT
 // ============================================================================
@@ -992,7 +1028,15 @@ export async function assembleWildkinMetaHumanCharacter(
     handPose?: HandPoseMode;
     /** Build the simulated cape once the handle is composed. */
     clothCape?: boolean;
-  clothEngine?: 'gpu' | 'jolt';
+    clothEngine?: ClothEngine;
+    /** Enables NeDO dynamic cloth simulation on fitted GLB tunic & pants (default true for Studio). */
+    enableNedoFittedClothes?: boolean;
+    /** Enables GPU Jump-Flooding LiveSdf volume (default true for Studio; disable for World3D moving actors). */
+    enableNedoLiveSdf?: boolean;
+    /** Skips slow CPU live skinned mesh grid when bone-local SDF bricks handle collision (default false). */
+    skipNedoLiveMeshGrid?: boolean;
+    /** Optional max NeDO solver iterations per step (default uses tuning preset). */
+    nedoMaxIterations?: number;
   } = {},
 ): Promise<WildkinCharacterHandle> {
   const t0 = performance.now();
@@ -1051,6 +1095,7 @@ export async function assembleWildkinMetaHumanCharacter(
   // has no cloth shell, so its overlay stays the capsule picture).
   let colliderShell: ColliderShellOverlay | null = null;
   let liveSdfShell: LiveSdfShellOverlay | null = null;
+  let nedoLiveSdfShell: NedoLiveSdfOverlay | null = null;
   /** Build/outfit signature the drawn shell was made from. */
   let colliderShellKey = '';
   /** Colliders fitted for the shell alone, when no cape garment exists. */
@@ -1142,24 +1187,80 @@ export async function assembleWildkinMetaHumanCharacter(
   const hipMidBindVec = new THREE.Vector3(...metrics.hipMidBindInScene);
   const rootPosBindVec = new THREE.Vector3(...metrics.rootPosBindInScene);
   const rootOffsetFromHipMid = rootPosBindVec.clone().sub(hipMidBindVec);
+  // Deduplicate shared M5 skeletons across body/garment meshes so each skeleton
+  // updates once per frame instead of once per sub-mesh.
+  const uniqueM5Skeletons: THREE.Skeleton[] = Array.from(
+    new Set(
+      m5SkinnedMeshes
+        .map((sm) => sm.skeleton)
+        .filter((skel): skel is THREE.Skeleton => Boolean(skel)),
+    ),
+  );
+  // Closure-local scratch vectors/quaternions so runtime sync allocates zero GC objects.
+  const _qIdent = new THREE.Quaternion();
+  const _vHipsPos = new THREE.Vector3();
+  const _qHips = new THREE.Quaternion();
+  const _qSpine = new THREE.Quaternion();
+  const _qChest = new THREE.Quaternion();
+  const _qNeck = new THREE.Quaternion();
+  const _qHead = new THREE.Quaternion();
+  const _qJaw = new THREE.Quaternion();
+  const _qS5 = new THREE.Quaternion();
+  const _qS3 = new THREE.Quaternion();
+  const _qN1 = new THREE.Quaternion();
+  const _qN2 = new THREE.Quaternion();
+  const _qClav = new THREE.Quaternion();
+  const _qUpperArm = new THREE.Quaternion();
+  const _qForeArm = new THREE.Quaternion();
+  const _qHand = new THREE.Quaternion();
+  const _qThigh = new THREE.Quaternion();
+  const _qShin = new THREE.Quaternion();
+  const _qFoot = new THREE.Quaternion();
+  const _m5AncestorChain: THREE.Object3D[] = [];
 
-  // Resolves an Engine #6 driver bone's current posed world position and rotation.
-  const getE6World = (name: string): { pos: THREE.Vector3; quat: THREE.Quaternion } | null => {
+  // Recomputes world matrices along the local chain inside `m5Scene` instead of
+  // walking all ancestors up to the Scene root ~25-30 times per frame.
+  const updateM5BranchToParent = (parent: THREE.Object3D) => {
+    _m5AncestorChain.length = 0;
+    let cur: THREE.Object3D | null = parent;
+    while (cur && cur !== m5Scene) {
+      _m5AncestorChain.push(cur);
+      cur = cur.parent;
+    }
+    for (let i = _m5AncestorChain.length - 1; i >= 0; i--) {
+      const node = _m5AncestorChain[i];
+      node.updateMatrix();
+      if (node.parent) {
+        node.matrixWorld.multiplyMatrices(node.parent.matrixWorld, node.matrix);
+      } else {
+        node.matrixWorld.copy(node.matrix);
+      }
+    }
+  };
+
+  // Reads an Engine #6 driver bone's world orientation or position into a caller scratch object.
+  const readE6WorldQuat = (
+    name: string,
+    fallback: THREE.Quaternion,
+    out: THREE.Quaternion,
+  ): THREE.Quaternion => {
     const b = rig.boneByName.get(name);
-    if (!b) return null;
-    return {
-      pos: b.getWorldPosition(new THREE.Vector3()),
-      quat: b.getWorldQuaternion(new THREE.Quaternion()),
-    };
+    return b ? b.getWorldQuaternion(out) : out.copy(fallback);
+  };
+  const readE6WorldPos = (name: string, out: THREE.Vector3): THREE.Vector3 | null => {
+    const b = rig.boneByName.get(name);
+    return b ? b.getWorldPosition(out) : null;
   };
 
   // Applies a target world orientation to any M5 bone by cancelling its parent's current world rotation.
   const setM5WorldQuat = (boneName: string, desiredWorld: THREE.Quaternion) => {
     const b = m5Bones.get(boneName);
     if (!b || !b.parent) return;
-    b.parent.updateWorldMatrix(true, false);
+    updateM5BranchToParent(b.parent);
     b.parent.getWorldQuaternion(_wParentQuat);
     b.quaternion.copy(_wParentQuat.invert().multiply(desiredWorld)).normalize();
+    b.updateMatrix();
+    b.matrixWorld.multiplyMatrices(b.parent.matrixWorld, b.matrix);
   };
 
   // Restores authentic MakeHuman M5 A-pose transforms for `bind_tpose` inspection.
@@ -1171,8 +1272,8 @@ export async function assembleWildkinMetaHumanCharacter(
       if (lq) obj.quaternion.set(lq[0], lq[1], lq[2], lq[3]);
     }
     m5Scene.updateMatrixWorld(true);
-    for (const sm of m5SkinnedMeshes) {
-      sm.skeleton?.update();
+    for (const skel of uniqueM5Skeletons) {
+      skel.update();
     }
   };
 
@@ -1198,31 +1299,33 @@ export async function assembleWildkinMetaHumanCharacter(
     }
 
     rig.rootBone.updateMatrixWorld(true);
-    m5Scene.updateMatrixWorld(true);
+    // Sync only m5Scene's own world matrix here; individual bones update locally
+    // along their parent chain inside m5Scene before the final skeleton bake.
+    m5Scene.updateWorldMatrix(true, false);
 
     // 1. Place and orient M5 pelvis (`root`) around Engine #6's posed `hips` socket center.
-    const e6Hips = getE6World('hips');
-    if (e6Hips && m5RootBone) {
-      _wOffset.copy(rootOffsetFromHipMid).applyQuaternion(e6Hips.quat);
-      _wPos.copy(e6Hips.pos).add(_wOffset);
-      m5RootParent.updateWorldMatrix(true, false);
+    const e6HipsPos = readE6WorldPos('hips', _vHipsPos);
+    const qHips = readE6WorldQuat('hips', _qIdent, _qHips);
+    if (e6HipsPos && m5RootBone) {
+      _wOffset.copy(rootOffsetFromHipMid).applyQuaternion(qHips);
+      _wPos.copy(e6HipsPos).add(_wOffset);
+      if (m5RootParent !== m5Scene) updateM5BranchToParent(m5RootParent);
       m5RootParent.worldToLocal(_wPos);
       m5RootBone.position.copy(_wPos);
 
       const qBindRoot = bindWorldQuats.get('root');
       if (qBindRoot) {
-        _wDesired.multiplyQuaternions(e6Hips.quat, qBindRoot);
+        _wDesired.multiplyQuaternions(qHips, qBindRoot);
         setM5WorldQuat('root', _wDesired);
       }
     }
 
     // 2. Distribute spine, chest, neck, head, and jaw smoothly across M5's vertebral chain.
-    const e6Spine = getE6World('spine')?.quat ?? e6Hips?.quat ?? new THREE.Quaternion();
-    const e6Chest = getE6World('chest')?.quat ?? e6Spine;
-    const e6Neck = getE6World('neck')?.quat ?? e6Chest;
-    const e6Head = getE6World('head')?.quat ?? e6Neck;
-    const e6Jaw = getE6World('jaw')?.quat ?? e6Head;
-    const qHips = e6Hips?.quat ?? new THREE.Quaternion();
+    const e6Spine = readE6WorldQuat('spine', qHips, _qSpine);
+    const e6Chest = readE6WorldQuat('chest', e6Spine, _qChest);
+    const e6Neck = readE6WorldQuat('neck', e6Chest, _qNeck);
+    const e6Head = readE6WorldQuat('head', e6Neck, _qHead);
+    const e6Jaw = readE6WorldQuat('jaw', e6Head, _qJaw);
 
     const applyBindMapped = (m5Name: string, driverQuat: THREE.Quaternion) => {
       const qBind = bindWorldQuats.get(m5Name);
@@ -1231,10 +1334,10 @@ export async function assembleWildkinMetaHumanCharacter(
       setM5WorldQuat(m5Name, _wDesired);
     };
 
-    const s5Quat = qHips.clone().slerp(e6Spine, 0.55);
-    const s3Quat = e6Spine.clone().slerp(e6Chest, 0.5);
-    const n1Quat = e6Chest.clone().slerp(e6Neck, 0.38);
-    const n2Quat = e6Chest.clone().slerp(e6Neck, 0.72);
+    const s5Quat = _qS5.copy(qHips).slerp(e6Spine, 0.55);
+    const s3Quat = _qS3.copy(e6Spine).slerp(e6Chest, 0.5);
+    const n1Quat = _qN1.copy(e6Chest).slerp(e6Neck, 0.38);
+    const n2Quat = _qN2.copy(e6Chest).slerp(e6Neck, 0.72);
 
     applyBindMapped('spine05', s5Quat);
     applyBindMapped('spine04', e6Spine);
@@ -1273,13 +1376,13 @@ export async function assembleWildkinMetaHumanCharacter(
 
     for (const side of ['L', 'R'] as const) {
       const sx = side === 'L' ? 1 : -1;
-      const e6Clav = getE6World(`clavicle.${side}`)?.quat ?? e6Chest;
-      const e6UpperArm = getE6World(`upperArm.${side}`)?.quat ?? e6Clav;
-      const e6ForeArm = getE6World(`foreArm.${side}`)?.quat ?? e6UpperArm;
-      const e6Hand = getE6World(`hand.${side}`)?.quat ?? e6ForeArm;
-      const e6Thigh = getE6World(`thigh.${side}`)?.quat ?? qHips;
-      const e6Shin = getE6World(`shin.${side}`)?.quat ?? e6Thigh;
-      const e6Foot = getE6World(`foot.${side}`)?.quat ?? e6Shin;
+      const e6Clav = readE6WorldQuat(`clavicle.${side}`, e6Chest, _qClav);
+      const e6UpperArm = readE6WorldQuat(`upperArm.${side}`, e6Clav, _qUpperArm);
+      const e6ForeArm = readE6WorldQuat(`foreArm.${side}`, e6UpperArm, _qForeArm);
+      const e6Hand = readE6WorldQuat(`hand.${side}`, e6ForeArm, _qHand);
+      const e6Thigh = readE6WorldQuat(`thigh.${side}`, qHips, _qThigh);
+      const e6Shin = readE6WorldQuat(`shin.${side}`, e6Thigh, _qShin);
+      const e6Foot = readE6WorldQuat(`foot.${side}`, e6Shin, _qFoot);
 
       // Upper torso shoulder girdle & arms (add gentle tunic sleeve side clearance when arms hang down).
       applyBindMapped(`clavicle.${side}`, e6Clav);
@@ -1338,8 +1441,8 @@ export async function assembleWildkinMetaHumanCharacter(
     }
 
     m5Scene.updateMatrixWorld(true);
-    for (const sm of m5SkinnedMeshes) {
-      sm.skeleton?.update();
+    for (const skel of uniqueM5Skeletons) {
+      skel.update();
     }
 
     // Snap Engine #6 `hand.R` and `hand.L` driver sockets directly to M5's posed
@@ -1448,11 +1551,27 @@ export async function assembleWildkinMetaHumanCharacter(
   // reads, and maps the panel's bone names onto M5 joints. Built lazily: the
   // collider fit walks the GLB's skin once and most sessions never ask for it.
   let clothCapeEnabled = false;
-  let clothCapeEngine: 'gpu' | 'jolt' = options.clothEngine ?? 'gpu';
-  let clothCapeGarment: ClothGarment | JoltClothGarment | null = null;
+  let clothCapeEngine: ClothEngine = options.clothEngine ?? 'gpu';
+  let clothCapeGarment: ClothGarment | JoltClothGarment | NedoClothGarment | null = null;
   let clothCapePanel: ClothPanel | null = null;
   let clothCapeError: string | null = null;
   let clothCapeBuilds = 0;
+  // Showcase multi-garment & slung back-gear state (defaults to cape-only off).
+  let showcaseConfig = createDefaultClothShowcaseConfig(Boolean(options.clothCape));
+  let showcaseGearSig = '';
+  let slungGearAssembly: SlungGearAssembly | null = null;
+  let extraShowcaseGarments: Array<ClothGarment | JoltClothGarment | NedoClothGarment> = [];
+  let extraShowcaseSig = '';
+  let bodyOnlySdf: ClothSdfColliderSet | null = null;
+  let tunicWithPantsSdf: ClothSdfColliderSet | null = null;
+  let cachedBeltY: number | undefined;
+  let cachedBootTopY: number | undefined;
+  let cachedTunicMinY: number | undefined;
+  let nedoPantsSig: string | null = null;
+  let nedoTunicPantsSig: boolean | null = null;
+  const nedoFittedClothes: Partial<Record<WildkinFittedClothRole, NedoSkinnedClothMesh>> = {};
+  let nedoOuterLiveSdf: NedoLiveSdf | null = null;
+  let nedoOuterLiveSdfSig = '';
   /** How much of the drawn skin the last build's colliders miss. */
   let clothCapeCoverage: WildkinColliderCoverage | null = null;
   /** Where the last build seated each clasp on the drawn back (see
@@ -1487,6 +1606,264 @@ export async function assembleWildkinMetaHumanCharacter(
     WILDKIN_EQUIPMENT_PIECES.filter((p) => p.id !== 'hair' && p.id !== 'eyebrows')
       .map((p) => `${p.id}:${visibility[p.id] ? 1 : 0}`)
       .join('|');
+
+  const clearShowcaseExtras = (): void => {
+    for (const g of extraShowcaseGarments) {
+      root.remove(g.mesh);
+      g.dispose();
+    }
+    extraShowcaseGarments = [];
+    extraShowcaseSig = '';
+  };
+
+  const clearNedoFittedClothes = (): void => {
+    for (const role of ['tunic', 'pants'] as const) {
+      const sim = nedoFittedClothes[role];
+      if (sim) {
+        root.remove(sim.mesh);
+        sim.dispose();
+        delete nedoFittedClothes[role];
+      }
+      const info = WILDKIN_EQUIPMENT_PIECES.find((p) => p.id === role);
+      const orig = info ? m5Meshes.get(info.meshName) : undefined;
+      if (orig) orig.visible = Boolean(visibility[role]);
+    }
+    nedoPantsSig = null;
+    nedoTunicPantsSig = null;
+  };
+
+  /** Computes min, median, and max bind-space Y over vertices referenced by the mesh index buffer. */
+  const measureBindYStats = (mesh: THREE.SkinnedMesh): { minY: number; medianY: number; maxY: number } => {
+    const pos = mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const idx = mesh.geometry.getIndex();
+    const bm = mesh.bindMatrix.elements;
+    const used = new Set<number>();
+    if (idx) {
+      for (let i = 0; i < idx.count; i++) used.add(idx.getX(i));
+    } else {
+      for (let i = 0; i < pos.count; i++) used.add(i);
+    }
+    const ys: number[] = [];
+    for (const i of used) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      ys.push(bm[1] * x + bm[5] * y + bm[9] * z + bm[13]);
+    }
+    ys.sort((a, b) => a - b);
+    return {
+      minY: ys.length > 0 ? ys[0] : 0.65,
+      medianY: ys.length > 0 ? ys[Math.floor(ys.length * 0.5)] : 0.9,
+      maxY: ys.length > 0 ? ys[ys.length - 1] : 0.3,
+    };
+  };
+
+  /** Lazily builds/reuses the shared 40x60x40 WebGPU live SDF covering body + outer gear.
+   *  40x60x40 (96K voxels) trims ~50% GPU SDF cost to hold >= 24-30+ fps in Chrome WebGPU
+   *  while still wrapping the posed body cleanly. */
+  const ensureNedoOuterLiveSdf = (
+    meshes: readonly THREE.SkinnedMesh[],
+    sig: string,
+    margin: number,
+  ): NedoLiveSdf | null => {
+    const bodyMesh = primaryBodyMesh as THREE.SkinnedMesh | undefined;
+    if (!bodyMesh?.isSkinnedMesh) return null;
+    if (nedoOuterLiveSdf && nedoOuterLiveSdfSig === sig) return nedoOuterLiveSdf;
+    if (nedoOuterLiveSdf) {
+      nedoOuterLiveSdf.dispose();
+      nedoOuterLiveSdf = null;
+    }
+    nedoOuterLiveSdf = new NedoLiveSdf(
+      meshes,
+      bodyMesh.skeleton.bones,
+      bodyMesh.skeleton.boneInverses,
+      margin,
+      40,
+      60,
+      40,
+    );
+    nedoOuterLiveSdfSig = sig;
+    return nedoOuterLiveSdf;
+  };
+
+  /** Syncs fitted Wildkin tunic skirt & trousers between rigid skinning and live NeDO WebGPU cloth. */
+  const syncNedoFittedClothes = (): void => {
+    // Allow World3D game instances to use NeDO for the outer cape while keeping GLB clothes rigidly skinned for FPS.
+    if (clothCapeEngine !== 'nedo' || options.enableNedoFittedClothes === false) {
+      clearNedoFittedClothes();
+      return;
+    }
+    const bodyMesh = primaryBodyMesh as THREE.SkinnedMesh | undefined;
+    if (!bodyMesh?.isSkinnedMesh) return;
+
+    withNeutralBakePose(() => {
+      if (!bodyOnlySdf) {
+        bodyOnlySdf = wildkinSdfColliders(bodyMesh, spec.heightM, [], root.matrixWorld);
+      }
+      const pantsOrig = m5Meshes.get('Viking pants') as THREE.SkinnedMesh | undefined;
+      if (!tunicWithPantsSdf && pantsOrig?.isSkinnedMesh) {
+        // Bake body + trouser outer hull once for fallback SDF colliders.
+        tunicWithPantsSdf = wildkinSdfColliders(bodyMesh, spec.heightM, [pantsOrig], root.matrixWorld);
+      }
+      if (cachedBeltY === undefined) {
+        const beltInfo = WILDKIN_EQUIPMENT_PIECES.find((p) => p.id === 'belt');
+        const beltMesh = beltInfo ? (m5Meshes.get(beltInfo.meshName) as THREE.SkinnedMesh | undefined) : undefined;
+        if (beltMesh?.isSkinnedMesh) {
+          cachedBeltY = measureBindYStats(beltMesh).medianY;
+        }
+      }
+      if (cachedBootTopY === undefined) {
+        const bootInfo = WILDKIN_EQUIPMENT_PIECES.find((p) => p.id === 'leftBoot');
+        const bootMesh = bootInfo ? (m5Meshes.get(bootInfo.meshName) as THREE.SkinnedMesh | undefined) : undefined;
+        if (bootMesh?.isSkinnedMesh) {
+          cachedBootTopY = measureBindYStats(bootMesh).maxY;
+        }
+      }
+
+      const bootsVisible = Boolean(visibility.leftBoot || visibility.rightBoot);
+      const pantsVisibleForTunic = Boolean(visibility.pants && pantsOrig?.isSkinnedMesh);
+      const tunicOrig = m5Meshes.get('Viking tunic') as THREE.SkinnedMesh | undefined;
+      if (cachedTunicMinY === undefined && tunicOrig?.isSkinnedMesh) {
+        cachedTunicMinY = measureBindYStats(tunicOrig).minY;
+      }
+      const nextPantsSig = `${bootsVisible ? 1 : 0}|${visibility.tunic && tunicOrig?.isSkinnedMesh ? 1 : 0}`;
+      if (visibility.tunic && tunicOrig?.isSkinnedMesh) {
+        if (!nedoFittedClothes.tunic || nedoTunicPantsSig !== pantsVisibleForTunic) {
+          const prevTunic = nedoFittedClothes.tunic;
+          if (prevTunic) {
+            root.remove(prevTunic.mesh);
+            prevTunic.dispose();
+            delete nedoFittedClothes.tunic;
+          }
+          const sim = new NedoSkinnedClothMesh(tunicOrig, bodyMesh, {
+            role: 'tunic',
+            sdfColliders: pantsVisibleForTunic ? (tunicWithPantsSdf ?? bodyOnlySdf) : bodyOnlySdf,
+            beltY: cachedBeltY,
+          });
+          nedoFittedClothes.tunic = sim;
+          nedoTunicPantsSig = pantsVisibleForTunic;
+          root.add(sim.mesh);
+        }
+        tunicOrig.visible = false;
+        nedoFittedClothes.tunic.mesh.visible = true;
+      } else {
+        const oldTunic = nedoFittedClothes.tunic;
+        if (oldTunic) {
+          root.remove(oldTunic.mesh);
+          oldTunic.dispose();
+          delete nedoFittedClothes.tunic;
+        }
+        nedoTunicPantsSig = null;
+        if (tunicOrig) tunicOrig.visible = false;
+      }
+
+      if (visibility.pants && pantsOrig?.isSkinnedMesh) {
+        if (!nedoFittedClothes.pants || nedoPantsSig !== nextPantsSig) {
+          const prevPants = nedoFittedClothes.pants;
+          if (prevPants) {
+            root.remove(prevPants.mesh);
+            prevPants.dispose();
+            delete nedoFittedClothes.pants;
+          }
+          const sim = new NedoSkinnedClothMesh(pantsOrig, bodyMesh, {
+            role: 'pants',
+            sdfColliders: bodyOnlySdf,
+            bootTopY: cachedBootTopY,
+            tunicHemY: visibility.tunic && tunicOrig?.isSkinnedMesh ? cachedTunicMinY : undefined,
+            bootsVisible,
+          });
+          nedoFittedClothes.pants = sim;
+          nedoPantsSig = nextPantsSig;
+          root.add(sim.mesh);
+        }
+        pantsOrig.visible = false;
+        nedoFittedClothes.pants.mesh.visible = true;
+      } else {
+        const oldPants = nedoFittedClothes.pants;
+        if (oldPants) {
+          root.remove(oldPants.mesh);
+          oldPants.dispose();
+          delete nedoFittedClothes.pants;
+        }
+        nedoPantsSig = null;
+        if (pantsOrig) pantsOrig.visible = false;
+      }
+    });
+    if (clothCapeGarment instanceof NedoClothGarment) {
+      const innerMeshes: THREE.Mesh[] = [];
+      if (nedoFittedClothes.tunic) innerMeshes.push(nedoFittedClothes.tunic.mesh);
+      if (nedoFittedClothes.pants) innerMeshes.push(nedoFittedClothes.pants.mesh);
+      clothCapeGarment.setLiveInnerMeshes(innerMeshes);
+    }
+  };
+
+  const clearSlungGear = (): void => {
+    if (slungGearAssembly) {
+      for (const m of slungGearAssembly.meshes) root.remove(m);
+      slungGearAssembly.dispose();
+      slungGearAssembly = null;
+    }
+    showcaseGearSig = '';
+  };
+
+  const ensureSlungGearMeshes = (): THREE.SkinnedMesh[] => {
+    const activeGear = SHOWCASE_SLUNG_GEAR_ITEMS.filter((i) => showcaseConfig.slungGear[i.id]).map((i) => i.id);
+    const sig = activeGear.join(',');
+    if (sig === showcaseGearSig && slungGearAssembly) return slungGearAssembly.meshes;
+    clearSlungGear();
+    showcaseGearSig = sig;
+    if (activeGear.length === 0) return [];
+    const bodyMesh = primaryBodyMesh as THREE.SkinnedMesh | undefined;
+    if (!bodyMesh?.isSkinnedMesh) return [];
+    const wornMeshes = wornSkinPieces();
+    const chestName = wildkinBoneResolver(bodyMesh)('chest');
+    const chestIdx = bodyMesh.skeleton.bones.findIndex((b) => b.name === chestName);
+    if (chestIdx < 0) return [];
+    withNeutralBakePose(() => {
+      const colliders = wildkinClothColliders(bodyMesh, spec.heightM, wornMeshes);
+      slungGearAssembly = buildSkinnedSlungGearMeshes(activeGear, bodyMesh, chestIdx, spec.heightM, colliders);
+      for (const m of slungGearAssembly.meshes) root.add(m);
+    });
+    return slungGearAssembly?.meshes ?? [];
+  };
+
+  const rebuildExtraShowcaseGarments = (): void => {
+    const sig = `${clothCapeEngine}|${wornPieceSignature()}|${showcaseConfigSignature(showcaseConfig)}`;
+    if (sig === extraShowcaseSig) return;
+    clearShowcaseExtras();
+    extraShowcaseSig = sig;
+    if (!hasExtraShowcaseCloth(showcaseConfig)) return;
+    const bodyMesh = primaryBodyMesh as THREE.SkinnedMesh | undefined;
+    if (!bodyMesh?.isSkinnedMesh) return;
+    const wornMeshes = wornSkinPieces();
+    const gearMeshes = ensureSlungGearMeshes();
+    const hairPiece = WILDKIN_EQUIPMENT_PIECES.find((p) => p.id === 'hair');
+    const hairMesh =
+      hairPiece && visibility.hair && showcaseConfig.garments.hood
+        ? (m5Meshes.get(hairPiece.meshName) as THREE.SkinnedMesh | undefined)
+        : undefined;
+    const allMeshes = [
+      bodyMesh,
+      ...wornMeshes,
+      ...(hairMesh?.isSkinnedMesh ? [hairMesh] : []),
+      ...gearMeshes,
+    ];
+    withNeutralBakePose(() => {
+      const colliders = wildkinClothColliders(bodyMesh, spec.heightM, wornMeshes);
+      const sdf = wildkinSdfColliders(bodyMesh, spec.heightM, wornMeshes, root.matrixWorld);
+      extraShowcaseGarments = buildExtraShowcaseGarments(showcaseConfig, {
+        bodyMesh,
+        colliders,
+        colliderMeshes: allMeshes,
+        ground: root,
+        heightM: spec.heightM,
+        boneNameOf: wildkinBoneResolver(bodyMesh),
+        clothEngine: clothCapeEngine,
+        sdfColliders: sdf,
+      });
+      for (const g of extraShowcaseGarments) root.add(g.mesh);
+    });
+  };
 
   const clearClothCape = (): void => {
     if (clothCapeGarment) {
@@ -1605,8 +1982,14 @@ export async function assembleWildkinMetaHumanCharacter(
     }
   };
 
-  const buildClothCape = (): ClothGarment | JoltClothGarment | null => {
-    const worn = `${clothCapeEngine}|${wornPieceSignature()}`;
+  const buildClothCape = (): ClothGarment | JoltClothGarment | NedoClothGarment | null => {
+    const gearIds = SHOWCASE_SLUNG_GEAR_ITEMS.filter((i) => showcaseConfig.slungGear[i.id]).map((i) => i.id);
+    const innerActive = Boolean(
+      showcaseConfig.garments.robe || showcaseConfig.garments.skirt || showcaseConfig.garments.tabard,
+    );
+    const wornSuffix =
+      (gearIds.length > 0 ? `|gear:${gearIds.join(',')}` : '') + (innerActive ? '|inner' : '');
+    const worn = `${clothCapeEngine}|${wornPieceSignature()}${wornSuffix}`;
     // The colliders are fitted to the garments the figure actually DRAWS, so a
     // tunic/belt/pants toggle changes the body under the cape. Colliders kept
     // from the previous outfit then sit where the cloth used to be: the cape
@@ -1625,6 +2008,8 @@ export async function assembleWildkinMetaHumanCharacter(
       // standing pose so rebuilding mid-walk (e.g. toggling Base Body or tunic)
       // never bakes a swung arm or kicked leg into the cape's rest geometry!
       const wornMeshes = wornSkinPieces();
+      const gearMeshes = ensureSlungGearMeshes();
+      const capeWornMeshes = gearMeshes.length > 0 ? [...wornMeshes, ...gearMeshes] : wornMeshes;
       // Include visible hair in Jolt's live-skinned collider list (without changing
       // `wornMeshes`, `built.sdf`, or `wornPieceSignature`) so longer hair or crouched
       // head tilts never clip through the cloak collar.
@@ -1634,31 +2019,58 @@ export async function assembleWildkinMetaHumanCharacter(
           ? (m5Meshes.get(hairPiece.meshName) as THREE.SkinnedMesh | undefined)
           : undefined;
       const joltMeshes: THREE.SkinnedMesh[] = hairMesh?.isSkinnedMesh
-        ? [bodyMesh, ...wornMeshes, hairMesh]
-        : [bodyMesh, ...wornMeshes];
+        ? [bodyMesh, ...capeWornMeshes, hairMesh]
+        : [bodyMesh, ...capeWornMeshes];
+      const baseGpuMargin = Math.max(0.0055, 0.0034 * spec.heightM);
+      const baseJoltMargin = Math.max(0.0052, 0.0032 * spec.heightM);
+      const layerBoost = (innerActive ? 0.014 : 0) + (gearIds.length > 0 ? 0.014 : 0);
+      const outerSdfSig = `${wornPieceSignature()}${wornSuffix}${hairMesh?.isSkinnedMesh ? '|hair' : ''}`;
       const { built, garment } = withNeutralBakePose(() => {
-        const b = buildWildkinCape(bodyMesh, spec.heightM, wornMeshes, root.matrixWorld, { length: 'knee' });
+        const b = buildWildkinCape(bodyMesh, spec.heightM, capeWornMeshes, root.matrixWorld);
+        // World3D walking players disable LiveSdf so a moving character does not get pinched
+        // by a stale voxel grid or stall on 16-pass JFA + GPU readbacks; Studio keeps it on.
+        const outerLiveSdf =
+          clothCapeEngine === 'nedo' && options.enableNedoLiveSdf !== false
+            ? ensureNedoOuterLiveSdf(joltMeshes, outerSdfSig, baseJoltMargin + layerBoost)
+            : null;
         const g =
-          clothCapeEngine === 'jolt'
-            ? new JoltClothGarment(b.panel, bodyMesh, b.colliders, root, {
+          clothCapeEngine === 'nedo'
+            ? new NedoClothGarment(b.panel, bodyMesh, b.colliders, root, {
                 colorHex: WILDKIN_CAPE_COLORS.outer,
                 liningHex: WILDKIN_CAPE_COLORS.lining,
                 sdfColliders: b.sdf,
+                liveSdf: outerLiveSdf,
                 colliderMeshes: joltMeshes,
-                liveClothMargin: Math.max(0.0052, 0.0032 * spec.heightM),
+                liveInnerMeshes: [
+                  ...(nedoFittedClothes.tunic ? [nedoFittedClothes.tunic.mesh] : []),
+                  ...(nedoFittedClothes.pants ? [nedoFittedClothes.pants.mesh] : []),
+                ],
+                liveClothMargin: baseJoltMargin + layerBoost,
                 boneNameOf: wildkinBoneResolver(bodyMesh),
+                skipLiveMeshGrid: Boolean(options.skipNedoLiveMeshGrid),
+                ...(options.nedoMaxIterations !== undefined ? { maxIterations: options.nedoMaxIterations } : {}),
               })
-            : new ClothGarment(b.panel, bodyMesh, b.colliders, root, {
-                colorHex: WILDKIN_CAPE_COLORS.outer,
-                liningHex: WILDKIN_CAPE_COLORS.lining,
-                sdfColliders: b.sdf,
-                colliderMeshes: [bodyMesh, ...wornMeshes],
-                liveClothMargin: Math.max(0.0055, 0.0034 * spec.heightM),
-                boneNameOf: wildkinBoneResolver(bodyMesh),
-              });
+            : clothCapeEngine === 'jolt'
+              ? new JoltClothGarment(b.panel, bodyMesh, b.colliders, root, {
+                  colorHex: WILDKIN_CAPE_COLORS.outer,
+                  liningHex: WILDKIN_CAPE_COLORS.lining,
+                  sdfColliders: b.sdf,
+                  colliderMeshes: joltMeshes,
+                  liveClothMargin: baseJoltMargin + layerBoost,
+                  boneNameOf: wildkinBoneResolver(bodyMesh),
+                })
+              : new ClothGarment(b.panel, bodyMesh, b.colliders, root, {
+                  colorHex: WILDKIN_CAPE_COLORS.outer,
+                  liningHex: WILDKIN_CAPE_COLORS.lining,
+                  sdfColliders: b.sdf,
+                  colliderMeshes: [bodyMesh, ...capeWornMeshes],
+                  liveClothMargin: baseGpuMargin + layerBoost,
+                  boneNameOf: wildkinBoneResolver(bodyMesh),
+                });
         return { built: b, garment: g };
       });
       garment.mesh.name = `cloth:wildkin-cape:${spec.id}`;
+      garment.mesh.renderOrder = innerActive ? 2 : 0;
       garment.mesh.visible = false;
       root.add(garment.mesh);
       if (clothClipVizEnabled && garment instanceof JoltClothGarment) {
@@ -1733,8 +2145,50 @@ export async function assembleWildkinMetaHumanCharacter(
     if (!currentDebugOpts.showColliderShell) {
       colliderShell?.setVisible(false);
       liveSdfShell?.setVisible(false);
+      nedoLiveSdfShell?.setVisible(false);
       return colliderShell;
     }
+    // When NeDO (WebGPU) is active, visualize the shared live-deforming WebGPU 3D SDF
+    // directly so Collision Shell matches the exact 4-bone-skinned solver field 1:1.
+    if (clothCapeEngine === 'nedo') {
+      colliderShell?.setVisible(false);
+      liveSdfShell?.setVisible(false);
+      const bodyMesh = primaryBodyMesh as THREE.SkinnedMesh | undefined;
+      if (bodyMesh?.isSkinnedMesh) {
+        const wornMeshes = wornSkinPieces();
+        const gearMeshes = ensureSlungGearMeshes();
+        const capeWornMeshes = gearMeshes.length > 0 ? [...wornMeshes, ...gearMeshes] : wornMeshes;
+        const hairPiece = WILDKIN_EQUIPMENT_PIECES.find((p) => p.id === 'hair');
+        const hairMesh =
+          hairPiece && visibility.hair
+            ? (m5Meshes.get(hairPiece.meshName) as THREE.SkinnedMesh | undefined)
+            : undefined;
+        const sdfMeshes: THREE.SkinnedMesh[] = hairMesh?.isSkinnedMesh
+          ? [bodyMesh, ...capeWornMeshes, hairMesh]
+          : [bodyMesh, ...capeWornMeshes];
+        const gearIds = SHOWCASE_SLUNG_GEAR_ITEMS.filter((i) => showcaseConfig.slungGear[i.id]).map((i) => i.id);
+        const innerActive = Boolean(
+          showcaseConfig.garments.robe || showcaseConfig.garments.skirt || showcaseConfig.garments.tabard,
+        );
+        const wornSuffix =
+          (gearIds.length > 0 ? `|gear:${gearIds.join(',')}` : '') + (innerActive ? '|inner' : '');
+        const outerSdfSig = `${wornPieceSignature()}${wornSuffix}${hairMesh?.isSkinnedMesh ? '|hair' : ''}`;
+        const layerBoost = (innerActive ? 0.014 : 0) + (gearIds.length > 0 ? 0.014 : 0);
+        const baseNedoMargin = Math.max(0.0052, 0.0032 * spec.heightM);
+        const outerLive = ensureNedoOuterLiveSdf(sdfMeshes, outerSdfSig, baseNedoMargin + layerBoost);
+        if (outerLive) {
+          outerLive.updateForFrame(performance.now(), true);
+          if (!nedoLiveSdfShell) {
+            nedoLiveSdfShell = createNedoLiveSdfOverlay(() => nedoOuterLiveSdf);
+            root.add(nedoLiveSdfShell.group);
+          }
+          nedoLiveSdfShell.setVisible(true);
+          nedoLiveSdfShell.sync(outerLive);
+          return colliderShell;
+        }
+      }
+    }
+    nedoLiveSdfShell?.setVisible(false);
     // When GPU Sim is active with a Live 96x144x96 3D SDF, visualize THAT exact
     // live-posed GPU SDF directly so what you see is 1:1 faithful to what the
     // cloak collides against (zero rigid-brick ghost limbs in extreme poses!).
@@ -1802,6 +2256,19 @@ export async function assembleWildkinMetaHumanCharacter(
    * per section (the same transform `poseClothColliders` gives the solver). */
   const updateColliderShellPose = (): void => {
     if (currentDebugOpts.showColliderShell) {
+      if (clothCapeEngine === 'nedo' && nedoOuterLiveSdf) {
+        colliderShell?.setVisible(false);
+        liveSdfShell?.setVisible(false);
+        nedoOuterLiveSdf.updateForFrame(performance.now(), false);
+        if (!nedoLiveSdfShell) {
+          nedoLiveSdfShell = createNedoLiveSdfOverlay(() => nedoOuterLiveSdf);
+          root.add(nedoLiveSdfShell.group);
+        }
+        nedoLiveSdfShell.setVisible(true);
+        nedoLiveSdfShell.sync(nedoOuterLiveSdf);
+        return;
+      }
+      nedoLiveSdfShell?.setVisible(false);
       const liveSdf =
         clothCapeGarment instanceof ClothGarment && clothCapeGarment.mesh.visible
           ? clothCapeGarment.getLiveSdf()
@@ -1946,12 +2413,44 @@ export async function assembleWildkinMetaHumanCharacter(
       syncM5ToEngine6Rig();
       root.updateMatrixWorld(true);
       if (clothCapeEnabled) handle.setClothCape(true);
+      if (hasExtraShowcaseCloth(showcaseConfig)) {
+        extraShowcaseSig = '';
+        rebuildExtraShowcaseGarments();
+      }
+      syncNedoFittedClothes();
       ensureColliderShell();
       ensureSkinShell();
       updateClaspProps();
     },
 
+    setClothShowcase(nextCfg: ClothShowcaseConfig): void {
+      showcaseConfig = cloneClothShowcaseConfig(nextCfg);
+      ensureSlungGearMeshes();
+      handle.setClothCape(showcaseConfig.garments.cloak);
+      rebuildExtraShowcaseGarments();
+    },
+
+    getClothShowcase(): ClothShowcaseConfig {
+      return cloneClothShowcaseConfig(showcaseConfig);
+    },
+
+    getActiveClothHandles(): Array<ClothGarment | JoltClothGarment | NedoClothGarment | NedoSkinnedClothMesh> {
+      const list: Array<ClothGarment | JoltClothGarment | NedoClothGarment | NedoSkinnedClothMesh> = [];
+      if (clothCapeGarment && clothCapeGarment.mesh.visible) list.push(clothCapeGarment);
+      for (const g of extraShowcaseGarments) {
+        if (g.mesh.visible) list.push(g);
+      }
+      for (const role of ['tunic', 'pants'] as const) {
+        const sim = nedoFittedClothes[role];
+        if (sim && sim.mesh.visible) list.push(sim);
+      }
+      return list;
+    },
+
     resetClothCape(): boolean {
+      for (const role of ['tunic', 'pants'] as const) {
+        nedoFittedClothes[role]?.reset();
+      }
       if (!clothCapeEnabled) return false;
       clearClothCape();
       const garment = buildClothCape();
@@ -1964,7 +2463,7 @@ export async function assembleWildkinMetaHumanCharacter(
       return Boolean(garment);
     },
 
-    setClothEngine(engine: 'gpu' | 'jolt'): void {
+    setClothEngine(engine: ClothEngine): void {
       if (clothCapeEngine === engine) return;
       clothCapeEngine = engine;
       if (clothCapeEnabled) {
@@ -1974,10 +2473,51 @@ export async function assembleWildkinMetaHumanCharacter(
         if (collarCordProp) collarCordProp.visible = Boolean(garment);
         updateClaspProps();
       }
+      if (hasExtraShowcaseCloth(showcaseConfig)) {
+        extraShowcaseSig = '';
+        rebuildExtraShowcaseGarments();
+      }
+      syncNedoFittedClothes();
+      ensureColliderShell();
+    },
+
+    getNedoTelemetry(): NedoClothTelemetry | null {
+      const list: NedoClothTelemetry[] = [];
+      if (clothCapeGarment instanceof NedoClothGarment && clothCapeGarment.mesh.visible) {
+        list.push(clothCapeGarment.getTelemetry());
+      }
+      for (const g of extraShowcaseGarments) {
+        if (g instanceof NedoClothGarment && g.mesh.visible) {
+          list.push(g.getTelemetry());
+        }
+      }
+      for (const role of ['tunic', 'pants'] as const) {
+        const sim = nedoFittedClothes[role];
+        if (sim && sim.mesh.visible) {
+          list.push(sim.getTelemetry());
+        }
+      }
+      if (list.length === 0) return null;
+      return {
+        backend: list.some((t) => t.backend === 'webgpu') ? 'webgpu' : 'cpu',
+        adapterLabel: list.find((t) => t.adapterLabel)?.adapterLabel ?? 'WebGPU',
+        ready: list.every((t) => t.ready),
+        paramCount: list[0].paramCount,
+        vertexCount: list.reduce((sum, t) => sum + t.vertexCount, 0),
+        garmentCount: list.length,
+        iterations: list[0].iterations,
+        substeps: list[0].substeps,
+        gradRms: list.reduce((m, t) => Math.max(m, t.gradRms), 0),
+        lastStepMs: list.reduce((sum, t) => sum + t.lastStepMs, 0),
+      };
     },
 
     setClothCape(enabled: boolean): void {
       clothCapeEnabled = enabled;
+      showcaseConfig = {
+        ...showcaseConfig,
+        garments: { ...showcaseConfig.garments, cloak: enabled },
+      };
       if (!enabled) {
         if (clothCapeGarment) clothCapeGarment.mesh.visible = false;
         // The clasps are their own props, not children of the cloth mesh: left
@@ -2097,7 +2637,7 @@ export async function assembleWildkinMetaHumanCharacter(
     },
 
     setClothClipFrozen(frozen: boolean): void {
-      if (clothCapeGarment) {
+      if (clothCapeGarment && 'setClipFrozen' in clothCapeGarment) {
         clothCapeGarment.setClipFrozen(frozen);
       }
     },
@@ -2208,6 +2748,9 @@ export async function assembleWildkinMetaHumanCharacter(
       // release them before the clone goes away, or the shared cloth atlas
       // keeps the slot.
       clearClothCape();
+      clearShowcaseExtras();
+      clearNedoFittedClothes();
+      clearSlungGear();
       if (colliderShell) {
         root.remove(colliderShell.group);
         colliderShell.dispose();
@@ -2217,6 +2760,15 @@ export async function assembleWildkinMetaHumanCharacter(
         root.remove(skinShell.group);
         skinShell.dispose();
         skinShell = null;
+      }
+      if (nedoLiveSdfShell) {
+        root.remove(nedoLiveSdfShell.group);
+        nedoLiveSdfShell.dispose();
+        nedoLiveSdfShell = null;
+      }
+      if (nedoOuterLiveSdf) {
+        nedoOuterLiveSdf.dispose();
+        nedoOuterLiveSdf = null;
       }
       // Shared GLTF geometries/materials/textures stay cached in `cachedWildkinTemplates`;
       // only dispose overlay geometries created for this clone instance.
@@ -2231,6 +2783,7 @@ export async function assembleWildkinMetaHumanCharacter(
   };
 
   if (options.clothCape) handle.setClothCape(true);
+  if (clothCapeEngine === 'nedo') syncNedoFittedClothes();
 
   return handle;
 }

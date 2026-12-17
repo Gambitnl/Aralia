@@ -185,8 +185,7 @@ writes a final snapshot and exits cleanly.
   `Authorization: Bearer <token>`. Missing/invalid → **`401`**
   `{ "error": "unauthorized: missing or invalid bearer token" }`.
 - **All GET read endpoints** (`/pets`, `/agents`, `/locks`, `/reservations`, `/tasks`, `/messages`, `/health`,
-  `/events`, `/`) are **open** so the dashboard works token-free. `/messages` accepts an
-  *optional* bearer to resolve `?to=me`.
+  `/events`, `/`) are **open** so the dashboard works token-free. `/messages` requires a valid bearer only when the caller requests `?to=me`.
 - Every authenticated request updates `lastSeen`. Meaningful authenticated activity also
   refreshes `lastMeaningfulAt`; the dedicated heartbeat endpoint updates only
   `lastHeartbeatAt`, so a detached helper cannot extend presence forever.
@@ -1163,7 +1162,7 @@ source changes are not certified by this export.
 | Method | Path | Auth | Body | Success | Errors |
 |---|---|---|---|---|---|
 | POST | `/messages` | Bearer | `{ "body": string, "to"?: agentId | "all", "channel"?: "main" | "command" }` | `201 { message }` | `400` if `body` missing/not a string; `401`; `403` if a worker posts on `command` |
-| GET | `/messages` | none (Bearer for `to=me`) | — (query `?since=<seq>&to=<me|all|agentId>&channel=<main|command|all>`) | `200 { messages: [...] }` | — |
+| GET | `/messages` | none (Bearer for `to=me`) | — (query `?since=<seq>&to=<me|all|agentId>&channel=<main|command|all>`) | `200 { messages: [...] }` | `401` when `to=me` has no valid bearer |
 
 - A message is `{ id, seq, from, to, body, channel, createdAt }`. `to` defaults to `"all"`,
   `channel` to `"main"` (pre-channel messages count as main).
@@ -1185,8 +1184,7 @@ source changes are not certified by this export.
   GET defaults to `channel=main`, so workers polling their inbox never see command
   traffic unless they ask (`--channel command|all`) — the gate is on posting, not reading.
   CLI: `say --channel command <body>`, `inbox --channel command`.
-- `?to=all` (or omitted) → unfiltered. `?to=me` resolves your agent id from the bearer (no
-  token ⇒ behaves like `all`). `?to=<agentId>` returns messages where that id is the
+- `?to=all` (or omitted) → unfiltered. `?to=me` resolves your agent id from the bearer and returns `401` if no valid bearer is supplied. `?to=<agentId>` returns messages where that id is the
   sender **or** recipient, plus all broadcasts.
 
 ### Dormant orchestrator wake bridge

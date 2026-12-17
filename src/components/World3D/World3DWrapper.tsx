@@ -22,9 +22,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 09/11/2026, 02:25:26
+ * Last Sync: 13/12/2026, 17:21:30
  * Dependents: components/screens/PlayingScreen.tsx
- * Imports: 110 files
+ * Imports: 112 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -34,8 +34,9 @@
 // @dependencies-end
 
 import {activeLodgingReservation, lodgingRoomDoorAccess, lodgingRestError, rememberRestGround} from '../../systems/gameplay/lodging';
-import React, { useCallback, useRef, useMemo, useState, useEffect } from 'react';
+import React, { useCallback, useRef, useMemo, useState, useEffect, useSyncExternalStore } from 'react';
 import World3DScene from './World3DScene';
+import { markLoadPhase } from '../../devtools/perf/loadFreezeTracker';
 import { ResidentPoseLedger } from './residentPoseLedger';
 import type {TownSourceContent} from '@/systems/worldforge/town/observedTownSource';
 import {createResidentWorldOwner} from './residentWorldOwner';
@@ -44,6 +45,7 @@ import {useBuildingEntranceReview,type EntranceGenerationInput} from './useBuild
 import {useStaffWorkplaceAdmission} from './useStaffWorkplaceAdmission';
 import {useRoofHistoryAdmission} from './useRoofHistoryAdmission';
 import {useResidentAgePolicyReview} from './useResidentAgePolicyReview';
+import { WorldToolPanel, WorldToolState } from './WorldDeveloperTools';
 import {ResidentAgePolicyReviewPanel} from './ResidentAgePolicyReviewPanel';
 import type {GroundWalkSurfaces} from './groundBuildingMotion';
 import type {DoorBodies} from './doorBodyClearance';
@@ -80,7 +82,7 @@ if (urlParams.get('stubForgeAssets') === '1') {
 import InWorldHUD from './InWorldHUD';
 import WorldAmbientAudio from './WorldAmbientAudio';
 import {NearbyFurnishingChoices} from './NearbyFurnishingChoices';
-import { sameAvatarFootfall, furnishingReachError, type AvatarFootfall, type FurnishingPick } from './groundFurnishingInteraction';
+import { sameAvatarFootfall, furnishingReachError, furnishingFootfallTrace, type AvatarFootfall, type FurnishingPick } from './groundFurnishingInteraction';
 import {isPublicLibraryDesk, libraryReadingAccessError} from './libraryReadingAccess';
 import {PublicSeatRestAction, publicSeatRestAccessError} from './publicSeatRest';
 import {TempleDedicationAction, templeDedicationAccessError} from './templeDedication';
@@ -99,6 +101,7 @@ import { latestSpokenDialogueReplies } from '@/systems/social/npcDialogueMemory'
 import DungeonExpeditionOverlay from './DungeonExpeditionOverlay';
 import type { Action } from '../../types';
 import { Button } from '../ui/Button';
+import { WorldBuildFailureDetails, type PublicTownArrivalRefusal } from './PublicTownArrivalRefusal';
 import { SystemMenu } from '../ActionPane/SystemMenu';
 import WorldMessageLog from './WorldMessageLog';
 import WorldGenLoadingScreen, { type WorldGenLoadingStage } from './WorldGenLoadingScreen';
@@ -133,6 +136,8 @@ import { qualifyPartyJourneyArrival } from './partyJourneyArrival';
 import {companionActivityContactError} from '@/systems/companions/companionWorldActivities';
 import {layoutCast} from '@/systems/entities3d/sceneCastUtils';
 import { POSITION_DISPATCH_INTERVAL_MS } from './transitionTiming';
+import { createGroundGenerationDependencyTrace, shouldTraceGroundGeneration } from './groundGenerationDependencyTrace';
+import { rememberMountedTownObservation, selectMountedTownRecipe, type MountedTownRecipe } from './mountedTownRecipe';
 // The worldforge bridge modules pull the entire FMG generation stack —
 // they are DYNAMICALLY imported inside the ground branch below so PLAYING's
 // initial chunk (and the unit-test module graph) never pays for them; the
@@ -357,10 +362,15 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
   onAction,
 }) => {
   const { dispatch, state } = useGameState();
+  const returnToMainMenu = React.useCallback(() => dispatch({ type: 'SET_GAME_PHASE', payload: GamePhase.MAIN_MENU }), [dispatch]);
   const committedGameStore=React.useContext(GameStoreContext);
   const { setPosition, position } = usePlayerWorldPos();
   const { setMode } = useWorldViewMode();
   const isDevModeEnabled = state.isDevModeEnabled ?? false;
+  const [toolPanelOpen,setToolPanelOpen] = useState(false);
+  const worldTools = useMemo(()=>new WorldToolState(),[]);
+  // Read dev-mode solar noon lighting toggle without re-rendering when other inspect fields change.
+  const noonLight = useSyncExternalStore(worldTools.subscribe, () => worldTools.get().noonLight);
   const buildingEventLogJson = useMemo(
     () => JSON.stringify(compactBuildingEventLogs(state.townSim) ?? {}),
     [state.townSim],
@@ -428,7 +438,7 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
   // off-thread (null once the scene can render), plus an honest error if the
   // worker failed. See WorldGenLoadingScreen + createWorldGenClient.
   const [worldGenStage, setWorldGenStage] = useState<WorldGenLoadingStage | null>(null);
-  const [worldGenError, setWorldGenError] = useState<string | null>(null);
+  const [worldGenError, setWorldGenError] = useState<string | PublicTownArrivalRefusal | null>(null);
   // Bumped when Stage B patches props into the live ground, so the scene re-renders
   // the prop layer. Only the setter is used — any state change forces the re-read.
   const [groundNonce, setGroundNonce] = useState(0);
@@ -532,7 +542,7 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
       if (!mounted?.blueprintSignature) continue;
       const orientation = siteOrientationFromQuad(mounted.cornersM);
       if (Math.hypot(mounted.xM - source.site.xM, mounted.zM - source.site.zM) > 1e-5
-        || Math.abs(groundSurfaceYM(groundRef.current!, mounted.xM, mounted.zM) - source.site.surfaceY) > 1e-5
+        || Math.abs((mounted.waterfront?.baseY ?? groundSurfaceYM(groundRef.current!, mounted.xM, mounted.zM)) - source.site.surfaceY) > 1e-5
         || orientation.rotationY !== source.site.rotationY || orientation.doorZSign !== source.site.doorZSign) continue;
       const key = `${household?'household':'guest'}:${source.worldSeed}:${source.burgId}:${source.plotId}:${mounted.blueprintSignature}`;
       if (attemptedLayoutRevisions.current.has(key)) continue;
@@ -641,11 +651,13 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
   }, [state.worldSeed, state.townSim, visitLifeContext]);
   const arrivedGroundPosRef = useRef<typeof state.playerGroundPos>(null);
   const lastAvatarProximityAt = useRef(-Infinity);
+  const lastSavedDispatchAt = useRef(-Infinity);
   const arrivedSavedPose = useRef<AvatarFootfall | null>(null);
   useEffect(() => {
     avatarFootfall.current = null;
     arrivedGroundPosRef.current = null;
     lastAvatarProximityAt.current = -Infinity;
+    lastSavedDispatchAt.current = -Infinity;
     arrivedSavedPose.current = null;
     clickMoveIntent.current = null;
     // A structural revision invalidates old array indexes and room context;
@@ -754,6 +766,7 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
         ...(business.marketVisit?.phase==='trading'?{stockLocationId:business.marketVisit.stallLocationId,marketVisitId:business.marketVisit.id}:{}),
         seedKey: business.id, checkPhysicalAccess, physicalContactId: contact.id}});
   }, [onAction]);
+  const furnishingTraceCount = useRef(0);
   const handleSelectFurnishing = useCallback(async (pick: FurnishingPick) => {
     const ground = groundRef.current;
     const identity = /^wf-plot-(\d+)-(\d+)$/.exec(pick.siteId);
@@ -763,10 +776,23 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
       setFurnishingError('This furnishing is unavailable.');
       return;
     }
+    const trace = import.meta.env.DEV && furnishingTraceCount.current < 24 && wfParam('wf_furnishing_trace') === '1'
+      ? {attempt: ++furnishingTraceCount.current, start: performance.now(), stages: [] as Array<{
+        stage: string; elapsedMs: number; footfall: ReturnType<typeof furnishingFootfallTrace>;
+      }>} : null;
+    const mark = (stage: string) => {
+      if (!trace) return;
+      const now = performance.now();
+      trace.stages.push({stage, elapsedMs: Math.round(now-trace.start),
+        footfall: furnishingFootfallTrace(avatarFootfall.current, ground, now)});
+    };
+    let outcome = 'source-changed';
+    mark('selected');
     try {
       // Resolve on demand through the same canonical, saved-history path as
       // Town Plan. The renderer supplies identity, never an inventory or loot.
       const { townBuildingVisit } = await import('../Worldforge/townBuildingVisit');
+      mark('module-ready');
       if (groundRef.current !== ground) return;
       const burgId = Number(identity[1]), plotId = Number(identity[2]);
       const eventLog = state.townSim?.[burgId]?.buildingEvents?.[plotId];
@@ -775,14 +801,17 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
       // cannot authorize freezing a newly generated family as observed history.
       // Retained buildings still read their accepted source while life loads.
       if (!state.townSim?.[burgId]?.buildingSources?.[plotId] && !lifeContext) {
+        outcome = 'town-source-not-ready';
         setFurnishingError('This building is still loading. Try again shortly.');
         return;
       }
+      mark('before-canonical-plan');
       const visit = townBuildingVisit(state.worldSeed ?? 42, burgId, plotId, eventLog, state.townSim?.[burgId]?.buildingSources?.[plotId], state.townSim?.[burgId]?.layoutRevision, lifeContext);
+      mark('after-canonical-plan');
       const actual = avatarFootfall.current;
       const pose = actual?.ground === ground && performance.now() - actual.at < 500 ? actual.pose : null;
       const error = furnishingReachError(visit.plan, pick, pose);
-      if (error) { setFurnishingInspection(null); setFurnishingError(error); return; }
+      if (error) { outcome = 'reach-refused'; setFurnishingInspection(null); setFurnishingError(error); return; }
       // Retain the exact physically reached source before future layout work.
       // An older worker without a signature remains inspectable but cannot
       // claim that a fresh reconstruction is the building it actually drew.
@@ -800,12 +829,18 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
         }, source.blueprintSignature);
         dispatch({type: 'RETAIN_OBSERVED_BUILDING_SOURCE', payload: retained});
       }
+      outcome = 'inspection-opened';
       setFurnishingError(null);
       setResidentInspection(null);
       setFurnishingInspection({ visit, level: target.level, index: target.index, burgId, plotId, pick, ground,
         worldSeed: state.worldSeed ?? 42, historySignature: JSON.stringify(state.townSim?.[burgId]?.buildingEvents?.[plotId] ?? null) });
     } catch (error) {
+      outcome = 'resolution-failed';
       setFurnishingError(error instanceof Error ? error.message : 'This furnishing is unavailable.');
+    } finally {
+      if (trace) {
+        try { console.info('[world3d-furnishing-trace] ' + JSON.stringify({attempt:trace.attempt,outcome,stages:trace.stages})); } catch {/* diagnostics cannot affect play */}
+      }
     }
   }, [state.worldSeed, state.townSim, state.playerGroundPos, state.playerCell, state.gameTime, dispatch, visitLifeContext]);
   const handleUseGuestBed = useCallback(() => {
@@ -942,7 +977,38 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
     combatTriggered,
   });
 
+  const groundGenerationTrace = useRef<ReturnType<typeof createGroundGenerationDependencyTrace> | null>(null);
+  const mountedTownRecipe = useRef<MountedTownRecipe | null>(null);
+  const mountedFirstSourceTraceCount = useRef(0);
+  const selectedTownRecipe = useMemo(() => selectMountedTownRecipe(townLifeJson, visitTownLife, mountedTownRecipe.current),
+    [townLifeJson, visitTownLife]);
+  const townLifeGenerationKey = selectedTownRecipe.key;
   useEffect(() => {
+    const mountedRecipe: MountedTownRecipe = {key:townLifeGenerationKey,recipe:townLifeJson};
+    mountedTownRecipe.current = mountedRecipe;
+    if (shouldTraceGroundGeneration(import.meta.env.DEV, isDevModeEnabled, wfParam('wf_ground_trace'))) {
+      const trace = groundGenerationTrace.current ??= createGroundGenerationDependencyTrace();
+      const record = trace.record({
+        'location': state.currentLocationId,
+        'world-seed': state.worldSeed,
+        'terrain-revision': state.worldforgeTerrainRevision,
+        'ground-mode': isGroundMode,
+        'phase': state.phase,
+        'entry-anchor': state.entry3DAnchor,
+        'building-event-history': buildingEventLogJson,
+        'building-repair': buildingRepairSignature,
+        'resident-source-transition': residentSourceTransitionSignature,
+        'town-life-recipe': townLifeGenerationKey,
+        'town-life-day': townLifeDay,
+        'retained-atlas-selection': atlasGroundDrilldown,
+        'world-position-setter': setPosition,
+        'atlas-cell': state.playerCell?.cellId,
+      }, performance.now());
+      if (record) {
+        try { console.info('[world3d-ground-trace] ' + JSON.stringify(record)); }
+        catch { /* Diagnostics cannot stop a real world from opening. */ }
+      }
+    }
     let cancelled = false;
     const historyController=new AbortController();
     entranceGeneration.current=null;
@@ -1057,7 +1123,12 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
             releaseResidentCapture=registerResidentPhysicalCapture({...generationResidentOwner,
               // Normal saves retain their source in the running journey too;
               // the next map-only save must not discard first observation.
-              retain:receipt=>committedGameStore.dispatch({type:'RETAIN_SAVED_TOWN_CAPTURE',payload:receipt})});
+              retain:receipt=>{
+                if (!cancelled && mountedTownRecipe.current === mountedRecipe && residentWorldOwner.current === generationResidentOwner) {
+                  rememberMountedTownObservation(mountedRecipe,receipt);
+                }
+                committedGameStore.dispatch({type:'RETAIN_SAVED_TOWN_CAPTURE',payload:receipt});
+              }});
           }else{
             residentWorldOwner.current=null;
             residentPoseLedger.current=new ResidentPoseLedger(()=>null);
@@ -1282,7 +1353,7 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
                       .map(person=>({id:person.id,offset:{x:person.pos[0],z:person.pos[2]},recipe:person.recipe!}))];
                   const bodies=measureEntryActors(people);
                   const entry=selectInitialPublicTownEntry(ground,burgSpawn,bodies,activities.occupied);
-                  if(!entry){setWorldGenError('No clear public arrival fits this group in the selected town. The entry has not been placed.');return;}
+                  if(!entry){setWorldGenError({ kind: 'public-town-arrival-refused' });return;}
                   spawn={x:entry.x,z:entry.z};
                   const probe=window as unknown as {__wfEntry?:Record<string,unknown>};
                   probe.__wfEntry={...probe.__wfEntry,initialPublicEntry:{...entry,bodies}};
@@ -1393,12 +1464,25 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
     buildingEventLogJson,
     buildingRepairSignature,
     residentSourceTransitionSignature,
-    townLifeJson,
+    townLifeGenerationKey,
     townLifeDay,
     atlasGroundDrilldown,
     setPosition,
     state.playerCell?.cellId,
   ]);
+
+  // This passive receipt follows the real generation effect: a simultaneous
+  // unrelated restart has already changed owners and must not report reuse.
+  useEffect(() => {
+    const reused = selectedTownRecipe.reused;
+    if (!reused || reused !== mountedTownRecipe.current || reused.loggedReuse || mountedFirstSourceTraceCount.current >= 24
+      || !shouldTraceGroundGeneration(import.meta.env.DEV, isDevModeEnabled, wfParam('wf_ground_trace'))) return;
+    reused.loggedReuse = true;
+    mountedFirstSourceTraceCount.current++;
+    try { console.info('[world3d-mounted-first-source-reused] ' + JSON.stringify({
+      atMs:Math.round(performance.now()),
+    })); } catch { /* Diagnostics cannot stop a real world from opening. */ }
+  }, [selectedTownRecipe, isDevModeEnabled]);
 
   // FPS is NOT counted here any more (2026-09-29). This spot ran a second
   // requestAnimationFrame loop and re-rendered the whole wrapper once a
@@ -1479,11 +1563,21 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
   // Holding controls during a quote does not stop the rendered body's fresh
   // observations. Keep those for physical admission after an async read, while
   // leaving discoveries, arrivals and saved movement to the normal walk path.
-  const observeHeldAvatar = useCallback((pose: AvatarFootfall) => {
+  const initialHeldFootfallGround = useRef<GroundWorld | null>(null);
+  const observeHeldAvatar = useCallback((pose: AvatarFootfall, supportedGround?: GroundWorld) => {
     if(![pose.xM,pose.zM,pose.yM].every(Number.isFinite)
       ||pose.yawRad!==undefined&&!Number.isFinite(pose.yawRad))return;
     avatarFootfall.current = {pose, ground: groundRef.current, at: performance.now()};
-  }, []);
+    const tile = wfGroundView?.tile;
+    // Record a first, actually reached footfall without running the walking
+    // handler: no arrival receipt, discovery, or combat trigger while held.
+    if (!state.activeConversation || state.playerGroundPos || partyArrivalPlan.current
+      || !supportedGround || supportedGround !== groundRef.current || initialHeldFootfallGround.current === supportedGround
+      || state.playerCell?.cellId === undefined || tile?.x !== state.playerCell.cellId || tile.y !== 0) return;
+    initialHeldFootfallGround.current = supportedGround;
+    arrivedSavedPose.current = pose;
+    dispatch({type:'SET_PLAYER_GROUND_POS',payload:{position:{tileX:tile.x,tileY:tile.y,...pose}}});
+  }, [state.activeConversation,state.playerGroundPos,state.playerCell?.cellId,wfGroundView?.tile,dispatch]);
   const handleAvatarPositionChange = useCallback((pose: AvatarFootfall) => {
     if(![pose.xM,pose.zM,pose.yM].every(Number.isFinite)
       ||pose.yawRad!==undefined&&!Number.isFinite(pose.yawRad))return;
@@ -1504,20 +1598,37 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
       dispatch({ type: 'SET_PLAYER_GROUND_POS', payload: { position: { tileX: tile.x, tileY: tile.y, ...pose } } });
       dispatch({ type: 'RECORD_COMPANION_ARRIVALS', payload: { worldSeed: arrival.worldSeed, locationId: arrival.locationId, arrivals: arrival.arrivals } });
     }
-    // A click walk can leave the camera stationary. Report from the body at
-    // ten hertz as well, so arrival does not depend on panning the camera.
-    if (now - lastAvatarProximityAt.current >= 100) {
+    // Throttle proximity checks (250 ms) and continuous-walk Redux checkpoints
+    // (>= 500 ms AND >= 0.75 m delta) so holding WASD doesn't trigger full
+    // game-tree React re-renders every 100 ms; key release still commits exact stops.
+    if (now - lastAvatarProximityAt.current >= 250) {
       lastAvatarProximityAt.current = now;
-      if (tile) {
-        const previous = arrivedSavedPose.current;
-        if(!sameAvatarFootfall(previous,pose)) {
-          arrivedSavedPose.current = pose;
-          dispatch({ type: 'SET_PLAYER_GROUND_POS', payload: { position: { tileX: tile.x, tileY: tile.y, ...pose } } });
-        }
-        const intent = clickMoveIntent.current;
-        if (intent && Math.hypot(intent.xM - pose.xM, intent.zM - pose.zM) < .02) clickMoveIntent.current = null;
-      }
       handleGroundPositionChange(pose.xM, pose.zM);
+    }
+    if (tile) {
+      const intent = clickMoveIntent.current;
+      const clickedArrived = Boolean(intent && Math.hypot(intent.xM - pose.xM, intent.zM - pose.zM) < .02);
+      if (clickedArrived) clickMoveIntent.current = null;
+      const previous = arrivedSavedPose.current;
+      // Relax continuous-walk Redux checkpoints (>= 1500 ms AND >= 2.5 m delta) so
+      // holding WASD doesn't re-render the full game tree twice a second; key release,
+      // vertical elevation jumps, doorways, and click destinations still commit immediately.
+      const movedEnough = !previous
+        || (now - lastSavedDispatchAt.current >= 1500
+          && (Math.hypot(pose.xM - previous.xM, pose.zM - previous.zM) >= 2.5
+            || Math.abs(pose.yM - previous.yM) >= 0.35));
+      // The avatar reports collision-admitted yaw after the turn. At an
+      // unchanged footfall, wait for that report to settle rather than
+      // emitting each intermediate animation frame to the game store.
+      const settledTurn = previous && !intent && !partyArrivalPlan.current && groundRef.current
+        && previousFootfall?.ground === groundRef.current && pose.yawRad !== undefined
+        && now - lastLayoutMovementAt.current >= 100
+        && sameAvatarFootfall(previous, { ...pose, yawRad: previous.yawRad });
+      if ((clickedArrived || movedEnough || settledTurn) && !sameAvatarFootfall(previous, pose)) {
+        arrivedSavedPose.current = pose;
+        if (clickedArrived || movedEnough) lastSavedDispatchAt.current = now;
+        dispatch({ type: 'SET_PLAYER_GROUND_POS', payload: { position: { tileX: tile.x, tileY: tile.y, ...pose } } });
+      }
     }
   }, [wfGroundView?.tile, handleGroundPositionChange, dispatch]);
 
@@ -1588,14 +1699,21 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
     return {...request, visits:cached?.visits ?? new Map<string,TownBuildingVisit>(),
       plansReady:cached !== null,planSignature:cameraPlanSignature};
   }, [cameraFrameRequestSnapshot, cameraPlanSignature, cameraVisitCache]);
-  const companionCheckpoints = useRef(new Map<string, { at: number; key: string }>());
+  const companionCheckpoints = useRef(new Map<string, { at: number; key: string; xM: number; yM: number; zM: number }>());
   const handleCompanionPositionChange = useCallback((id: string, pose: CompanionPosition, trail: CompanionPosition[]) => {
     if (![pose.xM, pose.yM, pose.zM].every(Number.isFinite) || !Number.isFinite(state.worldSeed)) return;
     const now = performance.now(), previous = companionCheckpoints.current.get(id);
-    if (previous && now - previous.at < 200) return;
+    // Throttle companion checkpoints (>= 1.5 s AND >= 1.5 m delta) so trailing party members
+    // do not fire full-app React commits 5x/sec per companion while walking.
+    if (previous) {
+      if (now - previous.at < 1500) return;
+      const movedEnough = Math.hypot(pose.xM - previous.xM, pose.zM - previous.zM) >= 1.5
+        || Math.abs(pose.yM - previous.yM) >= 0.35;
+      if (!movedEnough) return;
+    }
     const key = JSON.stringify([state.worldSeed, state.currentLocationId, pose, trail]);
     if (previous?.key === key) return;
-    companionCheckpoints.current.set(id, { at: now, key });
+    companionCheckpoints.current.set(id, { at: now, key, xM: pose.xM, yM: pose.yM, zM: pose.zM });
     dispatch({ type: 'RECORD_COMPANION_POSITION', payload: { companionId: id, worldSeed: state.worldSeed!, locationId: state.currentLocationId, position: pose, trail } });
   }, [state.worldSeed, state.currentLocationId, dispatch]);
 
@@ -2107,12 +2225,86 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
   }, [checkWorkbenchAccess, state.playerGroundPos, dispatch]);
 
 
+  const handlePropLayerReady = useCallback(
+    (
+      root: import('three').Group,
+      ground: GroundWorld,
+      origin: { x: number; z: number },
+      bodies: ReadonlyMap<string, import('./actorPersonalSpace').ActorBody>,
+    ) => {
+      markLoadPhase('World3D prop layer ready');
+      setPropLayer({ root, ground, origin, bodies });
+    },
+    [],
+  );
+  const handlePlayerFrameUnavailable = useCallback(
+    () =>
+      dispatch({
+        type: 'ADD_NOTIFICATION',
+        payload: {
+          type: 'info',
+          message: 'No clear camera position nearby. Orbit or zoom to inspect your surroundings.',
+        },
+      }),
+    [dispatch],
+  );
+
+  // Resolve and memoize playerGroundPos by primitive values so unrelated HUD/bearing
+  // renders preserve prop identity into React.memo(World3DScene).
+  const sameSavedTile = Boolean(
+    wfGroundView &&
+      state.playerGroundPos &&
+      state.playerGroundPos.tileX === wfGroundView.tile.x &&
+      state.playerGroundPos.tileY === wfGroundView.tile.y,
+  );
+  const resolvedPlayerGroundXM = activeDungeonEntry
+    ? activeDungeonEntry.returnContext.xM
+    : sameSavedTile && state.playerGroundPos
+      ? ((commitmentOpen || isWorkbenchOpen ? undefined : clickMoveIntent.current?.xM) ?? state.playerGroundPos.xM)
+      : null;
+  const resolvedPlayerGroundZM = activeDungeonEntry
+    ? activeDungeonEntry.returnContext.zM
+    : sameSavedTile && state.playerGroundPos
+      ? ((commitmentOpen || isWorkbenchOpen ? undefined : clickMoveIntent.current?.zM) ?? state.playerGroundPos.zM)
+      : null;
+  const resolvedPlayerGroundYM = activeDungeonEntry
+    ? activeDungeonEntry.returnContext.yM
+    : sameSavedTile
+      ? state.playerGroundPos?.yM
+      : undefined;
+  const resolvedPlayerGroundYawRad = activeDungeonEntry
+    ? undefined
+    : sameSavedTile
+      ? state.playerGroundPos?.yawRad
+      : undefined;
+  const scenePlayerGroundPos = useMemo(
+    () =>
+      resolvedPlayerGroundXM !== null && resolvedPlayerGroundZM !== null
+        ? {
+            xM: resolvedPlayerGroundXM,
+            zM: resolvedPlayerGroundZM,
+            ...(resolvedPlayerGroundYM !== undefined ? { yM: resolvedPlayerGroundYM } : {}),
+            ...(resolvedPlayerGroundYawRad !== undefined ? { yawRad: resolvedPlayerGroundYawRad } : {}),
+          }
+        : null,
+    [resolvedPlayerGroundXM, resolvedPlayerGroundZM, resolvedPlayerGroundYM, resolvedPlayerGroundYawRad],
+  );
+
+  const showTools = isDevModeEnabled && wfGroundView && !activeDungeonEntry && !commitmentOpen && !isWorkbenchOpen && !state.isDevMenuVisible;
+  // Imports and exact-source admission also take time before a worker can
+  // report progress. A valid request is pending, not a missing world.
+  const requestedGroundSeed = atlasGroundDrilldown?.worldSeed ?? WF_SEED ?? state.worldSeed;
+  const requestedGroundCell = atlasGroundDrilldown?.atlasCellId ?? resolveGroundEntryCellId(state.entry3DAnchor, state.playerCell);
+  const isPreparingKnownGround = isGroundMode && Number.isFinite(requestedGroundSeed)
+    && requestedGroundCell !== null && Number.isSafeInteger(requestedGroundCell) && requestedGroundCell >= 0;
   return (
     <div style={{ width: '100%', height: '100%', position: 'relative' }}>
-      {/* Keep world labels inside the scene layer, below the inspection panels. */}
-      <div data-testid="world3d-scene-layer" style={{ width: '100%', height: '100%', isolation: 'isolate' }}>
+
+      {/* Keep world labels inside the scene layer, below the inspection panels, and pause 3D pointer raycasts while modals/conversations own input. */}
+      <div data-testid="world3d-scene-layer" style={{ width: '100%', height: '100%', isolation: 'isolate', pointerEvents: commitmentOpen ? 'none' : 'auto' }}>
       {loader ? (
         <World3DScene
+          developerTools={showTools && toolPanelOpen ? worldTools : undefined}
           // The full map obscures this scene and already holds movement.
           // Reuse its render suspension while retaining the loaded source and
           // session; closing inspection resumes that scene, not a fresh entry.
@@ -2131,17 +2323,15 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
           onCameraBearingChange={wfGroundView ? setCameraBearingDegrees : undefined}
           // Ground mode only: townsfolk walk the streets on the game clock.
           groundWorld={wfGroundView ? groundRef.current : null}
-          onPropLayerReady={(root, ground, origin, bodies) => setPropLayer({root, ground, origin, bodies})}
+          onPropLayerReady={handlePropLayerReady}
           agentClock={state.gameTime instanceof Date ? scheduleClockFromGameTime(state.gameTime) : undefined}
           // Night-sky port (2026-08-26): the sun/sky/fog model AND the
           // physically-based night sky (NightSky -> TakramSkySystem) are both
-          // driven by the SAME fractional UTC hour the agent schedules use.
-          timeOfDayHours={state.gameTime instanceof Date ? scheduleClockFromGameTime(state.gameTime) : undefined}
+          // driven by the SAME fractional UTC hour the agent schedules use, unless Dev Noon Light is toggled.
+          timeOfDayHours={showTools && noonLight ? 13 : (state.gameTime instanceof Date ? scheduleClockFromGameTime(state.gameTime) : undefined)}
           frameTownCellNonce={frameTownCellNonce}
           framePlayerNonce={framePlayerNonce}
-          onPlayerFrameUnavailable={() => dispatch({type: 'ADD_NOTIFICATION', payload: {
-            type: 'info', message: 'No clear camera position nearby. Orbit or zoom to inspect your surroundings.',
-          }})}
+          onPlayerFrameUnavailable={handlePlayerFrameUnavailable}
           sceneCast={wfGroundView ? retainedCast.cast : undefined}
           partyCompanions={wfGroundView ? partyCompanions : undefined}
           cameraFrameRoomData={cameraFrameRoomData?.nonce === framePlayerNonce
@@ -2155,6 +2345,7 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
           onGroundPick={wfGroundView && !activeDungeonEntry && !commitmentOpen && !isWorkbenchOpen ? handleGroundClickMove : undefined}
           // Keep the retained world body at the return anchor, without letting
           // hidden interpolation overwrite the save while the dungeon owns play.
+          verifyHeldInitialFootfall={!!state.activeConversation && !state.playerGroundPos && !activeDungeonEntry}
           onAvatarPositionChange={activeDungeonEntry ? undefined : commitmentOpen ? observeHeldAvatar : handleAvatarPositionChange}
           onAvatarMovementBlocked={activeDungeonEntry || commitmentOpen ? undefined : handleAvatarMovementBlocked}
           onSelectFurnishing={wfGroundView && !isWorkbenchOpen ? handleSelectFurnishing : undefined}
@@ -2174,18 +2365,7 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
           // Player avatar: the body follows the ONE movement state
           // (playerGroundPos) when it belongs to this tile; else it stands at
           // the spawn until the first move dispatch stamps the tile.
-          playerGroundPos={
-            activeDungeonEntry
-              ? {xM: activeDungeonEntry.returnContext.xM, zM: activeDungeonEntry.returnContext.zM, yM: activeDungeonEntry.returnContext.yM}
-              : wfGroundView &&
-            state.playerGroundPos &&
-            state.playerGroundPos.tileX === wfGroundView.tile.x &&
-            state.playerGroundPos.tileY === wfGroundView.tile.y
-              ? { xM: ((commitmentOpen || isWorkbenchOpen) ? undefined : clickMoveIntent.current?.xM) ?? state.playerGroundPos.xM,
-                zM: ((commitmentOpen || isWorkbenchOpen) ? undefined : clickMoveIntent.current?.zM) ?? state.playerGroundPos.zM,
-                yM:state.playerGroundPos.yM,yawRad:state.playerGroundPos.yawRad }
-              : null
-          }
+          playerGroundPos={scenePlayerGroundPos}
           groundMoveRequest={clickMoveIntent.current}
           playerCharacter={wfGroundView ? (state.party?.[0] ?? null) : null}
         />
@@ -2212,14 +2392,15 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
             border: '1px solid var(--border-color, #5a3a42)',
           }}
         >
-          <div style={{ fontWeight: 700 }}>The world could not be built.</div>
-          <div style={{ opacity: 0.85 }}>{worldGenError}</div>
+          <WorldBuildFailureDetails error={worldGenError} onReturnToMainMenu={returnToMainMenu} />
         </div>
       ) : worldGenStage ? (
         // Staged assembly is running off-thread — honest, animated progress.
         <WorldGenLoadingScreen stage={worldGenStage} />
       ) : (
         <div
+          role={isPreparingKnownGround ? 'status' : undefined}
+          aria-live={isPreparingKnownGround ? 'polite' : undefined}
           style={{
             width: '100%',
             height: '100%',
@@ -2235,7 +2416,9 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
             border: '1px solid var(--border-color, #3a4a5a)',
           }}
         >
-          World data is not ready for 3D view. Use Open Map to return to the atlas.
+          {isPreparingKnownGround
+            ? 'Preparing the 3D world…'
+            : 'World data is not ready for 3D view. Use Open Map to return to the atlas.'}
         </div>
       )}
       </div>
@@ -2355,6 +2538,7 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
       />
       {/* The active dungeon or borrowed bench owns interaction; retained world state is preserved. */}
       {!activeDungeonEntry && !isWorkbenchOpen && <InWorldHUD
+        developerTools={showTools ? <WorldToolPanel tools={worldTools} open={toolPanelOpen} toggle={()=>setToolPanelOpen(v=>!v)}/> : undefined}
         isDevModeEnabled={isDevModeEnabled}
         readResidentMovementEvidence={readResidentMovementEvidence}
         worldData={null}
@@ -2364,7 +2548,7 @@ const World3DWrapper: React.FC<World3DWrapperProps> = ({
         cameraBearingDegrees={wfGroundView ? cameraBearingDegrees : null}
         streamerStats={streamerStats}
         onOpenMap={() => setMode('atlas')}
-        onExitToMenu={() => dispatch({ type: 'SET_GAME_PHASE', payload: GamePhase.MAIN_MENU })}
+        onExitToMenu={returnToMainMenu}
         isLocaleMapAvailable={Boolean(wfGroundView)}
         isLocaleMapOpen={isLocaleMapOpen}
         onToggleLocaleMap={openLocaleSurvey}

@@ -7,8 +7,8 @@
  * `runDeEscalationFlow` proved: a successful check clears the threat, a failed
  * one and an attack launch combat, and combat launches only with the mounted
  * WorldForge projection matching the threat's frozen source receipt. Missing or
- * rejected source data is forwarded WITHOUT a map so CombatView fails closed
- * instead of manufacturing procedural terrain.
+ * rejected source data leaves dialogue and threat active instead of manufacturing
+ * a battlefield or switching phases.
  *
  * Second, it pins the new behavior: talk stays talk, and a peaceful scene can
  * turn violent.
@@ -74,6 +74,8 @@ const SOURCE_RECEIPT = {
     })),
     ecologicalTraces: [],
 };
+
+const projectReady = vi.fn(async () => ({status:'ready' as const, detail:'Ready', mapData:SOURCE_MAP, receipt:SOURCE_RECEIPT}));
 
 const diceRoller = (d20: number, bonusValue = 0) =>
     vi.fn(async (_advantage: boolean, bonusDice: CheckDiceRequest[]) => ({
@@ -161,11 +163,11 @@ it('failure starts combat with the threat monsters and still clears the threat',
     const startEncounter = vi.fn(async () => {});
     await runIntentFlow({
         intent: skillIntent(), character: CHARACTER, dispatch,
-        rollCheckDice: diceRoller(1), startEncounter, ...hostileScene,
+        rollCheckDice: diceRoller(1), startEncounter, ...hostileScene, battlefieldSource: OPENING_SOURCE, prepareOpeningEncounter: projectReady,
     });
-    expect(startEncounter).toHaveBeenCalledWith(dispatch, {
+    expect(startEncounter).toHaveBeenCalledWith(dispatch, expect.objectContaining({
         monsters: [{ name: 'Bandit', quantity: 2, cr: '1/8', description: 'Bandit · CR 1/8' }],
-    });
+    }));
     // The standoff is resolved by the fight; leaving the threat active let the
     // conversation re-trigger the SAME battle afterwards (live-verified loop).
     expect(dispatch).toHaveBeenCalledWith({ type: 'SKIP_OPENING_SITUATION' });
@@ -208,8 +210,9 @@ it('attack intent goes straight to combat, no roll, and clears the threat', asyn
     const rollCheckDice = diceRoller(20);
     await runIntentFlow({
         intent: { kind: 'attack' }, character: CHARACTER, dispatch,
-        rollCheckDice, startEncounter, ...hostileScene,
+        rollCheckDice, startEncounter, ...hostileScene, battlefieldSource: OPENING_SOURCE, prepareOpeningEncounter: projectReady,
     });
+    expect(projectReady).toHaveBeenCalledWith({source:OPENING_SOURCE,enemies:THREAT.enemies});
     expect(rollCheckDice).not.toHaveBeenCalled();
     expect(startEncounter).toHaveBeenCalled();
     expect(dispatch).toHaveBeenCalledWith({ type: 'SKIP_OPENING_SITUATION' });
@@ -223,17 +226,13 @@ it('attack preserves fail-closed behavior when the mounted world rejects the rec
         detail: 'The mounted cell does not match.',
     }));
 
-    await runIntentFlow({
+    await expect(runIntentFlow({
         intent: { kind: 'attack' }, character: CHARACTER, dispatch,
         rollCheckDice: diceRoller(20), startEncounter, prepareOpeningEncounter,
         threat: SOURCE_THREAT, participants: hostileScene.participants, tension: 't',
-    });
-
-    // No extracted map means the global CombatView boundary displays a source
-    // gap. The old procedural arena cannot enter through this refusal path.
-    expect(startEncounter).toHaveBeenCalledWith(dispatch, {
-        monsters: [expect.objectContaining({ name: 'Bandit', quantity: 2, cr: '1/8' })],
-    });
+    })).rejects.toThrow('The mounted cell does not match.');
+    expect(startEncounter).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
 });
 
 it('clears the threat only after the encounter has launched', async () => {
@@ -242,7 +241,7 @@ it('clears the threat only after the encounter has launched', async () => {
     const startEncounter = vi.fn(async () => { order.push('startEncounter'); });
     await runIntentFlow({
         intent: { kind: 'attack' }, character: CHARACTER, dispatch,
-        rollCheckDice: diceRoller(1), startEncounter, ...hostileScene,
+        rollCheckDice: diceRoller(1), startEncounter, ...hostileScene, battlefieldSource: OPENING_SOURCE, prepareOpeningEncounter: projectReady,
     });
     expect(order.indexOf('startEncounter')).toBeLessThan(order.indexOf('SKIP_OPENING_SITUATION'));
 });
@@ -281,17 +280,17 @@ it('attacking in a peaceful scene builds a real bestiary roster from the people 
     const startEncounter = vi.fn(async () => {});
     const result = await runIntentFlow({
         intent: { kind: 'attack' }, character: CHARACTER, dispatch,
-        rollCheckDice: diceRoller(1), startEncounter, ...peacefulScene,
+        rollCheckDice: diceRoller(1), startEncounter, ...peacefulScene, battlefieldSource: OPENING_SOURCE, prepareOpeningEncounter: projectReady,
     });
     expect(result.outcome).toBe('combat');
     // The organizer is a Commoner, the guard is a Guard. Neither is spawned
     // under a person's name, which would miss the bestiary and stub the enemy.
-    expect(startEncounter).toHaveBeenCalledWith(dispatch, {
+    expect(startEncounter).toHaveBeenCalledWith(dispatch, expect.objectContaining({
         monsters: [
             expect.objectContaining({ name: 'Commoner', quantity: 1 }),
             expect.objectContaining({ name: 'Guard', quantity: 1 }),
         ],
-    });
+    }));
     // No opening threat existed, so none is cleared.
     expect(dispatch).not.toHaveBeenCalledWith({ type: 'SKIP_OPENING_SITUATION' });
 });
@@ -302,7 +301,7 @@ it('a hard failure on a serious provocative attempt turns a peaceful scene viole
     const result = await runIntentFlow({
         intent: skillIntent({ skill: 'Stealth', dc: 20, stakes: 'serious' }),
         character: CHARACTER, dispatch, rollCheckDice: diceRoller(3),
-        startEncounter, ...peacefulScene,
+        startEncounter, ...peacefulScene, battlefieldSource: OPENING_SOURCE, prepareOpeningEncounter: projectReady,
     });
     // 3 + 5 = 8 vs 20 is a 12-point miss.
     expect(result.outcome).toBe('combat');

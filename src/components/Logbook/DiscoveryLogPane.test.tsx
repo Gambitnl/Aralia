@@ -2,7 +2,9 @@ import React from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import DiscoveryLogPane from './DiscoveryLogPane';
-import { DiscoveryEntry, DiscoveryType } from '../../types';
+import { DiscoveryEntry, DiscoveryType, GamePhase } from '../../types';
+import { useGameHotkeys } from '../../hooks/useGameHotkeys';
+import { createMockGameState } from '../../utils/core';
 
 // Tooltip wraps unread markers in the production app. The test only needs the
 // list behavior, so this lightweight mock keeps the rendered text simple.
@@ -102,6 +104,42 @@ describe('DiscoveryLogPane', () => {
 
     expect(within(listPane).getByText('Entry 30')).toBeInTheDocument();
     expect(within(listPane).queryByText('Page 2 of 2')).not.toBeInTheDocument();
+  });
+
+  it('consumes one Escape when the global hotkeys and the pane both listen', () => {
+    const dispatch = vi.fn();
+    const gameState = createMockGameState({
+      phase: GamePhase.PLAYING,
+      isDiscoveryLogVisible: true,
+      isMapVisible: false,
+      isQuestLogVisible: false,
+      characterSheetModal: { isOpen: false, character: null },
+    });
+    const Harness = () => {
+      useGameHotkeys({ gameState, dispatch, onAction: vi.fn() });
+      return (
+        <DiscoveryLogPane
+          isOpen
+          entries={[createDiscoveryEntry(1, { id: 'escape-entry', title: 'Location Discovered: Stamstad' })]}
+          unreadCount={0}
+          onClose={() => dispatch({ type: 'TOGGLE_DISCOVERY_LOG_VISIBILITY' })}
+          onMarkRead={vi.fn()}
+          onMarkAllRead={vi.fn()}
+          npcMemory={{}}
+          allNpcs={{}}
+        />
+      );
+    };
+
+    render(<Harness />);
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true });
+    window.dispatchEvent(escape);
+
+    const toggles = dispatch.mock.calls.filter(
+      (call) => (call[0] as { type?: string }).type === 'TOGGLE_DISCOVERY_LOG_VISIBILITY',
+    );
+    expect(toggles).toHaveLength(1);
+    expect(escape.defaultPrevented).toBe(true);
   });
 });
 

@@ -338,6 +338,7 @@ const CombatView: React.FC<CombatViewProps> = ({
   // showed "needs a live world handoff". Holding our own copy fixes that; the
   // store is still cleared so a later placeless fight never reads it.
   const [inPlaceHandoff] = useState(() => getFightInPlaceHandoff());
+  const settlementName = inPlaceHandoff?.settlementName;
   // GG-533 step 3 (2026-10-29): a spell that moves earth on a world-sourced
   // patch cuts the same change into the world's one ground and saves it.
   const spellGroundEdits = useSpellGroundEdits(
@@ -689,6 +690,10 @@ const CombatView: React.FC<CombatViewProps> = ({
     takeGroundAnimations(turnManager.animations);
   }, [takeGroundAnimations, turnManager.animations]);
 
+  // BattleScreen mounts a fresh view for each encounter. Mark this mount
+  // synchronously: StrictMode can replay setup before turn-order state commits.
+  const combatInitialized = useRef(false);
+
   // Initialize turn manager when characters are ready.
   // [2026-02-10] Also clears any stale rich messages before combat starts, so the
   // rich messaging layer begins fresh. The simple CombatLog now hydrates from
@@ -698,10 +703,12 @@ const CombatView: React.FC<CombatViewProps> = ({
     // A missing WorldForge projection is a withheld encounter, not a battle
     // with an invisible map. Do not roll initiative until terrain exists.
     if (
+      !combatInitialized.current &&
       mapData &&
       characters.length > 0 &&
       turnManager.turnState.turnOrder.length === 0
     ) {
+      combatInitialized.current = true;
       messaging.clearMessages();
       turnManager.initializeCombat(characters);
     }
@@ -1318,7 +1325,11 @@ const CombatView: React.FC<CombatViewProps> = ({
           role="status"
         >
           <span className="flex items-center gap-1.5 px-3 text-slate-200">
-            {BIOME_META[biome]?.icon ?? "🗺"} {BIOME_META[biome]?.label ?? biome}
+            {settlementName ? (
+              <><span aria-hidden="true">🏘</span> <span>{settlementName}</span></>
+            ) : (
+              <>{BIOME_META[biome]?.icon ?? "🗺"} {BIOME_META[biome]?.label ?? biome}</>
+            )}
           </span>
           <span
             className={`flex items-center gap-1.5 border-l border-slate-600/70 px-3 ${enemiesRemaining > 0 ? "bg-rose-950/60 text-rose-200" : "bg-emerald-950/60 text-emerald-200"}`}

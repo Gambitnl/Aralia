@@ -4,6 +4,8 @@
  */
 import { collectHumanRequests, sourceLinks, blockingDependents } from './decision-inbox.mjs';
 
+import { describeDecisionEvidence, readDecisionEvidence } from './decision-evidence-view.mjs';
+
 const $ = (id) => document.getElementById(id);
 let tasks = [], campaigns = [], requests = [], kind = 'decision', selectedId = new URLSearchParams(location.search).get('task');
 let loading = false;
@@ -11,6 +13,7 @@ let loading = false;
 // reading choices separately, by task, so polling does not close their sections
 // or carry another task's expanded sections into a newly selected request.
 const disclosureStates = new Map();
+const evidenceStates = new Map();
 let detailTaskId = null;
 function node(tag, text, className) {
   const element = document.createElement(tag);
@@ -58,6 +61,34 @@ function renderDetail(request) {
   if (stale) host.append(node('p', 'Needs a freshness check: this task has not been updated in over 14 days.', 'stale'));
   host.append(section('What is waiting on you', reason || task.body));
   const prose = host.lastElementChild.querySelector('.prose'); prose.classList.add('reason');
+  if (task.state === 'blocked' && request.kind === 'decision') {
+    const evidence = node('section');
+    const check = node('button', 'Check linked question and reply'); check.type = 'button';
+    const result = node('p', evidenceStates.get(task.id) || 'Not checked. This does not change the task.');
+    result.setAttribute('role', 'status');
+    evidence.append(node('h3', 'Decision evidence'), check, result);
+    host.append(evidence);
+    check.addEventListener('click', async () => {
+      check.disabled = true;
+      result.textContent = 'Checking retained messages and recorded sender roles…';
+      const signal = AbortSignal.timeout(6000);
+      try {
+        const [feed, people] = await Promise.all([
+          readDecisionEvidence('/messages?channel=all', { signal }),
+          readDecisionEvidence('/agents', { signal }),
+        ]);
+        if (!Array.isArray(feed.messages) || !Array.isArray(people.agents)) throw new Error('Invalid evidence');
+        result.textContent = describeDecisionEvidence(task.id, feed.messages, people.agents);
+      } catch {
+        result.textContent = 'The evidence could not be checked. No conclusion about a missing question or reply.';
+      } finally {
+        evidenceStates.set(task.id, result.textContent);
+        check.disabled = false;
+        if (!result.isConnected && detailTaskId === task.id) render();
+      }
+    });
+  }
+
   const sources = node('section'); sources.append(node('h3', 'Sources'));
   const links = node('div', null, 'sources'); links.append(taskLink(task));
   sourceLinks(task).forEach((url) => {

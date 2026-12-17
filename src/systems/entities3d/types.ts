@@ -161,6 +161,18 @@ export interface EntityAppearance {
   hairStyle?: HairStyleId;
   beard?: BeardStyleId;
   horns?: HornStyleId;
+  /** Biological frame hint used to choose male or female Wildkin M5 MetaHuman body. */
+  sex?: 'male' | 'female';
+}
+
+export interface HumanoidCharacterMeta {
+  raceId: string;
+  classId: string;
+  seed: string;
+  sex?: 'male' | 'female';
+  equippedItems?: Partial<Record<import('../../types').EquipmentSlotType, import('../../types').Item | undefined>>;
+  appearance?: EntityAppearance;
+  isCommoner?: boolean;
 }
 
 export type EntityRecipe =
@@ -177,6 +189,10 @@ export type EntityRecipe =
        * field is optional: an absent field keeps the seed pick, so NPCs and
        * older saves render exactly as before. See appearance.ts. */
       appearance?: EntityAppearance;
+      /** Live equipped items forwarded to Wildkin M5 weapon/garment/cloth assembly. */
+      equippedItems?: Partial<Record<import('../../types').EquipmentSlotType, import('../../types').Item | undefined>>;
+      /** Marks unclassed villagers/strangers so they wear plain commoner attire instead of hero weapons/cloaks. */
+      isCommoner?: boolean;
     }
   | {
       kind: 'creature';
@@ -254,6 +270,8 @@ export interface EntityBlueprint {
   label: string;
   /** Present when gait is 'plan' — the compiled text-to-creature body. */
   planSpec?: PlanSpec;
+  /** Present for humanoids — allows Wildkin M5 MetaHuman assembly without re-reading React props. */
+  characterMeta?: HumanoidCharacterMeta;
 }
 
 /** Receives metaballs. The assembler adapts this onto its MarchingCubes field.

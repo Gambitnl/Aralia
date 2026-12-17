@@ -32,15 +32,30 @@ import type { Anchor, SegmentSink } from '../../types';
 import { ANCHORS } from '../../types';
 import { BallSocketConstraint, type JointConstraint } from '../jointConstraints';
 
+/** RPG animation gestures supported by Engine #6 / BipedDriver in live World3D & BattleMap. */
+export type BipedRpgGesture =
+  | 'wave'
+  | 'wave_both'
+  | 'spell_cast'
+  | 'bow_shoot'
+  | 'shield_block'
+  | 'dodge_evade'
+  | 'stealth_sneak'
+  | 'swim_tread'
+  | 'drink_potion'
+  | 'play_lute'
+  | 'read_spellbook'
+  | 'emote_bow';
+
 export interface LocomotionState {
   position: Vector3;
   heading: Vector3;
   /** Ground speed in m/s (or air speed for flyers). */
   speed: number;
-  /** Optional gesture overlay (biped only). 'wave': the free hand rises
-   * beside the head, palm out, digits EXTENDED, and rocks side to side.
-   * 'wave_both': both hands wave (a held weapon rides its raised hand). */
-  gesture?: 'wave' | 'wave_both';
+  /** Admitted ground distance since the prior procedural resident pose. */
+  residentGroundStepM?: number;
+  /** Optional gesture overlay (biped only). */
+  gesture?: BipedRpgGesture;
 }
 
 export interface PoseAnchor {

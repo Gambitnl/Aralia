@@ -217,6 +217,7 @@ export const treeBatchKey = (b: TreeBatch): string =>
  */
 export function buildGrownTreeBatches(
   inputs: readonly TreeBatchInput[],
+  heightResolver: (biome: string, variant: number) => number = grownTreeHeightM,
 ): GrownTreeBatch[] {
   const accumulators = new Map<string, GrownAccumulator>();
   const seenSources = new Set<string>();
@@ -253,7 +254,7 @@ export function buildGrownTreeBatches(
       }
 
       // Look up the simulated botanical height for this specific variant
-      const baseH = grownTreeHeightM(bucket.biome, bucket.variant);
+      const baseH = heightResolver(bucket.biome, bucket.variant);
 
       for (const i of bucket.instanceIndices) {
         acc.position.push(

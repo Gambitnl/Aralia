@@ -1,3 +1,19 @@
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * SHARED UTILITY: Multiple systems rely on these exports.
+ *
+ * Last Sync: 14/12/2026, 14:29:21
+ * Dependents: systems/entities3d/character/acceptanceFixtures.ts, systems/entities3d/character/equipmentEngine.ts, systems/entities3d/character/index.ts, systems/entities3d/character/motionDriver.ts, systems/entities3d/character/wildkinLowerBody.ts, systems/entities3d/character/wildkinMetaHumanAdapter.ts
+ * Imports: 3 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
 // ============================================================================
 // FILE HEADER
 // ============================================================================
@@ -4401,7 +4417,9 @@ function appendFootGeometry(
 ): void {
   const { measurements: m } = contract;
   const n = ankleRing.length;
-  const footLen = m.footLengthM;
+  // A horse's forehoof should match its hind hoof. A human heel-to-toe
+  // measurement here produced a long flat foot ahead of each front leg.
+  const footLen = contract.bodyPlan === 'centaur' ? m.ankleRadiusM * 1.65 : m.footLengthM;
   const footHalfW = m.footWidthM * 0.52;
   const anX = anklePos[0];
   const anY = anklePos[1];
@@ -5190,7 +5208,9 @@ function appendCentaurEquineBody(
 export function buildCharacterBody(
   contract: AnatomicalContract,
   paletteOverrides: Partial<BodyPaletteColors> = {},
+  section: 'whole' | 'equine' = 'whole',
 ): CharacterBodyAssembly {
+  if (section === 'equine' && contract.bodyPlan !== 'centaur') throw Error('Equine section requires centaur anatomy');
   const rig = buildCharacterSkeleton(contract);
   const builder = new SkinnedMeshBuilder();
 
@@ -5206,9 +5226,13 @@ export function buildCharacterBody(
   const skinRgb = hexToRgb(palette.skinHex);
   const clawRgb = hexToRgb(palette.clawHex);
 
-  appendTorsoAndNeck(builder, contract, rig.boneIndexByName, skinRgb);
-  appendCraniofacialHead(builder, contract, rig.boneIndexByName, palette);
-  appendUpperLimbsAndHands(builder, contract, rig.boneIndexByName, skinRgb, clawRgb);
+  // Wildkin supplies its own clothed torso above the withers. Build only
+  // the horse for that combination, keeping the complete rig for motion.
+  if (section === 'whole') {
+    appendTorsoAndNeck(builder, contract, rig.boneIndexByName, skinRgb);
+    appendCraniofacialHead(builder, contract, rig.boneIndexByName, palette);
+    appendUpperLimbsAndHands(builder, contract, rig.boneIndexByName, skinRgb, clawRgb);
+  }
   appendLowerLimbsAndFeet(builder, contract, rig.boneIndexByName, skinRgb, clawRgb);
 
   const geometry = builder.toBufferGeometry();

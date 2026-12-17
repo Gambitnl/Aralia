@@ -1,6 +1,6 @@
 /** A nearby household must not disappear behind retained neighbors after a street walk. */
-import {describe, expect, it} from 'vitest';
-import {selectInteriorBodyKeys, type InteriorBodyCandidate} from '../InteriorOccupants';
+import {describe, expect, it, vi} from 'vitest';
+import {selectInteriorBodyKeys, selectResidentBodiesForTick, type InteriorBodyCandidate} from '../InteriorOccupants';
 
 const eye = {x: 0, y: 0, z: 0};
 const resident = (key: string, x: number, extra: Partial<InteriorBodyCandidate> = {}): InteriorBodyCandidate =>
@@ -106,5 +106,67 @@ describe('current-view residents under a full body budget', () => {
       resident('retained-within-exit-radius', 23, {inView: false}),
     ], eye, new Set(['retained-within-exit-radius']));
     expect([...selected]).toEqual(['retained-within-exit-radius']);
+  });
+});
+
+
+describe('candidate work at the 2 Hz body selection tick', () => {
+  const at = (x: number, y = 0, z = 0) => ({x, y, z});
+  const figure = (key: string, attrs: {
+    market?: ReturnType<typeof at>; retained?: ReturnType<typeof at>; target?: ReturnType<typeof at>; outside?: boolean;
+  } = {}) => ({key, doorPosition: at(200), ...attrs});
+  type Figure = ReturnType<typeof figure>;
+
+  const readers = () => ({
+    marketPosition: vi.fn((f: Figure) => f.market),
+    retainedPosition: vi.fn((f: Figure) => f.retained),
+    location: vi.fn((f: Figure) => f.outside ? null : f),
+    indoorMotion: vi.fn((f: Figure) => f.target ? {position: f.target, moving: true} : null),
+    streetMotion: vi.fn((f: Figure) => f.target ? {position: f.target, moving: true} : null),
+    inView: vi.fn(() => true),
+  });
+
+  it('only skips definitely outside feet; preserves XYZ, hysteresis, fallback, and first street sample', () => {
+    const people = [
+      figure('street-sample', {retained: at(0, 24), target: eye, outside: true}),
+      figure('new-boundary', {retained: at(18), target: eye}),
+      figure('held-near', {retained: at(23.9), target: at(180)}),
+      figure('street-rejected', {retained: at(25), target: eye, outside: true}),
+      figure('near-street-unknown', {target: at(2), outside: true}),
+      figure('near-indoor-unknown', {target: at(3)}),
+    ];
+    const previous = new Set(['street-sample', 'held-near']);
+    const calls = readers();
+    const picked = selectResidentBodiesForTick(people, eye, previous, at(NaN), calls);
+
+    expect([...picked]).toEqual(['near-street-unknown', 'near-indoor-unknown', 'held-near']);
+    expect(calls.indoorMotion.mock.calls.map(([f]) => f.key)).toEqual(['held-near', 'near-indoor-unknown']);
+    expect(calls.streetMotion.mock.calls.map(([f]) => f.key)).toEqual(['street-sample', 'near-street-unknown']);
+    expect(calls.inView).toHaveBeenCalledTimes(3);
+    expect(calls.marketPosition).toHaveBeenCalledTimes(people.length);
+  });
+
+  it('reserves the first ten observed market residents in figure order, without calculating their indoor motion', () => {
+    const people = [
+      figure('outside-first', {market: at(100), outside: true}),
+      ...Array.from({length: 9}, (_, i) => figure('market-' + i, {market: at(100 + i), retained: at(2)})),
+      figure('market-overflow', {market: at(2), retained: at(200), target: eye}),
+      figure('regular-near', {target: eye}),
+    ];
+    const calls = readers();
+    const picked = selectResidentBodiesForTick(people, eye, new Set(), eye, calls);
+
+    expect([...picked]).toEqual(people.slice(0, 10).map(f => f.key));
+    expect(calls.marketPosition).toHaveBeenCalledTimes(people.length);
+    expect(calls.streetMotion).toHaveBeenCalledExactlyOnceWith(people[0]);
+    expect(calls.indoorMotion.mock.calls.every(([f]) => !people.slice(0, 10).includes(f))).toBe(true);
+  });
+
+  it('uses the single market observation over a nearby retained foot', () => {
+    const people = [figure('merchant', {market: at(180), retained: at(2)}), figure('walker', {retained: at(2)})];
+    const calls = readers();
+    expect([...selectResidentBodiesForTick(people, eye, new Set(), eye, calls)]).toEqual(['merchant', 'walker']);
+    expect(calls.marketPosition).toHaveBeenCalledTimes(2);
+    expect(calls.indoorMotion.mock.calls.map(([f]) => f.key)).toEqual(['walker']);
   });
 });

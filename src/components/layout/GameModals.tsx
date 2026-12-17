@@ -87,6 +87,8 @@ const GameGuideModal = lazy(() => import('../ui/GameGuideModal'));
 const MissingChoiceModal = lazy(() => import('../ui/MissingChoiceModal'));
 const TempleModal = lazy(() => import('../Religion/TempleModal'));
 const DivineFavorPanel = lazy(() => import('../Religion/DivineFavorPanel').then(module => ({ default: module.DivineFavorPanel })));
+const OrganizationDashboard = lazy(() => import('../Organization/OrganizationDashboard'));
+import { createOrganization } from '../../services/organizationService';
 // Verified 2026-09-09: DialogueInterface.tsx exports ONLY `export const DialogueInterface` (no default export),
 // so the `.then(module => ({ default: module.DialogueInterface }))` shim below is required and correct.
 // Preserved as a note rather than deleted: if that module ever gains a default export, this shim must be dropped.
@@ -217,7 +219,11 @@ const GameModals: React.FC<GameModalsProps> = ({
 
     // Naval: populate knownPorts from the FMG world pack once per seed.
     // Idempotent — does nothing if knownPorts is already populated.
-    useKnownPortsSync(gameState.worldSeed, gameState.naval.knownPorts, dispatch);
+    // The closed main menu has only a temporary seed, even while a save is
+    // being read. An explicit map or an admitted world keeps the normal path.
+    const portsSeed = gameState.phase === GamePhase.MAIN_MENU && !gameState.isMapVisible
+        ? null : gameState.worldSeed;
+    useKnownPortsSync(portsSeed, gameState.naval.knownPorts, dispatch);
 
     // Living-world: register the town the player is in (any arrival, 2D or 3D) so
     // it starts accruing a persisted chronicle. Runs before the rumor sync so the
@@ -315,6 +321,8 @@ const GameModals: React.FC<GameModalsProps> = ({
         // and close the Thieves Guild interface underneath.
         { id: 'heist-planning', isOpen: gameState.activeHeist?.phase === 'Planning', locksBackgroundScroll: true },
         { id: 'thieves-guild-safehouse', isOpen: Boolean(gameState.isThievesGuildSafehouseVisible && gameState.thievesGuild), close: () => dispatch({ type: 'TOGGLE_THIEVES_GUILD_SAFEHOUSE' }), locksBackgroundScroll: true },
+        { id: 'divine-favor', isOpen: Boolean(gameState.isDivineFavorVisible), close: () => dispatch({ type: 'TOGGLE_DIVINE_FAVOR' }), locksBackgroundScroll: true },
+        { id: 'organization-dashboard', isOpen: Boolean(gameState.isOrganizationDashboardVisible), close: () => dispatch({ type: 'TOGGLE_ORGANIZATION_DASHBOARD' }), locksBackgroundScroll: true },
         { id: 'thieves-guild', isOpen: gameState.isThievesGuildVisible, close: () => dispatch({ type: 'TOGGLE_THIEVES_GUILD' }), locksBackgroundScroll: true },
         { id: 'dialogue', isOpen: Boolean(gameState.isDialogueInterfaceOpen && gameState.activeDialogueSession), close: () => dispatch({ type: 'END_DIALOGUE_SESSION' }), locksBackgroundScroll: true },
         { id: 'naval-dashboard', isOpen: gameState.isNavalDashboardVisible, close: () => dispatch({ type: 'TOGGLE_NAVAL_DASHBOARD' }), locksBackgroundScroll: true },
@@ -340,6 +348,23 @@ const GameModals: React.FC<GameModalsProps> = ({
     // Best forager's Survival modifier (Wis mod + proficiency bonus if the party
     // member lists Survival among their proficient skills) — drives the travel
     // "Forage en route" biome-yield roll. Max across the party (best forager leads).
+    // Active player organization for OrganizationDashboard (GG-695). If none has been
+    // founded yet, provide a stable starter guild record that persists on first edit.
+    const activeOrganization = useMemo(() => {
+        const orgs = gameState.organizations ?? {};
+        if (gameState.activeOrganizationId && orgs[gameState.activeOrganizationId]) {
+            return orgs[gameState.activeOrganizationId];
+        }
+        const existing = Object.values(orgs)[0];
+        if (existing) return existing;
+        return createOrganization(
+            "Adventurers' Guild",
+            'guild',
+            gameState.party[0]?.id ?? 'player',
+            gameState.currentLocationId,
+        );
+    }, [gameState.activeOrganizationId, gameState.organizations, gameState.party, gameState.currentLocationId]);
+
     const travelSupplies = useMemo(() => partyProvisionInventory(gameState), [gameState.inventory, gameState.companions, gameState.party]);
     const partySurvivalModifier = useMemo(() => {
         // Preserve an honestly weak party: starting at zero silently upgrades
@@ -565,6 +590,8 @@ const GameModals: React.FC<GameModalsProps> = ({
                                 onNavigateToGlossary={handleNavigateToGlossaryFromTooltip}
                                 party={gameState.party}
                                 rulesEdition={getRulesEdition(gameState)}
+                                quests={gameState.questLog}
+                                journal={gameState.journal}
                                 initialTab={characterSheetInitialTab}
                             />
                         </ErrorBoundary>
@@ -751,6 +778,19 @@ const GameModals: React.FC<GameModalsProps> = ({
                 </Suspense>
             )}
 
+            {/* Organization Management Dashboard (GG-695) */}
+            {gameState.isOrganizationDashboardVisible && (
+                <Suspense key="organization-dashboard" fallback={<LoadingSpinner />}>
+                    <ErrorBoundary fallbackMessage="Error in Organization Dashboard.">
+                        <OrganizationDashboard
+                            initialOrganization={activeOrganization}
+                            onUpdate={(updatedOrg) => dispatch({ type: 'UPDATE_ORGANIZATION', payload: updatedOrg })}
+                            onClose={() => dispatch({ type: 'TOGGLE_ORGANIZATION_DASHBOARD' })}
+                        />
+                    </ErrorBoundary>
+                </Suspense>
+            )}
+
             {/* Game Guide (AI Assistant) Modal */}
             {gameState.isGameGuideVisible && (
                 <Suspense key="gameguide" fallback={<LoadingSpinner />}>
@@ -820,6 +860,11 @@ const GameModals: React.FC<GameModalsProps> = ({
                             membership={gameState.thievesGuild}
                             onUseService={(serviceId, cost, description) => dispatch({ type: 'USE_GUILD_SERVICE', payload: { serviceId, cost, description } })}
                             onClose={() => dispatch({ type: 'TOGGLE_THIEVES_GUILD_SAFEHOUSE' })}
+                            inventory={gameState.inventory}
+                            player={gameState.party[0]}
+                            locationId={gameState.currentLocationId}
+                            fence={gameState.fences?.[gameState.currentLocationId]}
+                            onSellFencedItem={(payload) => dispatch({ type: 'SELL_FENCED_ITEM', payload })}
                         />
                     </ErrorBoundary>
                 </Suspense>

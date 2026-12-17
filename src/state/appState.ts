@@ -9,9 +9,9 @@
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 03/11/2026, 17:38:23
+ * Last Sync: 14/12/2026, 00:29:06
  * Dependents: App.tsx, components/DesignPreview/steps/PreviewEconCraft.tsx, components/DesignPreview/steps/PreviewEquipment.tsx
- * Imports: 63 files
+ * Imports: 64 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -20,6 +20,7 @@
  */
 // @dependencies-end
 
+import { CURRENT_TERRAIN_REVISION } from '../systems/worldforge/region/terrainRevisions';
 import { historicalTownArrivalUpdate } from '../systems/worldforge/town/historicalTownLoadContract';
 import { archiveSavedOpenConversation } from '../systems/companions/conversationTranscript';
 import { GameState, GamePhase, PlayerCharacter, SuspicionLevel, UnderdarkState, Companion, CompanionReactionRule, Relationship } from '../types';
@@ -232,7 +233,7 @@ export function appReducer(state: GameState, action: AppAction): GameState {
         case 'SET_WORLD_SEED': {
             // Reset naval.knownPorts so a mid-session seed change repopulates for
             // the new world (useKnownPortsSync re-fires when knownPorts is empty).
-            return { ...state, worldSeed: action.payload, worldforgeTerrainRevision: 2, naval: { ...state.naval, knownPorts: [] } };
+            return { ...state, worldSeed: action.payload, worldforgeTerrainRevision: CURRENT_TERRAIN_REVISION, naval: { ...state.naval, knownPorts: [] } };
         }
         case 'SET_GAME_PHASE': {
             // A rejected surface outcome must not be bypassed by the next

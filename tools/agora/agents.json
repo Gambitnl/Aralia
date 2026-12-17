@@ -187,10 +187,10 @@
         "command": "codex",
         "args": [
           "exec",
-          "--dangerously-bypass-approvals-and-sandbox",
           "--skip-git-repo-check",
-          "Reply with exactly: PROBE_OK"
+          "-"
         ],
+        "stdin": "Reply with exactly: PROBE_OK",
         "dryPattern": "usage limit|quota",
         "dryReason": "usage limit / quota exhausted (resets ~2am)",
         "timeoutMs": 60000
@@ -232,10 +232,10 @@
           "exec",
           "-m",
           "gpt-5.3-codex-spark",
-          "--dangerously-bypass-approvals-and-sandbox",
           "--skip-git-repo-check",
-          "Reply with exactly: PROBE_OK"
+          "-"
         ],
+        "stdin": "Reply with exactly: PROBE_OK",
         "dryPattern": "usage limit|quota",
         "dryReason": "usage limit / quota exhausted (resets ~2am)",
         "timeoutMs": 60000

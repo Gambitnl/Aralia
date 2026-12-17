@@ -1,6 +1,6 @@
 # Region Terrain (L1 drilldown)
 
-Verified: 2026-11-01 for the river valley and the level settlement floor (GG-539: region tests, a probe of the Fapolis window, seed 42, tile 9,5) and the full-course grade in the 3D channel (GG-536: unit tests and a two-window seam probe); 2026-10-30 for the river carve's depth and per-point width (one water, GG-534: region tests and the Sinzheim world); 2026-10-24 for shared point-sampler math and C19 parity; composite wiring and performance observations below were last checked 2026-08-18.
+Verified: 2026-12-14 for waterfront foundations, town floodplains and terrain source 5 (Saracos, world 194298718). 2026-11-01 for the river valley and the level settlement floor (GG-539: region tests, a probe of the Fapolis window, seed 42, tile 9,5) and the full-course grade in the 3D channel (GG-536: unit tests and a two-window seam probe); 2026-10-30 for the river carve's depth and per-point width (one water, GG-534: region tests and the Sinzheim world); 2026-10-24 for shared point-sampler math and C19 parity; composite wiring and performance observations below were last checked 2026-08-18.
 
 How the L1 region terrain - the heightfield that carries the 3D ground inside a
 25,000 ft region window - is generated NOW.
@@ -99,6 +99,57 @@ columns of ground (Fapolis: 15 m).
 
 Where the ground already falls downstream (most rivers), the grade is the
 ground itself and the valley lowers nothing past the old channel.
+
+#### Town floodplains
+
+In terrain source 5 the town envelope respects the river. It used to pull
+every sample halfway toward its mean after carving. This raised the banks
+in Saracos by about six metres while leaving the course grade unchanged.
+The full course now records a protection weight while carving. It covers
+the channel and the floodplain, including naturally low ground. Town
+grading resumes smoothly across the next two regional sample intervals.
+At confluences the strongest protection wins. Streets and individual
+building pads still use the resulting ground. Beside a graded town river,
+a low street receives a roadbed with 35 cm of clearance over normal flow
+and a four-metre shoulder on either side. Its fill excludes foundations
+and the channel. High water can still inundate the street. A dock beside
+a village bridge needs two metres of clearance from the span in addition
+to the existing depth and freeboard checks.
+
+When a town river follows a graded regional river, its centerline takes
+normal flow over that regional bed. Only the regional pass cuts the detailed
+channel. Measuring the shore at the already carved centerline had subtracted
+the channel depth a second time. Local streams without a regional grade keep
+their own basin. The live shader fades river soil toward terrain vertex color
+at the edges of its coverage, without moving terrain or water.
+
+#### Waterfront foundations
+
+Source 5 chooses foundations once, using ordinary water and the terrain
+before individual lots are flattened. The sampler covers the rotated wall
+footprint, including corners, at intervals of at most one metre. For a
+bound river, low ground outside the mapped channel needs a clear path to
+the river within two channel widths. Temporary floods do not rebuild homes.
+
+Where a ground-floor bearing meets water, timber posts support a floor
+datum at least 65 cm above it. Posts seat 35 cm into the local bed. Open
+piles let the bed and water continue under the building. When a basement
+reaches below normal water, it keeps its floor and stairs with a stone
+lining around the perimeter and underneath. Only the basement reaching
+water leaves the ground floor at its original elevation. If both reach
+water, posts stand outside the lining and the cellar retains its solid pad.
+
+Rendering, door and furnishing reach, resident routes, entry steps and
+walking use the same floor datum. Inside the sealed volume, a known
+water surface above the feet does not trigger wading. Unresolved water
+still blocks movement. This models a sealed room for movement and
+construction. It does not simulate groundwater pressure or leaks.
+
+New games record source 5. Sources 1 through 4 retain their terrain and
+foundation masks. The same seed can produce both versions in one session
+because the Region and Local caches distinguish their source. See
+[ADR 0015](../../adr/0015-saved-terrain-source-revisions.md) for admission
+of historical saves.
 
 **The grade reaches the 3D channel (GG-536, 2026-11-01).** The grade also
 falls at least at the atlas grade (`slopeAt` times each step), because water

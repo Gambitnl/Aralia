@@ -59,10 +59,14 @@ function makeFlavorItem(id: string): Item {
   };
 }
 
-/** The slot an item equips into: weapons to MainHand, armor to its declared slot. */
+/**
+ * The slot an item equips into: weapons to MainHand, armor and accessories to
+ * their declared slot (`Feet`, `Torso`, `OffHand`, `Cloak`, `Belt`, etc.).
+ */
 function equipSlotFor(item: Item): EquipmentSlotType | undefined {
-  if (item.type === 'weapon') return 'MainHand';
-  if (item.type === 'armor') return item.slot;
+  if (item.type === ItemType.Weapon) return 'MainHand';
+  if (item.type === ItemType.Armor) return item.slot;
+  if (item.type === ItemType.Accessory) return item.slot;
   return undefined;
 }
 
@@ -149,4 +153,62 @@ export function buildStartingLoadout(opts: BuildLoadoutOptions): StartingLoadout
     equippedItems,
     gold: Math.round(gold * 100) / 100,
   };
+}
+
+// ============================================================================
+// Starting Kit Display Summary (Character Creator & Quick Preview)
+// ============================================================================
+
+export interface StartingKitSummaryEntry {
+  id: string;
+  name: string;
+  quantity: number;
+  equippedSlot?: EquipmentSlotType;
+  type: ItemType | string;
+}
+
+export interface StartingKitSummary {
+  classId: string;
+  equipped: StartingKitSummaryEntry[];
+  carried: StartingKitSummaryEntry[];
+  gold: number;
+}
+
+/**
+ * Resolve a class's starting kit into human-readable equipped vs carried lists
+ * plus starting coin without mutating caller inventory or background gear.
+ */
+export function getStartingKitSummary(classId: string): StartingKitSummary {
+  const pkg = CLASS_STARTING_EQUIPMENT[classId];
+  if (!pkg) return { classId, equipped: [], carried: [], gold: 0 };
+
+  const equipped: StartingKitSummaryEntry[] = [];
+  const carried: StartingKitSummaryEntry[] = [];
+  const claimedSlots = new Set<EquipmentSlotType>();
+
+  for (const entry of pkg.items) {
+    const item = ALL_ITEMS[entry.id];
+    if (!item) continue;
+    const qty = entry.quantity ?? item.quantity ?? 1;
+    const slot = entry.equip ? equipSlotFor(item) : undefined;
+    if (slot && !claimedSlots.has(slot)) {
+      claimedSlots.add(slot);
+      equipped.push({
+        id: item.id,
+        name: item.name,
+        quantity: 1,
+        equippedSlot: slot,
+        type: item.type,
+      });
+    } else {
+      carried.push({
+        id: item.id,
+        name: item.name,
+        quantity: qty,
+        type: item.type,
+      });
+    }
+  }
+
+  return { classId, equipped, carried, gold: pkg.gold };
 }

@@ -156,12 +156,14 @@ export function useGameInitialization({
       // This dev-only shortcut needs the procedural companion pipeline, but the
       // main menu does not. Dynamic import keeps that heavier AI/character
       // generation path out of the initial page load.
-      const { generateCompanion } = await import('../services/CompanionGenerator');
+      const { generateCompanion, generateSkeleton } = await import('../services/CompanionGenerator');
       const generatedParty: PlayerCharacter[] = [];
 
       // Generate each companion sequentially (Ollama calls are async and resource-heavy).
+      // When Ollama/AI is offline and generateCompanion returns null, fall back to the
+      // deterministic named skeleton so Quick Start (Dev) still boots cleanly.
       for (const config of partyConfigs) {
-        const companion = await generateCompanion(config);
+        const companion = (await generateCompanion(config)) ?? generateSkeleton(config);
         if (companion) {
           // The first successfully generated member is designated as the player character.
           // All subsequent members become AI-controlled party companions.

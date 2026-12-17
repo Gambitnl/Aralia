@@ -236,6 +236,46 @@ export function buildingsFor(ground: GroundWorld, openDoors: ReadonlySet<string>
   return buildings;
 }
 
+const TOWN_CELL_M=32,TOWN_INDEX_MIN=32,TOWN_INDEX_MAX_RADIUS=128,TOWN_QUERY_MAX_CELLS=64;
+type TownBuildingIndex={cells:Map<string,number[]>;radius:number;last?:{key:string;buildings:Building[]}};
+// Only the existing immutable ground/door list owns its index. Small lists,
+// the first query, and invalid/oversized cases keep the original full scan.
+const townBuildingIndices=new WeakMap<Building[],TownBuildingIndex|null|false>();
+function nearbyTownBuildings(ground:GroundWorld,doors:ReadonlySet<string>,x:number,z:number,pad:number):Building[]{
+  const all=buildingsFor(ground,doors);
+  if(all.length<TOWN_INDEX_MIN||!Number.isFinite(pad)||pad<0)return all;
+  let index=townBuildingIndices.get(all);
+  if(index===undefined){townBuildingIndices.set(all,false);return all;}
+  if(index===null)return all;
+  if(index===false){
+    const cells=new Map<string,number[]>();let radius=0;
+    for(let i=0;i<all.length;i++){
+      const b=all[i],cx=Math.floor(b.x/TOWN_CELL_M),cz=Math.floor(b.z/TOWN_CELL_M);
+      if(!Number.isSafeInteger(cx)||!Number.isSafeInteger(cz)||!Number.isFinite(b.radius)||b.radius<0||b.radius>TOWN_INDEX_MAX_RADIUS){
+        townBuildingIndices.set(all,null);return all;
+      }
+      const key=cx+':'+cz,ids=cells.get(key);if(ids)ids.push(i);else cells.set(key,[i]);
+      radius=Math.max(radius,b.radius);
+    }
+    index={cells,radius};townBuildingIndices.set(all,index);
+  }
+  // Expand before quantization, including enough slack to preserve inclusive
+  // contacts at cell boundaries and the original rounded radius sums.
+  const reach=index.radius+pad+1e-7+8*Number.EPSILON*Math.max(1,Math.abs(x),Math.abs(z),pad);
+  const x0=Math.floor((x-reach)/TOWN_CELL_M),x1=Math.floor((x+reach)/TOWN_CELL_M);
+  const z0=Math.floor((z-reach)/TOWN_CELL_M),z1=Math.floor((z+reach)/TOWN_CELL_M);
+  if(![x0,x1,z0,z1].every(Number.isSafeInteger)||(x1-x0+1)*(z1-z0+1)>TOWN_QUERY_MAX_CELLS)return all;
+  const key=x0+':'+x1+':'+z0+':'+z1;
+  if(index.last?.key===key)return index.last.buildings;
+  const ids:number[]=[];
+  for(let cx=x0;cx<=x1;cx++)for(let cz=z0;cz<=z1;cz++){
+    const cell=index.cells.get(cx+':'+cz);if(cell)for(const id of cell)ids.push(id);
+  }
+  // Floor ties and first winning contact remain in original source order.
+  const buildings=ids.sort((a,b)=>a-b).map(i=>all[i]);
+  index.last={key,buildings};return buildings;
+}
+
 /** Candidate selection only: exact height/contact rules below remain owners.
  * Like the ground-camera bins, these cells index immutable canonical geometry.
  * A point/short sweep should not scan every tread on every floor. Keep original
@@ -386,8 +426,9 @@ export function createGroundStructuralSurvey(ground:GroundWorld,maxWork:number):
 function measuredBody(point:Point&{yM:number},height:number,f:GroundBodyFootprint):ActorBody {return {...point,heightM:height,radiusM:footprintRadius(f),marginM:f.marginM??0,footprint:f};}
 function measuredStaticSpace(ground:GroundWorld,point:Point&{yM:number},height:number,f:GroundBodyFootprint,doors:ReadonlySet<string>){
  const torso:ActorSpace=new Map(),feet:Array<{space:ActorSpace;yaw:number}>=[];let index=0;
- for(const b of buildingsFor(ground,doors)){
-  if(Math.hypot(point.xM-b.x,point.zM-b.z)>b.radius+footprintRadius(f))continue;
+ const reach=footprintRadius(f);
+ for(const b of nearbyTownBuildings(ground,doors,point.xM,point.zM,reach)){
+  if(Math.hypot(point.xM-b.x,point.zM-b.z)>b.radius+reach)continue;
   if(!validMeasuredBuilding(b))return {torso,feet,valid:false};
   const low:ActorSpace=new Map(),local=worldOffsetToSiteLocal(point.xM-b.x,point.zM-b.z,b.yaw),r=footprintRadius(f),pad=Math.max(0,r-HALF_BODY)+QUERY_EDGE_M;
   // Keep the existing circle-bound test below. The index only avoids visiting
@@ -560,8 +601,9 @@ function resolveHorizontalMotion(ground: GroundWorld, from: Point, requested: Po
   // At most three contacts: slide along one face, then stop at an inside corner.
   for (let pass = 0; pass < 3 && Math.hypot(dx, dz) > 1e-8; pass++) {
     let hit: { t: number; nx: number; nz: number; overhead?: boolean } | null = null;
-    for (const b of buildingsFor(ground, openDoors)) {
-      if (Math.hypot(xM - b.x, zM - b.z) > b.radius + Math.max(0,growth) + Math.hypot(dx, dz)) continue;
+    const grow=Math.max(0,growth),travel=Math.hypot(dx,dz);
+    for (const b of nearbyTownBuildings(ground,openDoors,xM,zM,grow+travel)) {
+      if (Math.hypot(xM - b.x, zM - b.z) > b.radius + grow + travel) continue;
       if(bodyFootprint&&!validMeasuredBuilding(b))return {...from,blocked:true};
       const pos = worldOffsetToSiteLocal(xM - b.x, zM - b.z, b.yaw);
       const move = worldOffsetToSiteLocal(dx, dz, b.yaw);
@@ -691,7 +733,7 @@ function supportAt(ground: GroundWorld, point: Point, footY: number, doors: Read
       result = { yM: top, onStairs: false, terrain: false, deck: true };
     }
   }
-  for (const b of buildingsFor(ground, doors)) {
+  for (const b of nearbyTownBuildings(ground,doors,point.xM,point.zM,0)) {
     if (Math.hypot(point.xM - b.x, point.zM - b.z) > b.radius) continue;
     const p = worldOffsetToSiteLocal(point.xM - b.x, point.zM - b.z, b.yaw);
     for (const s of nearbySupports(b,p.lx,p.lz)) if (Math.abs(p.lx - s.x) <= s.hx + 1e-7 && Math.abs(p.lz - s.z) <= s.hz + 1e-7
@@ -868,10 +910,11 @@ export function resolveGroundWalk(ground: GroundWorld, from: Point & { yM: numbe
     }
     // Thin upper slabs are ceilings too. A standing body cannot step up into
     // one simply because its center has found a higher walking surface.
-    const lowCeiling = buildingsFor(ground, doors).some(b => {
-      if (Math.hypot(motion.xM - b.x, motion.zM - b.z) > b.radius+Math.max(0,(bodyFootprint?Math.max(bodyRadiusM,footprintRadius(bodyFootprint)):bodyRadiusM)-HALF_BODY)) return false;
+    const ceilingReach=Math.max(0,(bodyFootprint?Math.max(bodyRadiusM,footprintRadius(bodyFootprint)):bodyRadiusM)-HALF_BODY);
+    const lowCeiling = nearbyTownBuildings(ground,doors,motion.xM,motion.zM,ceilingReach).some(b => {
+      if (Math.hypot(motion.xM - b.x, motion.zM - b.z) > b.radius+ceilingReach) return false;
       const p = worldOffsetToSiteLocal(motion.xM - b.x, motion.zM - b.z, b.yaw);
-      const pad=Math.max(0,(bodyFootprint?Math.max(bodyRadiusM,footprintRadius(bodyFootprint)):bodyRadiusM)-HALF_BODY)+QUERY_EDGE_M;
+      const pad=ceilingReach+QUERY_EDGE_M;
       return nearbySolids(b,p.lx-pad,p.lz-pad,p.lx+pad,p.lz+pad).some(s => {
         if(s.tactical||s.bottom<=reached.yM+.5||s.bottom>=reached.yM+bodyHeight)return false;
         if(bodyFootprint){

@@ -3999,15 +3999,21 @@ async function cmdSay(out, parsed, env, baseUrl) {
 
 async function cmdInbox(out, parsed, env, baseUrl) {
   const since = parsed.flags.since !== undefined ? Number(parsed.flags.since) || 0 : 0;
+  const wait = parsed.flags.wait === undefined ? undefined : Number(parsed.flags.wait);
+  if (wait !== undefined && (typeof parsed.flags.wait !== 'string' || !Number.isFinite(wait) || wait < 0.1 || wait > 300)) {
+    out.log('Usage: inbox --wait <seconds> (0.1–300), optionally with --since, --mine and --channel.');
+    return { code: 1, messages: [] };
+  }
   const params = [];
   if (since) params.push(`since=${since}`);
   if (typeof parsed.flags.channel === 'string') params.push(`channel=${encodeURIComponent(parsed.flags.channel)}`);
   let token;
   if (parsed.flags.mine) {
-    params.push('to=me');
+    if (wait === undefined) params.push('to=me');
     token = needToken(out, parsed, env, baseUrl);
     if (!token) return { code: 1 };
   }
+  if (wait !== undefined) return waitForInbox(out, parsed, baseUrl, { since, params, token, wait });
   const qs = params.length ? `?${params.join('&')}` : '';
   const r = await api(baseUrl, 'GET', `/messages${qs}`, { token });
   // A rejected/unavailable read has acknowledged nothing. Do not turn an
@@ -4032,6 +4038,61 @@ async function cmdInbox(out, parsed, env, baseUrl) {
   out.log(`(max seq ${maxSeq} — pass --since ${maxSeq} next time for this same recipient/channel stream)`);
   out.log('Advance the cursor only after processing this successful inbox read, never from a Sent receipt or health/SSE sequence.');
   return { code: 0, messages, maxSeq };
+}
+
+async function waitForInbox(out, parsed, baseUrl, { since, params, token, wait }) {
+  const deadline = performance.now() + wait * 1000;
+  const read = (path) => api(baseUrl, 'GET', path, {
+    token, timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
+  });
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, Math.ceil(ms)));
+  const failed = detail => {
+    out.log('inbox wait unavailable: ' + detail + '. No acknowledgement was made; keep the cursor.');
+    return { code: 1, messages: [], waitOutcome: 'unavailable' };
+  };
+  const channel = parsed.flags.channel === 'command' || parsed.flags.channel === 'all' ? parsed.flags.channel : 'main';
+  try {
+    do {
+      let recipient;
+      const query = [...params];
+      if (token) {
+        // Unlike legacy to=me, this fails closed on a rejected bearer without touching presence.
+        const auth = await read('/agents/me');
+        recipient = auth.json?.agent?.id;
+        if (auth.status !== 200 || typeof recipient !== 'string' || !recipient || recipient === 'all' || recipient === 'me') {
+          return failed('could not verify the inbox identity');
+        }
+        query.push('to=' + encodeURIComponent(recipient));
+      }
+      const result = await read('/messages' + (query.length ? '?' + query.join('&') : ''));
+      const messages = result.json?.messages;
+      if (result.status !== 200 || !Array.isArray(messages)) return failed('inbox read failed');
+      if (messages.some(m => !m || !Number.isSafeInteger(m.seq) || m.seq <= since
+        || (channel !== 'all' && (m.channel || 'main') !== channel)
+        || (recipient && m.to !== 'all' && m.to !== recipient && m.from !== recipient))) {
+        return failed('response outside the requested inbox stream');
+      }
+      if (messages.length) {
+        let maxSeq = since;
+        for (const m of messages) {
+          maxSeq = Math.max(maxSeq, m.seq);
+          out.log('[' + m.seq + '] ' + clockTime(m.createdAt) + '  ' + m.from + ' -> ' + m.to + ': ' + m.body);
+        }
+        out.log('(max seq ' + maxSeq + '; advance only after processing this batch on the same inbox stream)');
+        return { code: 0, messages, maxSeq, waitOutcome: 'message' };
+      }
+      const remaining = deadline - performance.now();
+      if (remaining <= 250) {
+        if (remaining > 0) await sleep(remaining);
+        break;
+      }
+      await sleep(250);
+    } while (performance.now() < deadline);
+  } catch {
+    return failed('inbox request did not complete');
+  }
+  out.log('inbox wait expired; no messages, keep the same cursor.');
+  return { code: 0, messages: [], maxSeq: since, waitOutcome: 'timeout' };
 }
 
 // ---------------------------------------------------------------------------
@@ -4173,8 +4234,93 @@ async function cmdWatch(out, parsed, env, baseUrl, opts = {}) {
   });
 }
 
+function summarizeEnvironmentList(payload, activeOnly) {
+  const counts = { declared: 0, stale: 0, released: 0, unknown: 0 };
+  const rows = [];
+  for (const row of payload.environments ?? []) {
+    const freshness = row.ownerFreshness ?? '';
+    const status = row.releasedAt != null || freshness.startsWith('released') ? 'released'
+      : freshness.startsWith('stale') ? 'stale'
+        : freshness.startsWith('declared') ? 'declared' : 'unknown';
+    counts[status]++;
+    if (activeOnly && status !== 'declared') continue;
+    const process = (row.observations ?? []).filter(o => o.kind === 'process'
+      && o.currentRevision === true && o.pid === row.pid && o.processStartedAt === row.processStartedAt)
+      .reduce((latest, o) => !latest || o.at > latest.at ? o : latest, null);
+    rows.push({
+      id: row.id, url: row.url, machine: row.machine, status, owner: row.owner?.handle ?? null,
+      declaredPid: row.pid ?? null, conflicts: row.conflicts?.length ?? 0,
+      lastRecordedProcessObservation: process ? { result: process.result, at: process.at } : null,
+    });
+  }
+  return {
+    observedAt: payload.observedAt ?? null, counts,
+    note: 'Declaration status only. PIDs and dated observations are not current process proof; undeclared listeners are not listed.',
+    environments: rows,
+  };
+}
+
+// A known development-port watchlist, not a discovery scan or binding policy.
+const DEFAULT_LOCAL_ENVIRONMENT_PORTS = Object.freeze([3000, 3001, 3002, 4017, 4319, 5210, 8791]);
+function localEnvironmentPorts(flag) {
+  if (flag === true) return [...DEFAULT_LOCAL_ENVIRONMENT_PORTS];
+  if (typeof flag !== 'string' || !/^\d{1,5}(,\d{1,5}){0,15}$/.test(flag)) {
+    throw Error('--local-listeners expects up to 16 exact TCP ports separated by commas');
+  }
+  const numbers = flag.split(',').map(Number);
+  if (numbers.some(port => port < 1 || port > 65535)) throw Error('TCP port must be between 1 and 65535');
+  return [...new Set(numbers)].sort((a,b)=>a-b);
+}
+
+function observeLocalEnvironmentListeners(ports) {
+  const descriptor = {scope:'cli-machine', queriedPorts:ports};
+  const unavailable = reason => ({...descriptor,state:'unavailable',reason,observedAt:null,listeners:[]});
+  if (process.platform !== 'win32') return unavailable('windows-only');
+  if (!process.env.SystemRoot) return unavailable('local-os-query-unavailable');
+  try {
+    // All interpolated values already passed exact numeric port validation.
+    // Read kernel TCP rows only; no connect, HTTP, command lines or environment inspection.
+    const filter = 'State = 2 AND (' + ports.map(port=>'LocalPort = '+port).join(' OR ') + ')';
+    const command = [
+      "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)",
+      "$rows=@(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetTCPConnection -Filter '"+filter+"')",
+      "$result=@(foreach($row in $rows){",
+      "$ip=[Net.IPAddress]::Parse($row.LocalAddress); if($ip.IsIPv4MappedToIPv6){$ip=$ip.MapToIPv4()}",
+      "$bind=if([Net.IPAddress]::IsLoopback($ip)){'loopback'}elseif($ip.Equals([Net.IPAddress]::Any)-or$ip.Equals([Net.IPAddress]::IPv6Any)){'wildcard'}else{'other-interface'}",
+      "$started=$null",
+      "try{$p=Get-Process -Id $row.OwningProcess -ErrorAction Stop; $st=$p.StartTime.ToUniversalTime();",
+      "if($row.CreationTime -and $st -lt ([datetime]$row.CreationTime).ToUniversalTime().AddSeconds(1)){$started=$st.ToString('o')}}catch{}",
+      "[pscustomobject]@{port=[int]$row.LocalPort;pid=[long]$row.OwningProcess;bind=$bind;processStartedAt=$started}",
+      '}); ConvertTo-Json -Compress -InputObject $result',
+    ].join('\n');
+    const powershell = path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+    const json = execFileSync(powershell,['-NoLogo','-NoProfile','-NonInteractive','-Command',command],
+      {encoding:'utf8',timeout:6500,maxBuffer:32*1024,windowsHide:true,stdio:['ignore','pipe','pipe']});
+    const rows = JSON.parse(json.replace(/^\uFEFF/,'').trim());
+    if (!Array.isArray(rows) || rows.length>128 || rows.some(row=>!row || !ports.includes(row.port)
+      || !Number.isSafeInteger(row.pid) || row.pid<0 || !['loopback','wildcard','other-interface'].includes(row.bind)
+      || (row.processStartedAt!==null && (typeof row.processStartedAt!=='string' || !Number.isFinite(Date.parse(row.processStartedAt)))))) {
+      return unavailable('local-os-query-unavailable');
+    }
+    const distinct = new Map(rows.map(({port,pid,bind,processStartedAt})=>[
+      [port,pid,bind].join(':'),{port,pid,bind,processStartedAt,ownership:'unknown'},
+    ]));
+    return {...descriptor,state:'observed',observedAt:Date.now(),listeners:[...distinct.values()].sort((a,b)=>a.port-b.port||a.pid-b.pid||a.bind.localeCompare(b.bind)),
+      note:'Local kernel observation only. A null start time is unverified. Port and PID do not prove service identity, health, browser source or authority.'};
+  } catch { return unavailable('local-os-query-unavailable'); }
+}
+
 async function cmdEnvironment(out, parsed, env, baseUrl) {
   const action = parsed._[0] || 'list';
+  let localPorts;
+  if (parsed.flags['local-listeners'] !== undefined) {
+    if (action !== 'list' || parsed._.length > 1) {
+      out.log('--local-listeners is a read-only environment list option');
+      return {code:1};
+    }
+    try { localPorts = localEnvironmentPorts(parsed.flags['local-listeners']); }
+    catch (error) { out.log(error.message); return {code:1}; }
+  }
   let result;
   if (action === 'list') result = await api(baseUrl, 'GET', '/environments');
   else {
@@ -4193,6 +4339,12 @@ async function cmdEnvironment(out, parsed, env, baseUrl) {
   if (result.status !== 200) {
     out.log(`environment ${action} unavailable (${result.status}): ${result.json?.error || 'daemon may need the Environments upgrade; no declaration confirmed'}`);
     return { code: 1 };
+  }
+  if (action === 'list' && (parsed.flags.summary || parsed.flags.active || localPorts)) {
+    const summary = summarizeEnvironmentList(result.json, Boolean(parsed.flags.active));
+    if (localPorts) summary.localListeners = observeLocalEnvironmentListeners(localPorts);
+    out.log(JSON.stringify(summary, null, 2));
+    return {code:summary.localListeners?.state === 'unavailable' ? 1 : 0, ...summary};
   }
   out.log(JSON.stringify(result.json, null, 2));
   return { code: 0, ...result.json };

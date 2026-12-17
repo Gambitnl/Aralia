@@ -23,6 +23,82 @@ import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { buildPrompt } from './orchestrate.mjs';
 
+test('WF-G358: bounded wait keeps the authorized durable cursor and delivers the full matching batch', async () => {
+  const calls = [];
+  const delivered = [14, 17].map(seq => ({ seq, channel: 'command', from: 'peer', to: 'owner', body: 'fixture handoff', createdAt: new Date().toISOString() }));
+  const server = createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/agents/me') return res.end(JSON.stringify({ agent: { id: 'owner' } }));
+    calls.push([req.method, req.url, req.headers.authorization]);
+    res.end(JSON.stringify({ messages: calls.length === 2 ? delivered : [] }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const result = await runCandidate(['inbox', '--wait', '2', '--since', '11', '--mine', '--channel', 'command', '--token', 'fixture'], { env: {}, baseUrl: 'http://127.0.0.1:' + server.address().port });
+    assert.equal(result.waitOutcome, 'message');
+    assert.deepEqual(result.messages.map(m => m.seq), [14, 17]);
+    assert.equal(result.maxSeq, 17);
+    assert.deepEqual(calls, Array(2).fill(['GET', '/messages?since=11&channel=command&to=owner', 'Bearer fixture']));
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+test('WF-G358: the real legacy server cannot broaden a waiting mine inbox when a bearer is invalid', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agora-bounded-inbox-'));
+  const app = createAgoraServer({ dir, seatRosterPath: null });
+  try {
+    await new Promise(resolve => app.listen(0, resolve));
+    const owner = app.store.registerAgent({ handle: 'owned-wait-inbox', model: 'fixture', petSlug: 'dream-girl' });
+    const peer = app.store.registerAgent({ handle: 'peer-wait-inbox', model: 'fixture', petSlug: 'cyberman' });
+    const outsider = app.store.registerAgent({ handle: 'other-wait-inbox', model: 'fixture', petSlug: 'cyberman' });
+    const options = { baseUrl: 'http://127.0.0.1:' + app.server.address().port, env: {} };
+    const external = await runCandidate(['say', '--to', outsider.handle, 'other recipient only', '--token', peer.token], options);
+    const internal = await runCandidate(['say', '--to', owner.handle, 'my handoff', '--token', peer.token], options);
+    for (const token of ['not-the-real-bearer', owner.token]) {
+      const result = await runCandidate(['inbox', '--wait', '2', '--mine', '--token', token], options);
+      assert.doesNotMatch(result.lines.join(' '), /other recipient only/);
+      if (token === owner.token) {
+        assert.equal(result.waitOutcome, 'message');
+        assert.deepEqual(result.messages.map(m => m.id), [internal.message.id]);
+        assert.equal(result.maxSeq, internal.message.seq);
+      } else {
+        assert.equal(result.waitOutcome, 'unavailable');
+        assert.equal(result.maxSeq, undefined);
+        assert.deepEqual(result.messages, []);
+      }
+    }
+    assert.ok(external.message.seq < internal.message.seq);
+  } finally { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('WF-G358: quiet wait preserves cursor and unsuccessful reads issue no acknowledgement', async () => {
+  let response = { status: 200, body: { messages: [] } };
+  let reads = 0;
+  const server = createServer((req, res) => {
+    reads++;
+    res.writeHead(response.status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(response.body));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const options = { env: {}, baseUrl: 'http://127.0.0.1:' + server.address().port };
+  try {
+    const immediate = await runCandidate(['inbox', '--since', '11'], options);
+    assert.equal(immediate.waitOutcome, undefined);
+    assert.equal(reads, 1);
+    const quiet = await runCandidate(['inbox', '--wait', '0.1', '--since', '11'], options);
+    assert.equal(quiet.waitOutcome, 'timeout');
+    assert.equal(quiet.maxSeq, 11);
+    response = { status: 401, body: { error: 'denied' } };
+    const denied = await runCandidate(['inbox', '--wait', '2', '--since', '11'], options);
+    assert.equal(denied.code, 1);
+    assert.equal(denied.waitOutcome, 'unavailable');
+    assert.equal(denied.maxSeq, undefined);
+    const beforeInvalid = reads;
+    const invalid = await runCandidate(['inbox', '--wait', 'NaN'], options);
+    assert.equal(invalid.code, 1);
+    assert.equal(reads, beforeInvalid);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
 // Sending a message is not proof that intervening peer messages were read.
 test('WF-G385: peer handoffs between inbox reads and own sends remain visible from the acknowledged cursor',async()=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'agora-inbox-interleaving-'));

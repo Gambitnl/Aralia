@@ -377,8 +377,17 @@ export async function createOceanMouth(o: {
       else if (m.type === 'error') reject(new Error(`[ocean] The mouth worker failed to start.\n\n${m.message}`));
     };
     worker.onerror = (e) => reject(new Error(`[ocean] The mouth worker failed to load: ${e.message}`));
+    worker.onmessageerror = () => reject(new Error('[ocean] The mouth worker startup reply could not be read.'));
     worker.postMessage({ type: 'init', design: d, cascades: o.cascades ?? field.cascades, n: field.buffers.n, seed: o.seed, edgeWarpM });
+  }).catch((error: unknown) => {
+    // A failed handshake never returns a mouth whose owner can dispose it.
+    worker.onmessage = null;
+    worker.onerror = null;
+    worker.onmessageerror = null;
+    worker.terminate();
+    throw error;
   });
+  worker.onmessageerror = null;
 
   /* --- the textures ---------------------------------------------------- */
   const nc = g.ns * g.na;

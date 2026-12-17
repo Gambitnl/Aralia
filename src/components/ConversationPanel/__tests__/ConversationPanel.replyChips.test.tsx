@@ -12,13 +12,16 @@ import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ConversationPanel } from '../ConversationPanel';
 import type { GameState } from '../../../types';
+import {conversationReducer} from '../../../state/reducers/conversationReducer';
+import {gameEntryReducer} from '../../../state/reducers/gameEntryReducer';
+import {INITIAL_GAME_ENTRY_STATE,type OpeningSituation} from '../../../systems/gameEntry/types';
 import type { ModelPreparationResult } from '../../../services/ollama';
 import { OLLAMA_TIMEOUT_MS } from '../../../config/llmProviderConfig';
 
 const sendPlayerMessage = vi.fn().mockResolvedValue({ delivery: 'delivered', reply: 'failed' });
 const prepareForTask = vi.fn(async (_task?: unknown, _options?: { signal?: AbortSignal }): Promise<ModelPreparationResult> => ({ status: 'ready', model: 'test-model' }));
 const runIntentFlow = vi.fn().mockResolvedValue({ outcome: 'combat', note: '' });
-const resolvePlayerIntent = vi.fn().mockResolvedValue({ kind: 'attack' });
+const resolvePlayerIntent = vi.fn<(...args: Parameters<typeof import('../../../systems/intent/resolvePlayerIntent').resolvePlayerIntent>) => Promise<unknown>>().mockResolvedValue({ kind: 'attack' });
 const replyState = vi.hoisted(() => ({ error: null as string | null }));
 
 vi.mock('../../../hooks/useConversation', () => ({
@@ -41,7 +44,7 @@ vi.mock('../../../hooks/useDeEscalation', () => ({
 }));
 
 vi.mock('../../../systems/intent/resolvePlayerIntent', () => ({
-  resolvePlayerIntent: (...a: unknown[]) => resolvePlayerIntent(...a),
+  resolvePlayerIntent: (...a: unknown[]) => resolvePlayerIntent(...(a as Parameters<typeof import('../../../systems/intent/resolvePlayerIntent').resolvePlayerIntent>)),
 }));
 
 vi.mock('../../../systems/intent/runIntentFlow', () => ({
@@ -94,6 +97,55 @@ function makePeacefulState(): GameState {
     },
   });
 }
+
+it('does not pass the closed opening threat or suggestions to a later ordinary conversation', async () => {
+  const opening:OpeningSituation={
+    setting:{place:'Ghizlan',timeOfDay:'dusk',weather:'rain'},
+    predicament:'A guard blocks your path.',
+    npcs:[{id:'opening-watch',name:'Watch',role:'guard',disposition:'aggressive',goal:'close the gate'}],
+    openingLine:{speakerId:'opening-watch',text:'Halt.'}, suggestedReplies:['Please stand down.'],
+    threat:{hostile:true,enemies:[{name:'guard',quantity:1,cr:'1/8'}],deEscalationDC:10,tension:'A standoff.'},
+  };
+  let state=makeState({activeConversation:null,gameEntry:INITIAL_GAME_ENTRY_STATE});
+  state={...state,...gameEntryReducer(state,{type:'BEGIN_OPENING_SITUATION'})};
+  state={...state,...conversationReducer(state,{type:'START_CONVERSATION',payload:{
+    companionIds:['opening-watch'],kind:'situation',
+    npcParticipants:[{id:'opening-watch',name:'Watch',personality:'guard'}],
+    initialMessages:[{id:'halt',speakerId:'opening-watch',text:'Halt.',timestamp:1}],
+  }})};
+  state={...state,...gameEntryReducer(state,{type:'RESOLVE_OPENING_SITUATION',payload:opening})};
+  const dispatch=vi.fn();
+  const view=render(<ConversationPanel gameState={state} dispatch={dispatch}/>);
+  expect(screen.getByTestId('hostile-banner')).toBeInTheDocument();
+  expect(screen.getByTestId('opening-attack')).toBeInTheDocument();
+  expect(screen.getByTestId('reply-chip')).toHaveTextContent('Please stand down.');
+
+  state={...state,...conversationReducer(state,{type:'END_CONVERSATION'})};
+  view.rerender(<ConversationPanel gameState={state} dispatch={dispatch}/>);
+  expect(state.activeConversation).toBeNull();
+  expect(state.gameEntry?.situation).toBe(opening);
+
+  // The actual ordinary companion-greeting action omits kind; that legacy
+  // default still opens the dialogue, not a second copy of the gate standoff.
+  state={...state,...conversationReducer(state,{type:'START_CONVERSATION',payload:{
+    companionIds:['elara'],initialMessage:{id:'temple-greeting',speakerId:'elara',text:'Welcome to the temple.',timestamp:2},
+  }})};
+  view.rerender(<ConversationPanel gameState={state} dispatch={dispatch}/>);
+  expect(screen.getByText('Welcome to the temple.')).toBeInTheDocument();
+  expect(screen.queryByTestId('hostile-banner')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('opening-attack')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('reply-chip')).not.toBeInTheDocument();
+
+  vi.clearAllMocks();
+  resolvePlayerIntent.mockResolvedValueOnce({kind:'talk'});
+  const input=screen.getByRole('textbox');
+  fireEvent.change(input,{target:{value:'Do you have time to talk?'}});
+  fireEvent.keyDown(input,{key:'Enter'});
+  await waitFor(()=>expect(sendPlayerMessage).toHaveBeenCalledOnce());
+  expect(resolvePlayerIntent.mock.calls[0]?.[1]).toMatchObject({hostile:false,tension:''});
+  expect(runIntentFlow).not.toHaveBeenCalled();
+  expect(state.gameEntry?.situation).toBe(opening);
+});
 
 describe('ConversationPanel unavailable intent reader', () => {
   afterEach(() => vi.useRealTimers());
@@ -148,6 +200,7 @@ describe('ConversationPanel unavailable intent reader', () => {
     expect(screen.getByText(/Preparing your local dialogue model/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /End conversation/i })).toBeEnabled();
     await act(async () => { await vi.advanceTimersByTimeAsync(OLLAMA_TIMEOUT_MS + 5000); });
+    expect(resolvePlayerIntent.mock.calls[0]?.[3]?.signal?.aborted).toBe(true);
     expect(input).toHaveValue('Where is your temple?');
     expect(input).toBeEnabled();
     expect(screen.getByTestId('intent-error')).toHaveTextContent('Try again, or end the conversation.');
@@ -350,6 +403,63 @@ describe('ConversationPanel universal intent reading', () => {
     await waitFor(() => {
       expect(screen.getByTestId('intent-error')).toHaveTextContent('try rephrasing');
     });
+    expect(sendPlayerMessage).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('ConversationPanel battlefield preparation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    runIntentFlow.mockResolvedValue({ outcome: 'combat', note: '' });
+    resolvePlayerIntent.mockResolvedValue({ kind: 'attack' });
+  });
+
+  it('runs one opening Attack while the battlefield loads and allows one retry after a refusal', async () => {
+    let refuse!: (error: Error) => void;
+    runIntentFlow.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
+    render(<ConversationPanel gameState={makeState()} dispatch={vi.fn()} />);
+    const attack = screen.getByTestId('opening-attack');
+    act(() => { fireEvent.click(attack); fireEvent.click(attack); });
+
+    expect(runIntentFlow).toHaveBeenCalledTimes(1);
+    expect(attack).toBeDisabled();
+    expect(screen.getByRole('textbox')).toBeDisabled();
+    expect(screen.getByRole('button', { name: /End conversation/i })).toBeDisabled();
+    expect(screen.getByRole('status')).toHaveTextContent('Preparing the battlefield');
+    expect(screen.queryByTestId('cancel-dialogue-preparation')).not.toBeInTheDocument();
+
+    await act(async () => { refuse(new Error('The terrain is not ready. Try again.')); });
+    expect(screen.getByTestId('intent-error')).toHaveTextContent('The terrain is not ready. Try again.');
+    expect(attack).toBeEnabled();
+    fireEvent.click(attack);
+    await waitFor(() => {
+      expect(runIntentFlow).toHaveBeenCalledTimes(2);
+      expect(attack).toBeEnabled();
+      expect(screen.getByRole('button', { name: /End conversation/i })).toBeEnabled();
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    });
+    expect(sendPlayerMessage).not.toHaveBeenCalled();
+  });
+
+  it('keeps the typed attack available to retry after battlefield preparation fails in ordinary dialogue', async () => {
+    let refuse!: (error: Error) => void;
+    runIntentFlow.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
+    const state = makePeacefulState();
+    state.activeConversation = { ...state.activeConversation!, id: 'town-talk', kind: 'companion' };
+    render(<ConversationPanel gameState={state} dispatch={vi.fn()} />);
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: 'I attack the guard' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await waitFor(() => expect(runIntentFlow).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('status')).toHaveTextContent('Preparing the battlefield');
+    expect(input).toBeDisabled();
+
+    await act(async () => { refuse(new Error('The terrain is not ready. Try again.')); });
+    expect(screen.getByTestId('intent-error')).toHaveTextContent('Try again.');
+    expect(input).toHaveValue('I attack the guard');
+    expect(input).toBeEnabled();
     expect(sendPlayerMessage).not.toHaveBeenCalled();
   });
 });

@@ -210,6 +210,15 @@ export function createReducers(state, { canonicalId, getTask, getCampaign, touch
     'reservation.release'(p) {
       state.reservations.delete(p.reservationId);
     },
+    'reservation.shrink'(p) {
+      const reservation = state.reservations.get(p.reservationId);
+      if (reservation) {
+        reservation.paths = p.paths;
+        reservation.globs = p.globs;
+        reservation.freeSince = undefined;
+        reservation.readyNotified = false;
+      }
+    },
     'reservation.fulfill'(p) {
       state.reservations.delete(p.reservationId);
     },

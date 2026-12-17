@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { ServerOptions } from 'vite';
 
 /**
@@ -60,4 +61,12 @@ export function selectMainAppWatchOptions(
   }
 
   return defaultWatchOptions;
+}
+
+/** Give each no-watch server its own optimizer state. Explicit inline Vite
+ * config (such as the frozen source-cut launcher) may still override this. */
+export function selectVerificationCacheDir(selection: ViteModeSelection): string | undefined {
+  return isVerificationNoWatchServer(selection)
+    ? '.agent/cache/vite-verification/' + randomUUID()
+    : undefined;
 }

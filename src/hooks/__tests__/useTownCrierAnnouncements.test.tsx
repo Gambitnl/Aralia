@@ -112,6 +112,18 @@ describe('town crier announcement memory',()=>{
   expect(dispatch).not.toHaveBeenCalled();
   unmount();tick();expect(dispatch).not.toHaveBeenCalled();
  });
+
+ it('pauses town crier proclamations while the browser tab is hidden',()=>{
+  const hiddenSpy=vi.spyOn(document,'hidden','get').mockReturnValue(true);
+  try {
+   const dispatch=vi.fn();
+   renderHook(()=>useTownCrierAnnouncements(state(),dispatch));
+   tick(5);
+   expect(dispatch).not.toHaveBeenCalled();
+  } finally {
+   hiddenSpy.mockRestore();
+  }
+ });
 });
 
 describe('town crier layout source',()=>{

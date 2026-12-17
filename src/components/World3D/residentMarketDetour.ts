@@ -56,3 +56,13 @@ export function* residentMarketDetourSteps(ground:GroundWorld,visit:BusinessMark
   }
   return {kind:'refused',reason:'no-grid-route',expanded};
 }
+
+
+/** Return a new detour's baseline only when it needs building or retrying. */
+export function marketDetourCrowdForReplan(
+  bodies: ReadonlyMap<string, ActorBody>, prior?: {done:boolean;crowd:string},
+): string | undefined {
+  if(prior&&!prior.done)return undefined;
+  const crowd=JSON.stringify([...bodies].map(([key,b])=>[key,b.xM,b.yM,b.zM,b.radiusM,b.heightM,b.footprint]));
+  return crowd===prior?.crowd?undefined:crowd;
+}

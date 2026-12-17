@@ -1,11 +1,18 @@
+/**
+ * Keeps each generated building's actual exterior visible from across town.
+ * Walls, openings, shop motifs and roof dressing share three draw calls instead
+ * of mounting every furnishing. Canonical dimensions and party-wall ownership
+ * remain unchanged; walking inside still mounts the complete interior.
+ */
+
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 08/09/2026, 00:07:24
+ * Last Sync: 13/12/2026, 16:26:15
  * Dependents: components/World3D/World3DScene.tsx
- * Imports: 3 files
+ * Imports: 4 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -14,19 +21,15 @@
  */
 // @dependencies-end
 
-/**
- * Keeps each generated building's actual exterior visible from across town.
- * Walls, openings, shop motifs and roof dressing share three draw calls instead
- * of mounting every furnishing. Canonical dimensions and party-wall ownership
- * remain unchanged; walking inside still mounts the complete interior.
- */
 import * as THREE from 'three';
 import type { LoadedChunk } from '@/systems/world3d/types';
 import { isSitePartRenderable, sitePartLocalOffset } from '@/systems/worldforge/bridge/sitePartTransform';
+import { SLAB_FT } from '@/systems/world3d/buildingModels';
 import { houseSurfaceColor } from './townSurfaceTextures';
 
 type Site = LoadedChunk['bundle']['sites'][number];
-const EXTERIOR_TAGS = new Set(['exterior', 'building-material', 'facade', 'motif', 'roof', 'building-ensemble', 'building-weathering', 'building-history']);
+const EXTERIOR_TAGS = new Set(['exterior', 'building-material', 'facade', 'motif', 'roof', 'building-ensemble', 'building-weathering', 'building-history',
+  'timber-support', 'cellar-seal']);
 
 type BucketName = 'walls' | 'detail' | 'glass';
 
@@ -60,9 +63,18 @@ export function buildExteriorGeometry(site: Site, wallSurfaceKey = ''): Record<B
   const picked: Array<{ part: NonNullable<Site['parts']>[number]; bucket: BucketName }> = [];
   const counts: Record<BucketName, number> = { walls: 0, detail: 0, glass: 0 };
   for (const part of site.parts ?? []) {
-    if (!isSitePartRenderable(part) || !(EXTERIOR_TAGS.has(part.tag ?? '') || part.lightRole === 'window')) continue;
+    // The street view needs the same posts, landings and steps as the
+    // interior. Keep angled rail bounds out of this box-only batch.
+    const entryStep = part.tag === 'entry-approach' && part.walkSurface;
+    if (!isSitePartRenderable(part) || !(entryStep || EXTERIOR_TAGS.has(part.tag ?? '') || part.lightRole === 'window')) continue;
     const bucket: BucketName = part.lightRole === 'window' ? 'glass' : part.tag === 'exterior' ? 'walls' : 'detail';
-    picked.push({ part, bucket });
+    // The full room has a ceiling. Its exterior-only batch omits that slab,
+    // leaving a strip of daylight between the lintels and the gable. Extend
+    // just those wall tops, keeping the openings and source parts identical.
+    const gap = (site.boxHeight ?? 0) - (part.baseY ?? 0) - part.h;
+    const meetsCeiling = bucket === 'walls' && site.solvedRoof && site.boxHeight
+      && Math.abs(gap - SLAB_FT * 0.3048) < 1e-4;
+    picked.push({ part: meetsCeiling ? { ...part, h: part.h + gap } : part, bucket });
     counts[bucket] += verts;
   }
   const buckets = Object.fromEntries((['walls', 'detail', 'glass'] as const).map((name) => [name, {

@@ -1,6 +1,11 @@
 /** Startup chooses one coherent renderer/material path without touching saves. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { prepareWorldGraphics, requestedWorldGraphics, requestedWorldRiver } from '../worldGraphicsStartup';
+import {
+  prepareWorldGraphics,
+  requestedWorldGraphics,
+  requestedWorldRiver,
+  shouldUseCanonicalGroundDetail,
+} from '../worldGraphicsStartup';
 
 afterEach(() => vi.useRealTimers());
 
@@ -95,5 +100,17 @@ describe('default world water and fallback startup', () => {
     for (const search of ['', '?phase=playing', '?riverSite=world', '?riverSite=1']) {
       expect(requestedWorldRiver(search, false)).toBeNull();
     }
+  });
+
+  it('enables canonical ground footing detail for default WebGPU and WebGL play, while keeping coarse/test opt-outs', () => {
+    // Ordinary game URLs must project lifted plazas/roads onto walkable ground on WebGPU and WebGL.
+    for (const search of ['', '?phase=playing', '?gpu=1', '?groundDetail=canonical']) {
+      expect(shouldUseCanonicalGroundDetail(search, 'world')).toBe(true);
+      expect(shouldUseCanonicalGroundDetail(search, null)).toBe(true);
+    }
+    // Explicit coarse comparison and isolated test-reach water retain unprojected coarse ground.
+    expect(shouldUseCanonicalGroundDetail('?groundDetail=coarse', 'world')).toBe(false);
+    expect(shouldUseCanonicalGroundDetail('?groundDetail=coarse', null)).toBe(false);
+    expect(shouldUseCanonicalGroundDetail('?phase=playing&riverSite=1', '1')).toBe(false);
   });
 });

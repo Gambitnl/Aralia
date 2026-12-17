@@ -11,14 +11,61 @@
  * broken main view.
  */
 
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { OpeningSituationGate } from '../OpeningSituationGate';
 import { createMockGameState } from '../../../utils/core';
 import type { AppAction } from '../../../state/actionTypes';
-import { INITIAL_SCENE_IMAGE_STATE } from '../../../systems/gameEntry/types';
+import { INITIAL_GAME_ENTRY_STATE, INITIAL_SCENE_IMAGE_STATE, type OpeningSituation } from '../../../systems/gameEntry/types';
+import { gameEntryReducer } from '../../../state/reducers/gameEntryReducer';
+import { useState } from 'react';
 
 describe('OpeningSituationGate', () => {
+    it('offers honest retry when the opening context cannot be prepared before the model call', async () => {
+        const situation: OpeningSituation = {
+            setting: { place: 'Town', timeOfDay: 'morning', weather: 'clear' },
+            predicament: 'A traveler seeks directions.',
+            npcs: [{ id: 'traveler', name: 'Ira', role: 'traveler', disposition: 'wary', goal: 'Find the market' }],
+            openingLine: { speakerId: 'traveler', text: 'Which way is the market?' },
+        };
+        const generate = vi.fn().mockResolvedValue(situation);
+        const initial = createMockGameState({
+            party: [{ name: 'Hero' } as never],
+            gameEntry: { ...INITIAL_GAME_ENTRY_STATE, status: 'generating' },
+        });
+        let contextAvailable = false;
+        const actions: AppAction[] = [];
+        function GateHarness() {
+            const [state, setState] = useState(initial);
+            const view = Object.create(state, {
+                gameTime: { get: () => {
+                    if (!contextAvailable) throw new Error('Cannot read the opening world clock.');
+                    return state.gameTime;
+                } },
+            }) as typeof state;
+            return <OpeningSituationGate gameState={view} dispatch={(action) => {
+                actions.push(action);
+                setState(previous => ({ ...previous, ...gameEntryReducer(previous, action) }));
+            }} options={{ generate, enableScene: false }} />;
+        }
+
+        render(<GateHarness />);
+        const unavailable = await screen.findByTestId('opening-situation-unavailable');
+        expect(unavailable).toHaveTextContent('could not read the starting context');
+        expect(unavailable).toHaveTextContent('Cannot read the opening world clock.');
+        expect(unavailable).not.toHaveTextContent("isn't reachable");
+        expect(generate).not.toHaveBeenCalled();
+        expect(actions.map(action => action.type)).toEqual(['FAIL_OPENING_SITUATION']);
+        expect(within(unavailable).getByTestId('opening-situation-skip')).toBeEnabled();
+
+        contextAvailable = true;
+        fireEvent.click(within(unavailable).getByTestId('opening-situation-retry'));
+        await waitFor(() => expect(actions.map(action => action.type)).toContain('RESOLVE_OPENING_SITUATION'));
+        expect(screen.queryByTestId('opening-situation-unavailable')).not.toBeInTheDocument();
+        expect(generate).toHaveBeenCalledOnce();
+        expect(actions.map(action => action.type)).toContain('RESOLVE_OPENING_SITUATION');
+        expect(actions.map(action => action.type)).not.toContain('SKIP_OPENING_SITUATION');
+    });
     it('keeps the failed-opening blocker honest and exposes recovery choices', () => {
         const dispatch = vi.fn<(action: AppAction) => void>();
         const state = {

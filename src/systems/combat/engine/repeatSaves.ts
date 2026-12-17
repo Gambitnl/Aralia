@@ -28,6 +28,7 @@
 // @dependencies-end
 
 import { CombatCharacter } from '../../../types/combat';
+import { CombatEventClass } from '../../../types/combatMessages';
 import { generateId } from '../../../utils/combat';
 import { rollD20 } from '../../../systems/dice/rollers';
 import { rollSavingThrow } from '../../../utils/character';
@@ -281,6 +282,7 @@ export function runRepeatSaves(
                     id: generateId(),
                     timestamp: Date.now(),
                     type: 'status',
+                    eventClass: CombatEventClass.STATUS_CHANGE,
                     message: `${character.name}'s repeat save against ${effect.name} requires line-of-sight context that is not available yet.`,
                     characterId: character.id,
                     data: {
@@ -297,6 +299,7 @@ export function runRepeatSaves(
                     id: generateId(),
                     timestamp: Date.now(),
                     type: 'status',
+                    eventClass: CombatEventClass.STATUS_CHANGE,
                     message: `${character.name} can still see ${caster.name}, so ${effect.name} does not grant a repeat save yet.`,
                     characterId: character.id,
                     data: { repeatPrerequisites: repeat.prerequisites, effectId: effect.id, sourceCasterId: effect.sourceCasterId }
@@ -422,6 +425,7 @@ export function runRepeatSaves(
                 id: generateId(),
                 timestamp: Date.now(),
                 type: 'status',
+                eventClass: CombatEventClass.STATUS_CHANGE,
                 message: `${character.name}'s save is modified: ${penaltyDetails}`,
                 characterId: character.id
             });
@@ -437,6 +441,7 @@ export function runRepeatSaves(
                 id: generateId(),
                 timestamp: Date.now(),
                 type: 'status',
+                eventClass: CombatEventClass.STATUS_RESIST,
                 message: `${character.name} succeeds on repeat save against ${effect.name}!`,
                 characterId: character.id
             });
@@ -445,6 +450,7 @@ export function runRepeatSaves(
                     id: generateId(),
                     timestamp: Date.now(),
                     type: 'status',
+                    eventClass: CombatEventClass.STATUS_RESIST,
                     message: `${character.name} reaches ${effect.name}'s repeat-save success threshold.`,
                     characterId: character.id,
                     data: { effectId: effect.id, repeatSaveProgress: resolvedEffect.repeatSaveProgress }
@@ -465,6 +471,7 @@ export function runRepeatSaves(
                 id: generateId(),
                 timestamp: Date.now(),
                 type: 'status',
+                eventClass: CombatEventClass.STATUS_SAVE_FAILED,
                 message: `${character.name} fails repeat save against ${effect.name}.`,
                 characterId: character.id
             });
@@ -475,6 +482,7 @@ export function runRepeatSaves(
                     id: generateId(),
                     timestamp: Date.now(),
                     type: 'status',
+                    eventClass: CombatEventClass.STATUS_CHANGE,
                     message: outcome.message || `${character.name} is fully overcome by ${effect.name}.`,
                     characterId: character.id,
                     data: {
@@ -525,6 +533,7 @@ export function runRepeatSaves(
                 id: generateId(),
                 timestamp: Date.now(),
                 type: 'status',
+                eventClass: CombatEventClass.STATUS_CHANGE,
                 message: `${updatedCharacter.name}'s control ends; the demon turns hostile.`,
                 characterId: updatedCharacter.id,
                 data: { summonControl: 'broken', spellId: updatedCharacter.summonMetadata?.spellId }

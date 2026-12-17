@@ -56,16 +56,40 @@ import { CLASSES_DATA } from '@/data/classes';
 import type { PlayerCharacter } from '@/types/character';
 import type { SceneCastMember } from './SceneCast';
 import { recipeFromCharacter } from '@/systems/entities3d/recipeFromCharacter';
+import { buildStartingLoadout } from '@/systems/character/buildStartingLoadout';
+import { defaultStylesForRace } from '@/systems/entities3d/appearance';
 
-/** Demo body: a real race + class so the sandbox avatar exercises the real
- * entity-generator path without any game state. */
-const demoCharacter = {
-  id: 'demo-player',
-  name: 'Demo Player',
-  race: ALL_RACES_DATA['human'],
-  class: CLASSES_DATA['fighter'],
-  equippedItems: {},
-} as unknown as PlayerCharacter;
+/**
+ * Resolve demo avatar race, class and sex from URL query params (`?race=<id>&class=<id>&sex=male|female`)
+ * so Playwright and developers can inspect any race × class kit combination in World3D.
+ */
+function buildDemoCharacter(): PlayerCharacter {
+  const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
+  const requestedRaceId = params.get('race')?.toLowerCase() ?? 'human';
+  const raceEntry = ALL_RACES_DATA[requestedRaceId] ?? ALL_RACES_DATA['human'];
+  const requestedClassId = params.get('class')?.toLowerCase() ?? 'fighter';
+  const classEntry = CLASSES_DATA[requestedClassId] ?? CLASSES_DATA['fighter'];
+  const sexParam = params.get('sex')?.toLowerCase();
+  const sex = sexParam === 'female' ? 'female' : sexParam === 'male' ? 'male' : undefined;
+  const loadout = buildStartingLoadout({ classId: classEntry.id });
+  const styleDefaults = defaultStylesForRace(raceEntry.id);
+  return {
+    id: 'demo-player',
+    name: 'Demo Player',
+    race: raceEntry,
+    class: classEntry,
+    appearance: {
+      ...styleDefaults,
+      ...(sex ? { sex } : {}),
+    },
+    ...(sex ? { sex } : {}),
+    equippedItems: loadout.equippedItems,
+  } as unknown as PlayerCharacter;
+}
+
+/** Demo body: a real race + class + starting kit so the sandbox avatar exercises
+ * both starting equipment and Wildkin/class-kit assembly without game state. */
+const demoCharacter = buildDemoCharacter();
 
 /** `?cast=1`: stage a demo opening cluster (player + two strangers) so the
  * SceneCast entity swap is eyeball-able without a running game/Ollama. One

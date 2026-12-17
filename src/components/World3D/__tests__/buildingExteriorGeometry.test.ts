@@ -13,6 +13,37 @@ const site = (parts: Site['parts'], doorZSign = -1): Site => ({
 });
 
 describe('town exterior batching', () => {
+  it('shows waterfront piles, lining and entry steps from outside without applying wall cladding', () => {
+    const post = { x: 0, z: 2, w: .3, d: .3, h: 2, baseY: -2, colorHex: '#65452f' };
+    const geometry = buildExteriorGeometry(site([
+      { ...post, tag: 'timber-support' },
+      { ...post, x: 1, tag: 'cellar-seal' },
+      { ...post, x: 2, tag: 'entry-approach', walkSurface: 'landing' },
+      { ...post, x: 3, tag: 'entry-approach', walkSurface: 'tread' },
+      { ...post, x: 4, tag: 'entry-approach', beam: {dx:1, dy:.3, dz:0, thickness:.04} },
+      { ...post, x: 5, tag: 'timber-support', renderRole: 'tactical-only' },
+    ]));
+    expect(geometry.detail.getAttribute('position').count).toBe(4 * 36);
+    expect(geometry.walls.getAttribute('position').count).toBe(0);
+    geometry.detail.computeBoundingBox();
+    expect(geometry.detail.boundingBox!.min.y).toBeCloseTo(-2);
+    expect(geometry.detail.boundingBox!.max.x).toBeCloseTo(3.15);
+    Object.values(geometry).forEach(g => g.dispose());
+  });
+
+  it('closes the ceiling band over a window without filling the window or changing the room', () => {
+    const lintel = { x: 0, z: 0, w: 2, d: .4, baseY: 2.2, h: .72608, colorHex: '#886633', tag: 'exterior' };
+    const s = site([lintel]);
+    s.boxHeight = 3.048;
+    s.solvedRoof = { positions: new Float32Array(), normals: new Float32Array(), indices: new Uint32Array(), colorHex: '#663311' };
+    const geometry = buildExteriorGeometry(s);
+    geometry.walls.computeBoundingBox();
+    expect(geometry.walls.boundingBox!.min.y).toBeCloseTo(2.2);
+    expect(geometry.walls.boundingBox!.max.y).toBeCloseTo(3.048, 5);
+    expect(lintel.h).toBe(.72608);
+    Object.values(geometry).forEach(g => g.dispose());
+  });
+
   it('keeps a five-foot doorway open while excluding rooms and neighbor-owned walls', () => {
     const part = { x: 0, z: 2, w: 1, d: 0.3, h: 3.048, colorHex: '#ddd0bb', tag: 'exterior' };
     const geometry = buildExteriorGeometry(site([

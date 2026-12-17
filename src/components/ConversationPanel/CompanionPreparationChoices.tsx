@@ -22,7 +22,7 @@ import React from 'react';
 import type { GameState } from '@/types/state';
 import type { AppAction } from '@/state/actionTypes';
 import { BTN_BASE, BTN_SECONDARY } from '@/styles/buttonStyles';
-import { preparationChoices, preparationCompanion } from '@/systems/companions/companionPreparations';
+import { preparationChoices, preparationCompanion, loosePreparationWaterDays } from '@/systems/companions/companionPreparations';
 import { daysOfFood, daysOfWater } from '@/systems/travel/provisioning';
 
 export function CompanionPreparationChoices({ state, dispatch, disabled }: { state: GameState; dispatch: React.Dispatch<AppAction>; disabled: boolean }) {
@@ -30,10 +30,14 @@ export function CompanionPreparationChoices({ state, dispatch, disabled }: { sta
   const choices = preparationChoices(state);
   if (!companion || !choices.length) return null;
   const stage = companion.questline?.currentStageId;
+  const waterDays = daysOfWater(state.inventory);
+  const looseWaterDays = loosePreparationWaterDays(state.inventory);
   return <section aria-label="Elara's preparations" className="rounded-lg border border-amber-500/30 bg-slate-900/70 p-3 text-xs text-gray-200">
     <p className="font-semibold text-amber-200">Elara’s preparations</p>
-    {stage === 'collecting' && <p className="my-2">You promised 2 rations and 2 water-days. You carry {daysOfFood(state.inventory)} rations and {daysOfWater(state.inventory)} water-days.</p>}
+    {stage === 'collecting' && <p className="my-2">You promised 2 rations and 2 water-days. You carry {daysOfFood(state.inventory)} rations and {waterDays} water-days.</p>}
     {stage === 'supplied' && <p className="my-2">Elara’s own supplies: {daysOfFood(companion.inventory ?? [])} rations, {daysOfWater(companion.inventory ?? [])} water-days. Her restoration goal remains unfinished.</p>}
+    {choices.some(({ choice }) => choice === 'deliver' || choice === 'resupply') && waterDays > looseWaterDays
+      && <p className="my-2">{looseWaterDays} loose water-days ready to give. Water still in vessels stays with you.</p>}
     <div className="mt-2 flex flex-col gap-2">{choices.map(({ choice, label, disabled: unavailable }) => <button
       key={choice} type="button" disabled={disabled || unavailable}
       className={`min-h-11 ${BTN_BASE} ${BTN_SECONDARY} px-3 py-2 text-left text-xs`}

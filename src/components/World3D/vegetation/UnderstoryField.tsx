@@ -27,7 +27,7 @@
  */
 // @dependencies-end
 
-import React, { useLayoutEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import type { TreeGeometryData } from '@/systems/worldforge/vegetation/treeMeshGenerator';
 import { createUnderstoryBatchCache } from './understoryBatchCache';
@@ -37,6 +37,17 @@ import {
   UNDERSTORY_VARIANTS,
   type UnderstorySpecies,
 } from '@/systems/worldforge/vegetation/understoryMeshSource';
+import { getProcUnderstoryAsset } from '@/systems/worldforge/vegetation/procThreeTreeAssetSource';
+import {
+  PROC_UNDERSTORY_POOLS,
+  resolveProcUnderstorySpec,
+} from '@/systems/worldforge/vegetation/procThreeTreeCatalog';
+import { getProcAssetMaterials } from '../gpu/procVegetationMaterials';
+
+/** Opt-in fallback (`?understory=legacy`) keeping the geometric understory meshes reachable. */
+const LEGACY_UNDERSTORY =
+  typeof window !== 'undefined'
+  && new URLSearchParams(window.location.search).get('understory') === 'legacy';
 
 /** Fixed seed: understory SHAPES are a global art asset set, like the trees. */
 const UNDERSTORY_SET_SEED = 4211;
@@ -218,9 +229,70 @@ function estimateNormals(
   return out;
 }
 
-const UnderstoryBatchMesh: React.FC<{ batch: Batch }> = ({ batch }) => {
+/** Populates instance matrices and colors for a single understory geometry part. */
+function populateUnderstoryInstances(
+  mesh: THREE.InstancedMesh,
+  batch: Batch,
+  baseSize: number,
+): void {
+  const count = batch.rotation.length;
+  const matrix = new THREE.Matrix4();
+  const quat = new THREE.Quaternion();
+  const qYaw = new THREE.Quaternion();
+  const qLean = new THREE.Quaternion();
+  const up = new THREE.Vector3(0, 1, 0);
+  const normal = new THREE.Vector3();
+  const leanAxis = new THREE.Vector3();
+  const pos = new THREE.Vector3();
+  const scl = new THREE.Vector3();
+  const col = new THREE.Color();
+  const conform = CONFORM[batch.species];
+
+  for (let i = 0; i < count; i++) {
+    pos.set(batch.position[i * 3], batch.position[i * 3 + 1], batch.position[i * 3 + 2]);
+
+    /* Orientation is conform x lean x yaw, applied right to left: spin the
+     * plant about its own stem first, tip it off plumb, then lay that whole
+     * result onto the ground. Doing the conform first and the yaw last would
+     * spin the plant about the WORLD up after it had been tilted, which
+     * shears it back off the surface — the bug that makes conformed
+     * vegetation on a hillside look like it is sliding downhill. */
+    normal.set(batch.normal[i * 3], batch.normal[i * 3 + 1], batch.normal[i * 3 + 2]);
+    normal.lerp(up, 1 - conform).normalize();
+    quat.setFromUnitVectors(up, normal);
+    const leanAngle = batch.lean[i * 2];
+    if (leanAngle > 1e-4) {
+      const az = batch.lean[i * 2 + 1];
+      leanAxis.set(Math.cos(az), 0, Math.sin(az));
+      qLean.setFromAxisAngle(leanAxis, leanAngle);
+      quat.multiply(qLean);
+    }
+    qYaw.setFromAxisAngle(up, batch.rotation[i]);
+    quat.multiply(qYaw);
+
+    const sx = batch.scale[i * 2] * baseSize;
+    const sy = batch.scale[i * 2 + 1] * baseSize;
+    scl.set(sx, sy, sx);
+    matrix.compose(pos, quat, scl);
+    mesh.setMatrixAt(i, matrix);
+    col.setRGB(batch.color[i * 3], batch.color[i * 3 + 1], batch.color[i * 3 + 2]);
+    mesh.setColorAt(i, col);
+  }
+  mesh.count = count;
+  mesh.visible = count > 0;
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  mesh.computeBoundingSphere();
+}
+
+const UnderstoryPartMesh: React.FC<{
+  batch: Batch;
+  geometry: THREE.BufferGeometry;
+  material: THREE.Material;
+  baseSize: number;
+  name: string;
+}> = ({ batch, geometry, material, baseSize, name }) => {
   const ref = useRef<THREE.InstancedMesh>(null);
-  const geometry = getGeometry(batch.species, batch.variant);
   const count = batch.rotation.length;
 
   // A LAYOUT effect, not a passive one (ADR 0009, 2026-10-26; the same fix as
@@ -233,61 +305,60 @@ const UnderstoryBatchMesh: React.FC<{ batch: Batch }> = ({ batch }) => {
   useLayoutEffect(() => {
     const mesh = ref.current;
     if (!mesh) return;
-    const matrix = new THREE.Matrix4();
-    const quat = new THREE.Quaternion();
-    const qYaw = new THREE.Quaternion();
-    const qLean = new THREE.Quaternion();
-    const up = new THREE.Vector3(0, 1, 0);
-    const normal = new THREE.Vector3();
-    const leanAxis = new THREE.Vector3();
-    const pos = new THREE.Vector3();
-    const scl = new THREE.Vector3();
-    const col = new THREE.Color();
-    const baseSize = UNDERSTORY_SIZE_M[batch.species];
-    const conform = CONFORM[batch.species];
-    for (let i = 0; i < count; i++) {
-      pos.set(batch.position[i * 3], batch.position[i * 3 + 1], batch.position[i * 3 + 2]);
-
-      /* Orientation is conform x lean x yaw, applied right to left: spin the
-       * plant about its own stem first, tip it off plumb, then lay that whole
-       * result onto the ground. Doing the conform first and the yaw last would
-       * spin the plant about the WORLD up after it had been tilted, which
-       * shears it back off the surface — the bug that makes conformed
-       * vegetation on a hillside look like it is sliding downhill. */
-      normal.set(batch.normal[i * 3], batch.normal[i * 3 + 1], batch.normal[i * 3 + 2]);
-      normal.lerp(up, 1 - conform).normalize();
-      quat.setFromUnitVectors(up, normal);
-      const leanAngle = batch.lean[i * 2];
-      if (leanAngle > 1e-4) {
-        const az = batch.lean[i * 2 + 1];
-        leanAxis.set(Math.cos(az), 0, Math.sin(az));
-        qLean.setFromAxisAngle(leanAxis, leanAngle);
-        quat.multiply(qLean);
-      }
-      qYaw.setFromAxisAngle(up, batch.rotation[i]);
-      quat.multiply(qYaw);
-
-      const sx = batch.scale[i * 2] * baseSize;
-      const sy = batch.scale[i * 2 + 1] * baseSize;
-      scl.set(sx, sy, sx);
-      matrix.compose(pos, quat, scl);
-      mesh.setMatrixAt(i, matrix);
-      col.setRGB(batch.color[i * 3], batch.color[i * 3 + 1], batch.color[i * 3 + 2]);
-      mesh.setColorAt(i, col);
-    }
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
-  }, [batch, count]);
+    populateUnderstoryInstances(mesh, batch, baseSize);
+  }, [batch, baseSize]);
 
   if (count === 0) return null;
   return (
+    // Understory batches share cached ProcThreeTree geometries & materials, so
+    // `dispose={null}` stops R3F unmount from disposing GPU buffers in use elsewhere.
     <instancedMesh
-      name={`world3d:understory:${batch.species}:v${batch.variant}`}
+      name={name}
       ref={ref}
-      args={[geometry, UNDERSTORY_MATERIAL, count]}
+      args={[geometry, material, count]}
+      dispose={null}
       receiveShadow
     />
+  );
+};
+
+const UnderstoryBatchMesh: React.FC<{ batch: Batch }> = ({ batch }) => {
+  if (LEGACY_UNDERSTORY) {
+    return (
+      <UnderstoryPartMesh
+        batch={batch}
+        geometry={getGeometry(batch.species, batch.variant)}
+        material={UNDERSTORY_MATERIAL}
+        baseSize={UNDERSTORY_SIZE_M[batch.species]}
+        name={`world3d:understory:${batch.species}:v${batch.variant}`}
+      />
+    );
+  }
+
+  const spec = resolveProcUnderstorySpec(batch.species, batch.variant);
+  const asset = getProcUnderstoryAsset(spec);
+  const mats = getProcAssetMaterials(asset);
+  return (
+    <>
+      {asset.wood && mats.wood && (
+        <UnderstoryPartMesh
+          batch={batch}
+          geometry={asset.wood}
+          material={mats.wood}
+          baseSize={asset.worldHeightM}
+          name={`world3d:understory:${batch.species}:${spec.species}:v${batch.variant}:wood`}
+        />
+      )}
+      {asset.foliage && mats.foliage && (
+        <UnderstoryPartMesh
+          batch={batch}
+          geometry={asset.foliage}
+          material={mats.foliage}
+          baseSize={asset.worldHeightM}
+          name={`world3d:understory:${batch.species}:${spec.species}:v${batch.variant}:foliage`}
+        />
+      )}
+    </>
   );
 };
 
@@ -327,7 +398,10 @@ function buildBatches(chunks: readonly UnderstoryChunkInput[]): Batch[] {
       let h = Math.imul(Math.round(x * 8) + 0x9e3779b9, 0x85ebca6b)
         ^ Math.imul(Math.round(z * 8) + 0x27d4eb2f, 0xc2b2ae35);
       h = (h ^ (h >>> 15)) >>> 0;
-      const variant = h % UNDERSTORY_VARIANTS;
+      const variantCount = LEGACY_UNDERSTORY
+        ? UNDERSTORY_VARIANTS
+        : PROC_UNDERSTORY_POOLS[species].length;
+      const variant = h % variantCount;
       // Three more decorrelated streams off the same hash. Reusing `h` itself
       // for size would tie a plant's size to its variant, and every large fern
       // in the world would be the same three shapes.
@@ -367,7 +441,12 @@ function buildBatches(chunks: readonly UnderstoryChunkInput[]): Batch[] {
 
       if (species === 'log') {
         const v = 0.9 + h1 * 0.24;
-        batch.color.push(LOG_TINT[0] * v, LOG_TINT[1] * v, LOG_TINT[2] * v);
+        if (LEGACY_UNDERSTORY) {
+          batch.color.push(LOG_TINT[0] * v, LOG_TINT[1] * v, LOG_TINT[2] * v);
+        } else {
+          // ProcThreeTree fallen logs carry authored bark & moss textures; keep tint near-neutral.
+          batch.color.push(0.86 * v, 0.84 * v, 0.80 * v);
+        }
       } else {
         batch.color.push(u.colors[i * 3], u.colors[i * 3 + 1], u.colors[i * 3 + 2]);
       }
@@ -376,7 +455,7 @@ function buildBatches(chunks: readonly UnderstoryChunkInput[]): Batch[] {
   return [...byKey.values()];
 }
 
-export const UnderstoryField: React.FC<{ chunks: readonly UnderstoryChunkInput[] }> = ({
+export const UnderstoryField: React.FC<{ chunks: readonly UnderstoryChunkInput[] }> = React.memo(({
   chunks,
 }) => {
   // Walking can recreate the chunk wrappers without changing a single plant.
@@ -384,13 +463,34 @@ export const UnderstoryField: React.FC<{ chunks: readonly UnderstoryChunkInput[]
   // unchanged builder, including edits made to an existing typed array.
   const reuseBatches = useMemo(() => createUnderstoryBatchCache(buildBatches), []);
   const batches = reuseBatches(chunks);
+
+  useEffect(() => {
+    (window as unknown as { __wf3dUnderstory?: unknown }).__wf3dUnderstory = {
+      source: LEGACY_UNDERSTORY ? 'legacy' : 'proc',
+      batches: batches.map((b) => {
+        if (LEGACY_UNDERSTORY) {
+          return { channel: b.species, variant: b.variant, count: b.rotation.length };
+        }
+        const spec = resolveProcUnderstorySpec(b.species, b.variant);
+        const asset = getProcUnderstoryAsset(spec);
+        return {
+          channel: b.species,
+          species: spec.species,
+          category: spec.category,
+          count: b.rotation.length,
+          tris: asset.triangles,
+        };
+      }),
+    };
+  }, [batches]);
+
   return (
     <>
       {batches.map((b) => (
-        <UnderstoryBatchMesh key={`${b.species}|${b.variant}`} batch={b} />
+        <UnderstoryBatchMesh key={`${b.species}|${b.variant}|${b.rotation.length}`} batch={b} />
       ))}
     </>
   );
-};
+});
 
 export default UnderstoryField;

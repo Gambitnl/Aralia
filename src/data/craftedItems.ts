@@ -5,9 +5,11 @@
  * not a balanced curve. Deferred 2026-09-09 to GG-220 in
  * docs/projects/GLOBAL_GAPS.md: the owner sets the cost numbers, and they cannot
  * be validated until this registry is actually consumed. CRAFTED_ITEMS is
- * exported but imported nowhere in src/ today, which is why
- * scripts/quality/orphan-triage.json lists this file as SALVAGE-CANDIDATE. The
- * data is preserved verbatim for that wiring rather than repriced on a guess.
+ * imported by src/data/items/index.ts for the 17 ids that no existing item
+ * source defines. The other 20 ids already exist in GENERATED_GLOSSARY_ITEMS
+ * with different types, costs and effects; those entries are left untouched and
+ * their reconciliation stays on GG-220 alongside the cost curve. The data is
+ * preserved verbatim rather than repriced on a guess.
  *
  * Mechanical debt below is recorded per entry with the gap that owns it. The
  * rule applied on 2026-09-09: an entry whose mechanic has a live channel on the

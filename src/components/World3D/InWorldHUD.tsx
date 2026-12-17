@@ -107,6 +107,8 @@ interface InWorldHUDProps {
   onShortRest?: () => void;
   /** Existing overnight recovery flow at the accepted ground position. */
   onLongRest?: () => void;
+  /** Optional tool dock; kept in the same layout so it cannot cover navigation. */
+  developerTools?: React.ReactNode;
   /** Retained Local entry focus; walking does not update it to current feet. */
   groundFocus?: GroundFocus | null;
   /** Atlas burg identity copied through Region and Local without renaming. */
@@ -229,6 +231,7 @@ const InWorldHUD: React.FC<InWorldHUDProps> = ({
   onOpenTownPlan,
   onShortRest,
   onLongRest,
+  developerTools,
   groundFocus,
   groundTownIdentity,
 }) => {
@@ -302,17 +305,21 @@ const InWorldHUD: React.FC<InWorldHUDProps> = ({
         </div>
       </div>
 
-      {/* View and rest controls sit below the header. Bottom interaction cards
-          must not cover navigation buttons, including the wrapped phone rows. */}
-      <div
-        style={{
-          position: 'absolute',
-          top: '52px',
-          right: '12px',
+      {/* The inspector and navigation share a wrapping row rather than
+          competing absolute overlays. Keep the scene interactive in the gaps. */}
+      <div data-testid="hud-top-dock" style={{
+        position: 'absolute', top: '52px', left: '12px', right: '12px',
+        display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: '8px',
+        pointerEvents: 'none',
+      }}>
+        <div
+          role="group"
+          aria-label="World view and rest controls"
+          style={{
+          flex: '1 1 min(100%, 26rem)',
           display: 'flex',
           flexWrap: 'wrap',
           justifyContent: 'flex-end',
-          maxWidth: 'calc(100% - 24px)',
           gap: '8px',
           alignItems: 'center',
           pointerEvents: 'auto',
@@ -460,6 +467,8 @@ const InWorldHUD: React.FC<InWorldHUDProps> = ({
         {isGroundMode && onLongRest && <button type="button" onClick={onLongRest} data-testid="hud-long-rest"
           className={`${BTN_FOCUS_VISIBLE} rounded border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-100 shadow-lg hover:bg-slate-700`}
           title="Review an eight-hour rest and recovery before committing">Long Rest</button>}
+        </div>
+        {developerTools && <div style={{ order: -1, maxWidth: '100%', pointerEvents: 'auto' }}>{developerTools}</div>}
       </div>
 
       {/* THE CAMERA HOLD (2026-10-30, cameraHold.ts): a probe that holds the

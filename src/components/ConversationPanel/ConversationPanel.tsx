@@ -111,7 +111,11 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({ gameState,
     const inputRef = useRef<HTMLInputElement>(null);
     const messagesEndRef = useRef<HTMLDivElement>(null);
 
-    const threat = gameState.gameEntry?.situation?.threat;
+    // The opening remains journaled after leaving. Its threat and suggested
+    // lines belong only to the actual opening dialogue, never a later meeting.
+    const activeOpening = conversation?.kind === 'situation' ? gameState.gameEntry?.situation : undefined;
+    const threat = activeOpening?.threat;
+    const suggestedReplies = activeOpening?.suggestedReplies;
     const pc = gameState.party[0];
     const { rollCheckDice } = useDeEscalation();
     const [intentError, setIntentError] = useState<string | null>(null);
@@ -119,6 +123,9 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({ gameState,
     const [isReadingIntent, setIsReadingIntent] = useState(false);
     /** True only during the local empty-prompt startup stage, not intent reading. */
     const [isPreparingIntent, setIsPreparingIntent] = useState(false);
+    // Close the gap between a click and React committing disabled controls.
+    const attackPending = useRef(false);
+    const [isPreparingAttack, setIsPreparingAttack] = useState(false);
     // Each conversation owns its reader lock. Replacing the speaker releases
     // the old lock and invalidates any classification still on its way back.
     useEffect(() => {
@@ -162,7 +169,7 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({ gameState,
      */
     const sceneParticipants = useMemo<SceneParticipant[]>(() => {
         if (!conversation) return [];
-        const situationNpcs = gameState.gameEntry?.situation?.npcs ?? [];
+        const situationNpcs = activeOpening?.npcs ?? [];
         return (conversation.npcParticipants ?? [])
             .filter((p) => !gameState.companions[p.id])
             .map((p) => ({
@@ -172,7 +179,7 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({ gameState,
                 // reads well enough for keyword matching.
                 role: situationNpcs.find((n) => n.id === p.id)?.role ?? p.personality ?? '',
             }));
-    }, [conversation, gameState.gameEntry?.situation?.npcs, gameState.companions]);
+    }, [conversation, activeOpening?.npcs, gameState.companions]);
 
     /**
      * Where a fight started HERE would be fought. An authored threat carries its
@@ -190,11 +197,11 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({ gameState,
 
     const scene = useMemo<IntentScene>(
         () => ({
-            tension: threat?.tension ?? gameState.gameEntry?.situation?.predicament ?? '',
+            tension: threat?.tension ?? activeOpening?.predicament ?? '',
             hostile: !!threat,
             participants: sceneParticipants.map((p) => p.name),
         }),
-        [threat, gameState.gameEntry?.situation?.predicament, sceneParticipants],
+        [threat, activeOpening?.predicament, sceneParticipants],
     );
 
     /**
@@ -207,7 +214,13 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({ gameState,
      */
     const resolveAttempt = useCallback(
         async (intent: PlayerIntent, text: string) => {
-            if (!pc) return;
+            if (!pc || attackPending.current) return;
+            const attack = intent.kind === 'attack';
+            const request = intentRequest.current;
+            if (attack) {
+                attackPending.current = true;
+                setIsPreparingAttack(true);
+            }
             setIntentError(null);
             try {
                 const result = await runIntentFlow({
@@ -245,9 +258,15 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({ gameState,
 
                 await sendPlayerMessage(text, result.note);
             } catch (e) {
-                setIntentError(
-                    e instanceof Error ? e.message : 'Something went wrong resolving that — try again.',
-                );
+                if (request === intentRequest.current) {
+                    if (attack && text) setInputText(text);
+                    setIntentError(e instanceof Error ? e.message : 'Could not resolve your action. Try again.');
+                }
+            } finally {
+                if (attack) {
+                    attackPending.current = false;
+                    setIsPreparingAttack(false);
+                }
             }
         },
         [pc, dispatch, rollCheckDice, threat, sceneParticipants, scene.tension, battlefieldSource, sendPlayerMessage],
@@ -408,7 +427,7 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({ gameState,
      */
     const submitPlayerText = useCallback(async (raw: string) => {
         const text = raw.trim();
-        if (!text || isInteractionLocked || isReadingIntent || !conversation || !isPlayerTurn) return;
+        if (!text || isInteractionLocked || isReadingIntent || attackPending.current || !conversation || !isPlayerTurn) return;
 
         setShowMentionMenu(false);
         setIntentError(null);
@@ -460,6 +479,8 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({ gameState,
             if (request !== intentRequest.current) return;
             setInputText(text);
             if (!controller.signal.aborted) setIntentError(e instanceof Error ? e.message : 'Could not read your intent — try rephrasing.');
+            // The deadline only settles the race; cancel any request still using the model before Retry.
+            controller.abort();
         } finally {
             if (request === intentRequest.current) {
                 setIsReadingIntent(false);
@@ -490,6 +511,7 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({ gameState,
 
     // Handle end conversation
     const handleEndConversation = useCallback(async () => {
+        if (attackPending.current) return;
         intentRequest.current += 1;
         intentController.current?.abort();
         intentController.current = null;
@@ -498,6 +520,7 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({ gameState,
     }, [endConversation, cancelPreparation]);
 
     const handleCancelPreparation = useCallback(() => {
+        if (attackPending.current) return;
         intentRequest.current += 1;
         intentController.current?.abort();
         intentController.current = null;
@@ -510,9 +533,9 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({ gameState,
 
     if (!conversation) return null;
 
-    const inputLocked = isInteractionLocked || isReadingIntent || !isPlayerTurn;
+    const inputLocked = isInteractionLocked || isReadingIntent || isPreparingAttack || !isPlayerTurn;
     const preparingLocally = preparationStatus !== null || isPreparingIntent;
-    const showingTurnStatus = preparingLocally || isReadingIntent;
+    const showingTurnStatus = preparingLocally || isReadingIntent || isPreparingAttack;
     const turnStatusText = preparationStatus === 'preparing-delivered'
         ? 'Preparing your local dialogue model. Your resolved attempt is recorded; no reply has been added.'
         : preparingLocally
@@ -528,7 +551,7 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({ gameState,
                 <button
                     className="conversation-close-btn"
                     onClick={handleEndConversation}
-                    disabled={isInteractionLocked && !showingTurnStatus}
+                    disabled={isPreparingAttack || (isInteractionLocked && !showingTurnStatus)}
                     title="End Conversation"
                     aria-label="End conversation"
                 >
@@ -594,8 +617,14 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({ gameState,
 
                 {showingTurnStatus && (
                     <div data-testid="reading-intent" className="conversation-message companion pending">
-                        <span className="message-text">{turnStatusText}</span>
-                        <button type="button" data-testid="cancel-dialogue-preparation" onClick={handleCancelPreparation}>Cancel</button>
+                        {isPreparingAttack ? (
+                            <span className="message-text" role="status">Preparing the battlefield…</span>
+                        ) : (
+                            <>
+                                <span className="message-text">{turnStatusText}</span>
+                                <button type="button" data-testid="cancel-dialogue-preparation" onClick={handleCancelPreparation}>Cancel</button>
+                            </>
+                        )}
                     </div>
                 )}
 
@@ -620,9 +649,9 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({ gameState,
                 is a flex ROW, so as a child this block collapsed into a narrow
                 side column and pushed the Attack button off-screen (verified
                 live). As a sibling it wraps naturally at full panel width. */}
-            {(gameState.gameEntry?.situation?.suggestedReplies ?? []).length > 0 && (
+            {!!suggestedReplies?.length && (
                 <div className="flex flex-wrap gap-1 px-4 pt-2">
-                    {(gameState.gameEntry?.situation?.suggestedReplies ?? []).map((reply, i) => (
+                    {suggestedReplies.map((reply, i) => (
                         <button
                             key={`${i}-${reply}`}
                             type="button"
@@ -728,7 +757,10 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({ gameState,
                     <button
                         type="button"
                         data-testid="opening-attack"
-                        onClick={() => void resolveAttempt({ kind: 'attack' }, '')}
+                        disabled={inputLocked}
+                        onClick={() => {
+                            if (!intentController.current) void resolveAttempt({ kind: 'attack' }, '');
+                        }}
                         className="min-h-11 w-full rounded bg-red-800 px-3 py-2 text-sm font-semibold text-red-100 hover:bg-red-700"
                     >
                         ⚔ Attack

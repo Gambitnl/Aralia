@@ -73,6 +73,8 @@ const LoadGameModal: React.FC<LoadGameModalProps> = ({ slots, onClose, onLoadSlo
   const manualSlots = slots.filter(slot => !slot.isAutoSave && !slot.isCheckpoint);
 
   const handleDeleteClick = (slot: SaveSlotSummary) => {
+    // Clear stale deletion errors before opening the modal for a new slot.
+    setDeleteError('');
     setSlotToDelete(slot);
   };
 
@@ -84,16 +86,34 @@ const LoadGameModal: React.FC<LoadGameModalProps> = ({ slots, onClose, onLoadSlo
   };
 
   const handleCancelDelete = () => {
+    // Clear any prior deletion failure when dismissing the confirmation modal.
+    setDeleteError('');
     setSlotToDelete(null);
   };
 
-  const renderSlotCard = (slot: SaveSlotSummary) => (
+  const renderSlotCard = (slot: SaveSlotSummary) => {
+    const activeSessionId = currentPlaySession()?.sessionId;
+    const isOwnSession = !!slot.sessionId && !!activeSessionId && slot.sessionId === activeSessionId;
+    return (
     <div key={slot.slotId} className="border border-gray-700 rounded-lg p-4 bg-gray-800 flex flex-col shadow-sm">
       {/* Long Chronicle names wrap within the available desktop window width.
           Keep Load and Delete distinct, with the same existing save handlers. */}
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <h3 className="break-words text-lg font-semibold text-amber-200">{slot.slotName}</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="break-words text-lg font-semibold text-amber-200">{slot.slotName}</h3>
+            {isOwnSession && (
+              // Clearly mark saves owned by this active tab vs historical/other-tab sessions.
+              <span className="rounded bg-emerald-900/60 border border-emerald-700/60 px-2 py-0.5 text-[11px] font-medium text-emerald-200">
+                This session
+              </span>
+            )}
+            {!isOwnSession && slot.sessionId && (
+              <span className="rounded bg-slate-700/70 border border-slate-600/60 px-2 py-0.5 text-[11px] font-medium text-slate-300">
+                Other session
+              </span>
+            )}
+          </div>
           <p className="text-xs text-gray-400">Saved {slot.lastSaved ? new Date(slot.lastSaved).toLocaleString() : 'unknown'}</p>
           <p className="text-xs text-gray-300">Character: {slot.characterName || 'Unknown legacy character'}</p>
           <p className="text-xs text-gray-300">Journey: {slot.journeyName || 'Legacy journey — identity not yet established'}</p>
@@ -143,7 +163,8 @@ const LoadGameModal: React.FC<LoadGameModalProps> = ({ slots, onClose, onLoadSlo
         </div>
       </div>
     </div>
-  );
+    );
+  };
 
   return (
     <WindowFrame
@@ -227,6 +248,12 @@ const LoadGameModal: React.FC<LoadGameModalProps> = ({ slots, onClose, onLoadSlo
         <p className="mt-2 text-red-300">
           This timeline will be lost to the void. This action cannot be undone.
         </p>
+        {deleteError && (
+          // Surface deletion refusals (e.g. active/peer session protection) inside the modal instead of behind it.
+          <p role="alert" className="mt-3 rounded border border-red-700/60 bg-red-950/60 px-3 py-2 text-xs text-red-200">
+            {deleteError}
+          </p>
+        )}
       </ConfirmationModal>
     </WindowFrame>
   );

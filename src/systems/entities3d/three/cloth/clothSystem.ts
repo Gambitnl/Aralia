@@ -62,6 +62,7 @@ import {
   ShaderMaterial,
   Vector2,
   Vector3,
+  Vector4,
   WebGLRenderTarget,
   type Bone,
   type SkinnedMesh,
@@ -164,6 +165,96 @@ export function setClothWind(next: Partial<ClothWind> | null): ClothWind | null 
 /** The air in force, if any. */
 export function clothWind(): ClothWind | null {
   return windConfig;
+}
+
+/** Transient wind-gust burst layered cleanly on top of `clothWind()` (Doll Poser 2.0). */
+interface WindGustBurst {
+  startedAtMs: number;
+  durationMs: number;
+  peakSpeed: number;
+  yawDeg: number;
+  pitchDeg: number;
+}
+
+let activeWindGust: WindGustBurst | null = null;
+
+/** Fires a single smooth decaying wind gust (`peakSpeed` m/s over `durationSec`)
+ * across all GPU and Jolt cloth garments without permanently altering sliders. */
+export function triggerClothWindGust(
+  peakSpeed = 14,
+  durationSec = 1.8,
+  yawDeg = 205,
+  pitchDeg = 12,
+): void {
+  activeWindGust = {
+    startedAtMs: performance.now(),
+    durationMs: Math.max(200, durationSec * 1000),
+    peakSpeed: Math.max(0, peakSpeed),
+    yawDeg,
+    pitchDeg,
+  };
+}
+
+/** Effective air velocity for this frame: blends any active Wind-Gust Burst over `clothWind()`. */
+export function resolveEffectiveClothWind(nowMs = performance.now()): ClothWind | null {
+  const base = windConfig && windConfig.speed > 0.05 ? windConfig : null;
+  if (!activeWindGust) return base;
+  const elapsedMs = nowMs - activeWindGust.startedAtMs;
+  if (elapsedMs >= activeWindGust.durationMs) {
+    activeWindGust = null;
+    return base;
+  }
+  const u = Math.max(0, elapsedMs / 1000);
+  // Crisp 0.14s ramp-up followed by exponential gust decay.
+  const env = u < 0.14 ? u / 0.14 : Math.exp(-2.3 * (u - 0.14));
+  const gustSpeed = activeWindGust.peakSpeed * env;
+  if (gustSpeed < 0.05) return base;
+  if (!base) {
+    return {
+      speed: gustSpeed,
+      yawDeg: activeWindGust.yawDeg,
+      pitchDeg: activeWindGust.pitchDeg,
+      turnDegPerSec: 0,
+      dragPerSec: 9,
+    };
+  }
+  const totalSpeed = base.speed + gustSpeed;
+  const wGust = gustSpeed / totalSpeed;
+  return {
+    speed: totalSpeed,
+    yawDeg: base.yawDeg + (activeWindGust.yawDeg - base.yawDeg) * wGust,
+    pitchDeg: base.pitchDeg + (activeWindGust.pitchDeg - base.pitchDeg) * wGust,
+    turnDegPerSec: base.turnDegPerSec,
+    dragPerSec: Math.max(base.dragPerSec, 8.5),
+  };
+}
+
+/** Direct 3D cloth grab & tug interaction handle shared by GPU Sim & Jolt WASM. */
+export interface ClothGrabState {
+  anchor: [number, number, number];
+  target: [number, number, number];
+  radius: number;
+  strength: number;
+}
+
+let activeClothGrab: ClothGrabState | null = null;
+
+/** Sets (or clears with null) the active 3D cloth-tug sphere used by Doll Poser 2.0. */
+export function setClothGrab(next: ClothGrabState | null): ClothGrabState | null {
+  activeClothGrab = next
+    ? {
+        anchor: [...next.anchor],
+        target: [...next.target],
+        radius: Math.max(0.04, next.radius),
+        strength: Math.max(0, Math.min(1, next.strength)),
+      }
+    : null;
+  return activeClothGrab;
+}
+
+/** Current active 3D cloth grab handle, or null when idle. */
+export function clothGrab(): ClothGrabState | null {
+  return activeClothGrab;
 }
 /** Over-relaxation of the averaged (Jacobi) correction. 1.5 jittered the
  * sheet into fine wrinkles in the first render; 1.2 still converges. */
@@ -402,6 +493,9 @@ export class ClothSystem {
         // still air until setClothWind is called
         uWind: { value: new Vector3() },
         uWindDrag: { value: 0 },
+        // Doll Poser 2.0 direct 3D cloth grab sphere (anchor xyz + radius w, target xyz + strength w)
+        uGrabAnchor: { value: new Vector4(0, 0, 0, 0) },
+        uGrabTarget: { value: new Vector4(0, 0, 0, 0) },
       },
       depthTest: false,
       depthWrite: false,
@@ -948,6 +1042,24 @@ export class ClothSystem {
       const steps = Math.max(1, Math.min(MAX_SUBSTEPS, Math.ceil(dt / CLOTH_SUBSTEP - 1e-6)));
       const h = Math.min(MAX_SUBSTEP_DT, dt / steps);
       this.applyWind(dt, h);
+      const grab = clothGrab();
+      if (grab && grab.radius > 0 && grab.strength > 0) {
+        (this.integrate.uniforms.uGrabAnchor.value as Vector4).set(
+          grab.anchor[0],
+          grab.anchor[1],
+          grab.anchor[2],
+          grab.radius,
+        );
+        (this.integrate.uniforms.uGrabTarget.value as Vector4).set(
+          grab.target[0],
+          grab.target[1],
+          grab.target[2],
+          grab.strength,
+        );
+      } else {
+        (this.integrate.uniforms.uGrabAnchor.value as Vector4).set(0, 0, 0, 0);
+        (this.integrate.uniforms.uGrabTarget.value as Vector4).set(0, 0, 0, 0);
+      }
       this.integrate.uniforms.uDt.value = h;
       // damping is per 1/120 s; a longer substep damps more
       this.integrate.uniforms.uDamping.value = Math.pow(DAMPING, h / CLOTH_SUBSTEP);
@@ -1083,7 +1195,7 @@ export class ClothSystem {
    * (turnDegPerSec 0) reproducible. */
   private applyWind(dt: number, h: number): void {
     const u = this.integrate.uniforms;
-    const w = windConfig;
+    const w = resolveEffectiveClothWind();
     const on = Boolean(w && w.speed > 0);
     if (!on || !w) {
       this.windYawDeg = w ? w.yawDeg : 0;

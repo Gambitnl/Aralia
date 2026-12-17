@@ -1,0 +1,154 @@
+<!doctype html>
+<!--
+  Static Workflow reference for Agora.
+  This page answers "how does the machine work", not "what is happening now" —
+  the Board, Environments and Decisions pages answer that. Everything it shows
+  comes from workflow-data.mjs, so the page never invents a step that the data
+  and the tests do not already describe.
+
+  Deliberate choice: the toolbar filters DIM steps instead of deleting them.
+  A hidden step would also hide the connectors running through it, and a truth
+  map with holes in it is worse than a dimmed one.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Workflow | Agora</title>
+  <style>
+    /* Same dark palette as environments.html / decisions.html so the dashboard
+       reads as one product. --amber marks honor-system steps here, not warnings. */
+    :root { color-scheme:dark; --bg:#0e1117; --surface:#161b22; --border:#3a4456; --text:#e6edf3; --dim:#9aa7b4; --accent:#58a6ff; --amber:#efbc54; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font:14px/1.55 system-ui,sans-serif; }
+    a { color:var(--accent); overflow-wrap:anywhere; }
+    button, input, select { font:inherit; color:inherit; background:var(--surface); border:1px solid var(--border); border-radius:6px; padding:8px 12px; }
+    button, select { cursor:pointer; }
+    :focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+    header { padding:16px 24px; border-bottom:1px solid var(--border); display:flex; align-items:center; gap:28px; flex-wrap:wrap; }
+    .brand { color:var(--text); font-size:20px; font-weight:700; text-decoration:none; }
+    nav { display:flex; gap:20px; flex-wrap:wrap; }
+    nav a { text-decoration:none; }
+    nav [aria-current] { border-bottom:2px solid var(--accent); color:var(--text); }
+    main { max-width:1600px; margin:auto; padding:24px; }
+    h1 { font-size:24px; margin:0; } h2 { font-size:18px; margin:0; } h3 { font-size:14px; margin:0 0 8px; }
+    p { margin:8px 0; } .dim, .meta { color:var(--dim); } .meta { font-size:12px; }
+    .heading { display:flex; align-items:baseline; gap:16px; flex-wrap:wrap; }
+    .toolbar { display:flex; align-items:end; gap:16px; flex-wrap:wrap; margin:20px 0 0; padding-bottom:16px; border-bottom:1px solid var(--border); }
+    .views { display:flex; gap:4px; }
+    .views button { border-radius:6px; }
+    .views button[aria-pressed="true"] { border-color:var(--accent); background:#1b2c3e; }
+    label { display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--dim); }
+    #live-status { margin:14px 0 0; }
+    /* Diagram workspace + inspector: the inspector is sticky because a reader
+       compares a clicked step against its command without losing the diagram. */
+    .workspace { display:grid; grid-template-columns:minmax(0,1fr) minmax(300px,400px); gap:24px; margin-top:20px; align-items:start; }
+    #diagram { min-width:0; }
+    #inspector { position:sticky; top:16px; border:1px solid var(--border); border-radius:8px; background:var(--surface); padding:16px; }
+    .lanes { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); margin-top:16px; }
+    /* Ecosystem must be read side by side: five surfaces in one row, or the
+       auto-fit default would wrap them into an arbitrary 2x3 block. */
+    .lanes[data-layout="side-by-side"] { grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); }
+    @media (min-width:1180px) { .lanes[data-layout="side-by-side"] { grid-template-columns:repeat(5,minmax(0,1fr)); } }
+    /* Five columns are narrow by construction, so the prose tightens rather than
+       wrapping one word per line. */
+    .lanes[data-layout="side-by-side"] .owns,
+    .lanes[data-layout="side-by-side"] .projection { font-size:12px; line-height:1.45; }
+    .lane { border:1px solid var(--border); border-radius:8px; background:var(--surface); padding:14px; min-width:0; }
+    .lane h3 { display:flex; justify-content:space-between; gap:8px; }
+    .lane .meta { margin:0 0 12px; }
+    .owns { border-left:3px solid var(--accent); padding:2px 0 2px 10px; margin:0 0 8px; }
+    .projection { border-left:3px solid var(--border); padding:2px 0 2px 10px; margin:0 0 12px; color:var(--dim); }
+    /* Nodes are real <button>s: keyboard focus, Enter and Space work without JS. */
+    .node { display:block; width:100%; text-align:left; border-left-width:4px; margin:0; }
+    .node[data-enforcement="enforced"] { border-left-color:var(--accent); }
+    .node[data-enforcement="advisory"] { border-left-color:var(--amber); }
+    .node[aria-pressed="true"] { border-color:var(--accent); border-left-color:var(--accent); background:#17263a; }
+    .node strong { display:block; overflow-wrap:anywhere; }
+    .node .meta { display:block; }
+    /* Dimming keeps the connector chain readable while filtering. */
+    .node[data-dimmed="true"] { opacity:.3; }
+    .connector { display:flex; align-items:center; gap:8px; color:var(--dim); font-size:12px; padding:6px 0 6px 10px; }
+    .connector::before { content:"\2193"; font-size:14px; }
+    .states { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:16px; }
+    .state { border:1px solid var(--border); border-radius:999px; padding:4px 10px; font-size:12px; }
+    .state[data-kind="exit"] { border-style:dashed; color:var(--amber); }
+    .state-arrow { color:var(--dim); }
+    .edges { border-top:1px solid var(--border); margin-top:20px; padding-top:14px; }
+    .edge { font-size:12px; color:var(--dim); padding:3px 0; overflow-wrap:anywhere; }
+    .badge { font-size:12px; padding:3px 7px; border:1px solid var(--border); border-radius:5px; white-space:nowrap; }
+    .badge[data-enforcement="enforced"] { border-color:var(--accent); color:var(--accent); }
+    .badge[data-enforcement="advisory"] { border-color:var(--amber); color:var(--amber); }
+    .command { display:flex; gap:8px; align-items:start; margin:10px 0; }
+    .command code { flex:1; background:var(--bg); border:1px solid var(--border); border-radius:6px; padding:8px; font-size:12px; overflow-wrap:anywhere; }
+    .command button { padding:6px 10px; font-size:12px; white-space:nowrap; }
+    dl { display:grid; grid-template-columns:96px minmax(0,1fr); gap:4px 12px; margin:10px 0; }
+    dt { color:var(--dim); font-size:12px; } dd { margin:0; overflow-wrap:anywhere; font-size:13px; }
+    .gotcha { border-left:3px solid var(--amber); padding:10px 12px; background:var(--bg); border-radius:0 6px 6px 0; margin:12px 0; }
+    .empty { color:var(--dim); }
+    /* Hidden clocks get a permanent strip: every one of them can take work away. */
+    #timers { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr)); border-top:1px solid var(--border); margin-top:28px; padding-top:16px; }
+    #timers h2 { grid-column:1/-1; font-size:14px; color:var(--dim); }
+    .timer { border:1px solid var(--border); border-radius:8px; background:var(--surface); padding:12px; }
+    .timer strong { display:block; font-size:13px; } .timer p { margin:6px 0 0; font-size:12px; color:var(--dim); }
+    @media (max-width:960px) {
+      main, header { padding:16px; }
+      .workspace { grid-template-columns:minmax(0,1fr); }
+      #inspector { position:static; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <a class="brand" href="/">Agora</a>
+    <nav aria-label="Dashboard views">
+      <a href="/">Board</a>
+      <a href="/dashboard/environments.html">Environments</a>
+      <a href="/dashboard/decisions.html">Decisions</a>
+      <a href="/dashboard/workflow.html" aria-current="page">Workflow</a>
+      <a href="/dashboard/wildkin.html">Wildkin</a>
+    </nav>
+  </header>
+  <main>
+    <div class="heading"><h1>Workflow</h1><span class="dim" id="view-title">Ecosystem &amp; Truth Map</span></div>
+
+    <!-- Toolbar: view tabs first (they change WHAT is drawn), then the two
+         filters (they change what is emphasised inside the same diagram). -->
+    <div class="toolbar">
+      <div class="views" role="group" aria-label="Workflow views">
+        <button type="button" data-view="ecosystem" aria-pressed="true">Ecosystem</button>
+        <button type="button" data-view="lifecycle" aria-pressed="false">Lifecycle</button>
+        <button type="button" data-view="decisions" aria-pressed="false">Decisions</button>
+      </div>
+      <label>Role
+        <select id="role-filter">
+          <option value="all" selected>All roles</option>
+          <option value="human">Human (owner)</option>
+          <option value="planner">Planner</option>
+          <option value="worker">Worker agent</option>
+          <option value="orchestrator">Orchestrator</option>
+        </select>
+      </label>
+      <label>Enforcement
+        <select id="enforcement-filter">
+          <option value="all" selected>All</option>
+          <option value="enforced">Daemon-enforced</option>
+          <option value="advisory">Honor-system</option>
+        </select>
+      </label>
+    </div>
+
+    <!-- The honest state of this page. Part 2 replaces this line with real badges. -->
+    <p id="live-status" role="status">Static reference mode — live overlay wires in next task</p>
+
+    <div class="workspace">
+      <section id="diagram" aria-label="Workflow diagram"></section>
+      <aside id="inspector" aria-label="Node inspector" aria-live="polite"></aside>
+    </div>
+
+    <footer id="timers" aria-label="Hidden clocks and TTLs"></footer>
+  </main>
+  <script type="module" src="/dashboard/workflow.mjs"></script>
+  <noscript><p class="empty">This page renders the workflow map from a static module, so it needs JavaScript. The data itself is readable in tools/agora/dashboard/workflow-data.mjs.</p></noscript>
+</body>
+</html>

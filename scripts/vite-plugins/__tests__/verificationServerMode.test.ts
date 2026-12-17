@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   isVerificationNoWatchServer,
   selectMainAppWatchOptions,
+  selectVerificationCacheDir,
   VERIFICATION_NO_WATCH_MODE,
 } from '../verificationServerMode';
 
@@ -57,4 +58,13 @@ describe('normal Vite development mode', () => {
     expect(isVerificationNoWatchServer(selection)).toBe(false);
     expect(selectMainAppWatchOptions(selection, normalWatchOptions)).toBe(normalWatchOptions);
   });
+});
+
+it('isolates each no-watch optimizer cache while retaining normal defaults', () => {
+  const verification = { command: 'serve' as const, mode: VERIFICATION_NO_WATCH_MODE };
+  const first = selectVerificationCacheDir(verification);
+  expect(first).toMatch(/^\.agent\/cache\/vite-verification\/[a-f0-9-]+$/);
+  expect(selectVerificationCacheDir(verification)).not.toBe(first);
+  expect(selectVerificationCacheDir({ command: 'serve', mode: 'development' })).toBeUndefined();
+  expect(selectVerificationCacheDir({ command: 'build', mode: VERIFICATION_NO_WATCH_MODE })).toBeUndefined();
 });

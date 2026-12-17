@@ -163,4 +163,32 @@ describe('createGroundWorkerChunkLoader', () => {
     port1.close();
     port2.close();
   });
+
+  it('rejects a single failed chunk response without deadlocking subsequent loads', async () => {
+    class ErrorOnceWorker extends FakeWorker {
+      failedFirst = false;
+      postMessage(msg: { type: string; id?: number; resolution?: number }) {
+        if (msg.type === 'init') {
+          this.ground = fakeGround();
+          this.inits++;
+          return;
+        }
+        if (msg.type === 'load' && this.ground) {
+          if (!this.failedFirst) {
+            this.failedFirst = true;
+            queueMicrotask(() => this.onmessage?.({ data: { id: msg.id, error: 'boom' } }));
+          } else {
+            queueMicrotask(() => this.onmessage?.({ data: { id: msg.id, bundle: markerBundle(msg.resolution!) } }));
+          }
+        }
+      }
+    }
+    const fw = new ErrorOnceWorker();
+    const loader = createGroundWorkerChunkLoader(fakeGround(), 4, () => fw as unknown as Worker);
+    await expect(loader(0, 0)).rejects.toThrow('boom');
+    const next = await loader(1, 0);
+    expect(next.terrain.positions.length).toBe(4);
+    expect(fw.inits).toBe(1); // same worker stayed alive without crashing
+    loader.dispose();
+  });
 });

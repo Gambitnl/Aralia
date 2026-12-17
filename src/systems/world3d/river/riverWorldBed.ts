@@ -24,6 +24,24 @@
  * message and never touches the ground world itself.
  */
 
+// @dependencies-start
+/**
+ * ARCHITECTURAL ADVISORY:
+ * SHARED UTILITY: Multiple systems rely on these exports.
+ *
+ * Last Sync: 13/12/2026, 18:28:44
+ * Dependents: components/World3D/gpu/riverFootprintCut.ts, components/World3D/water/riverLiveClient.ts, components/World3D/water/riverWorldSite.ts, systems/world3d/river/riverFloodGrid.ts, systems/world3d/river/riverLive.ts, systems/world3d/river/riverReach.ts, systems/world3d/river/riverWorker.ts, systems/world3d/river/riverWorldJoin.ts
+ * Imports: 1 files
+ *
+ * MULTI-AGENT SAFETY:
+ * If you modify exports/imports, re-run the sync tool to update this header:
+ * > npx tsx misc/dev_hub/codebase-visualizer/server/index.ts --sync [this-file-path]
+ * See misc/dev_hub/codebase-visualizer/VISUALIZER_README.md for more info.
+ */
+// @dependencies-end
+
+import { carryFlood } from './riverFloodGrid';
+
 /** A lattice of terrain vertex heights, world axes. Vertex (i, j) is at (x0 + i step, z0 + j step). */
 export interface WorldTerrainLattice {
   x0: number;
@@ -46,6 +64,8 @@ export interface RiverWorldFrame {
 
 /** Everything the flow worker needs to build the reach on the world's bed. */
 export interface RiverWorldBedInit {
+  /** Live flood extents are chosen by the world and shared with its worker. */
+  grid?: RiverWorldCarry['grid'];
   frame: RiverWorldFrame;
   lattice: WorldTerrainLattice;
   /** The course's control points, river-local m, upstream first (a Catmull-Rom curve runs through them). */
@@ -138,9 +158,8 @@ export function corridorCenterAt(course: ReadonlyArray<readonly [number, number]
     const [ax, az] = course[i];
     const [bx, bz] = course[i + 1];
     if ((x - ax) * (x - bx) <= 0 && ax !== bx) return az + ((x - ax) / (bx - ax)) * (bz - az);
-    for (const [px, pz] of [course[i], course[i + 1]]) {
-      if (Math.abs(px - x) < bestD) { bestD = Math.abs(px - x); best = pz; }
-    }
+    if (Math.abs(ax - x) < bestD) { bestD = Math.abs(ax - x); best = az; }
+    if (Math.abs(bx - x) < bestD) { bestD = Math.abs(bx - x); best = bz; }
   }
   return best;
 }
@@ -272,19 +291,36 @@ export function latticeHeightAt(l: WorldTerrainLattice, xw: number, zw: number):
     : h11 + (h01 - h11) * (1 - fx) + (h10 - h11) * (1 - fz);
 }
 
+// Every row reads exactly the same stations. Cache only the fixed centre
+// line of the grid, never heights (ground edits must remain live).
+const gridCenters = new WeakMap<RiverWorldBedInit['course'], { grid: RiverWorldCarry['grid']; centers: Float64Array }>();
+
+function bedCenter(course: RiverWorldBedInit['course'], grid: RiverWorldBedInit['grid'], x: number) {
+  if (!grid) return corridorCenterAt(course, x);
+  const i = (x - grid.x0) / grid.dx - .5;
+  if (!Number.isInteger(i) || i < 0 || i >= grid.nx) return corridorCenterAt(course, x);
+  let row = gridCenters.get(course);
+  if (!row || row.grid !== grid) {
+    row = { grid, centers: Float64Array.from({ length: grid.nx }, (_, k) =>
+      corridorCenterAt(course, grid.x0 + (k + .5) * grid.dx)) };
+    gridCenters.set(course, row);
+  }
+  return row.centers[i];
+}
+
 /**
  * The world bed's height at a river-local point, river-local m (the datum
  * taken off): the drawn lattice, or inside the corridor the fine ground (see
  * RiverBedCorridor), when the bed carries both.
  */
 export function worldBedHeightLocal(
-  bed: Pick<RiverWorldBedInit, 'frame' | 'lattice'> & Partial<Pick<RiverWorldBedInit, 'fine' | 'corridor' | 'course'>>,
+  bed: Pick<RiverWorldBedInit, 'frame' | 'lattice'> & Partial<Pick<RiverWorldBedInit, 'fine' | 'corridor' | 'course' | 'grid'>>,
   xl: number, zl: number,
 ): number {
   const [xw, zw] = riverLocalToWorld(bed.frame, xl, zl);
   const coarse = latticeHeightAt(bed.lattice, xw, zw);
   if (bed.fine && bed.corridor && bed.course) {
-    const w = fineGroundWeight(bed.corridor, Math.abs(zl - corridorCenterAt(bed.course, xl)));
+    const w = fineGroundWeight(bed.corridor, Math.abs(zl - bedCenter(bed.course, bed.grid, xl)));
     if (w > 0) {
       const fine = fineGroundAt(bed.fine, xw, zw);
       if (fine !== null) return coarse + (fine - coarse) * w - bed.frame.datum;
@@ -449,6 +485,11 @@ export function carryRiverWater(
   out: { h: Float64Array; u: Float64Array; v: Float64Array },
 ): number {
   const og = carry.grid;
+  if (grid.dx > og.dx) {
+    if (frame.x !== carry.frame.x || frame.z !== carry.frame.z || frame.yaw !== carry.frame.yaw || frame.datum !== carry.frame.datum)
+      throw Error('A flood must expand in its original frame.');
+    return carryFlood(carry, grid, bed, out);
+  }
   // old-local direction -> world (turn by the old yaw) -> new-local (turn back by the new yaw).
   const turn = carry.frame.yaw - frame.yaw;
   const ct = Math.cos(turn);

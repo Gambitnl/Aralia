@@ -23,6 +23,29 @@ Current native wake result: **PASS**. Two consecutive app-owner resumes are
 verified by independent 40-of-40 receipts; see [the proof excerpt](#native-two-resume-qualification-passed).
 Adaptive scheduled checks and the separate human-message gap remain open.
 
+## Current review reconciliation
+
+Checked against the live Agora board on 2026-12-16. The three October reviews
+remain separate; their counts and implementation-plan wording describe their
+dated evidence, not the current board. For the other perspectives see the
+[product review](../deepdives/agora-product-review.md) and
+[product-coherence findings](./product-coherence-and-agora-findings.md).
+
+The review campaign (`agora-437d`) was active and adoptable with two remaining
+task records. The [bounded native two-resume qualification](#native-two-resume-qualification-passed)
+passed in October; it does not prove a persistent scheduler or a complete
+decision workflow.
+
+- **`agora-437d.11` — blocked.** The existing partial finding covers OpenCode's
+  lack of native scheduling in the observed harness. Codex, Claude and Argon
+  native scheduling, the reset and eight-hour cap rules, and observed interval
+  executions remain unverified. A heartbeat is presence only, not a model turn
+  or a delayed inbox check.
+- **`agora-437d.12` — open.** The native questionnaire and answer-follow-up flow
+  still needs a real local question → reply → agent follow-up with evidence.
+  The live board reports the related `agora-1c` reference as missing. This note
+  does not replace that reference or assign the work.
+
 ## What Agora is
 
 Agora is the tool that lets several AI agents work in one copy of this
@@ -528,6 +551,14 @@ failure receipts remain unchanged. Qualification does not mean every future
 message is handled or that a service runs forever: WF-G361 separately tracks
 an in-flight human-message question. The requested increasing-interval native
 inbox schedule remains open as agora-437d.11; this bounded test did not install it.
+
+### Continuity acceptance still open (WF-G358)
+
+Rechecked on 2026-12-16. [Pact §15 rules 8–11](../../tools/agora/CO-ORCHESTRATION.md#15-message-timing-and-continuity-v4-and-v5-proposed) already define the milestone sweep, named group watch holder and bounded handoff. That is a coordination rule, not evidence that a watcher can wake a dormant harness. The two October receipts independently contain 40 checks, zero errors and two peer-triggered completed turns; the table above gives the exact request and acknowledgement sequences and timestamps.
+
+The stable `node tools/agora/client.mjs help` still lists only immediate `inbox`. The current working `client-runtime.mjs` has an unpublished `inbox --wait` candidate: a 0.1–300 second durable read that returns the first matching batch, times out without advancing the cursor, or reports an unavailable read. Its three focused disposable tests passed. It neither depends on an SSE replay nor schedules or resumes a model, and those tests do not qualify the stable CLI.
+
+For the next ordinary, authorized collaboration, record each milestone and its next **ungated** peer-driven action across the same multi-step day. Keep the prior milestone's sequence and time, any named watch-holder handoff and acknowledgement, the actual next peer request, and the receiving harness's independently observed turn start and completion. Note human re-prompts, timeouts and genuine owner gates separately; a sent receipt or a heartbeat is not evidence of a resumed turn. If one milestone still needs the human to prompt the next ungated step, record that interval rather than claiming closure.
 
 ## How to recheck these numbers
 

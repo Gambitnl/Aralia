@@ -17,8 +17,9 @@ import { ItemEffect, ItemRarity } from '../../types';
  *    intent were quietly rewritten before the missing channel lands. The
  *    assertions below record what is being preserved and why.
  *
- * These are data assertions on purpose. CRAFTED_ITEMS has no importer yet
- * (GG-220), so a behavioral test would have nothing to drive.
+ * These are data assertions on purpose. ALL_ITEMS registers only the
+ * collision-free CRAFTED_ITEMS ids (GG-220), so the registry shape stays pinned
+ * here while the remaining catalog reconciliation and cost balance stay open.
  */
 
 /** Narrows away the legacy `string` member of ItemEffect for assertions. */

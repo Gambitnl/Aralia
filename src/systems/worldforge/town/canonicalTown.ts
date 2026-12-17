@@ -30,9 +30,9 @@
  * ARCHITECTURAL ADVISORY:
  * CRITICAL CORE SYSTEM: Changes here ripple across the entire city.
  *
- * Last Sync: 09/11/2026, 17:11:05
+ * Last Sync: 13/12/2026, 14:00:09
  * Dependents: components/DesignPreview/steps/PreviewTown3D.tsx, components/MapPane.tsx, devtools/buildingIdentityLab/buildingIdentityLabModel.ts, hooks/useTownCrierAnnouncements.ts, state/reducers/townReducer.ts, systems/gameplay/lodging.ts, systems/religion/worldforgeTemple.ts, systems/social/npcInstitutionStatements.ts, systems/travel/npcLocalDirections.ts, systems/world3d/freshHouseholdWorld.ts, systems/worldforge/bridge/groundChunkLoader.ts, systems/worldforge/bridge/legacySubmapBridge.ts, systems/worldforge/leaf3d/atlasGroundRestore.ts, systems/worldforge/leaf3d/atlasSurveyArtifacts.ts, systems/worldforge/town/prepareHistoricalTownLoad.ts, systems/worldforge/town/preparedHouseholdTown.ts, systems/worldforge/town/townBuildingVisit.ts, systems/worldforge/town/townMapPosition.ts, systems/worldforge/townsim/buildingHistoryCompaction.ts, systems/worldforge/townsim/registerBurgMerchants.ts, systems/worldforge/townsim/townSimRegistration.ts
- * Imports: 19 files
+ * Imports: 20 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -41,6 +41,7 @@
  */
 // @dependencies-end
 
+import { connectVillageBanks } from './bankConnection';
 import {readObservedTownSourceSync} from './observedTownSource';
 import {generateTownPlan as generateTownLayoutV1} from './townLayoutV1';
 import { planRuralHomesteads } from './ruralHomesteads';
@@ -255,8 +256,13 @@ export function getCanonicalTownPlan(
   // Version the physical wall change without rerolling plots or founding
   // households. Retained observations are read before this recipe selection.
   if (revision === JOINED_WALL_TOWN_LAYOUT_REVISION) plan.walls.runPolicy = 'closed-seam-v2';
-  perBurg.set(key, plan);
-  return plan;
+  // GG-704. Run before adaptation and capture, only on fresh layouts.
+  // Retrofitting a retained town would invalidate its residents' ground signature.
+  const connected = revision === CURRENT_TOWN_LAYOUT_REVISION || revision === JOINED_WALL_TOWN_LAYOUT_REVISION
+    ? connectVillageBanks(plan, course.lines, course.widthCanon, townSpanFtForBurg(atlas, burgId) / CANON_TOWN_SPAN)
+    : plan;
+  perBurg.set(key, connected);
+  return connected;
 }
 
 /**

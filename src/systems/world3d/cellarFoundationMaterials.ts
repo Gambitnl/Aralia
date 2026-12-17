@@ -55,7 +55,7 @@ export function prepareCellarFoundationMaterials(input: LinedCellarVolumeInput &
   if (!cut.ok) return cut;
   const base = cut.candidate, { volume: earth, cellM: step, originM } = base;
   const n = earth.cells, ny = earth.cellsY, building = input.prospectiveBuilding ?? input.world.buildings.find(b => b.id === input.buildingId)!;
-  const datum = groundSurfaceYM(input.world, building.xM, building.zM);
+  const datum = (building.waterfront?.baseY ?? groundSurfaceYM(input.world, building.xM, building.zM));
   const frame = { ...siteOrientationFromQuad(building.cornersM), groupX: building.xM, groupZ: building.zM, surfaceY: datum };
   const floors = building.parts.filter(p => p.cellarRole === 'floor');
   const floorTopM = Math.min(...floors.map(p => datum + (p.baseY ?? 0) + p.h));

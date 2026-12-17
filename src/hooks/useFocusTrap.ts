@@ -56,6 +56,7 @@ export const useFocusTrap = <T extends HTMLElement>(
 
   // Activate / deactivate trap when isOpen changes.
   useEffect(() => {
+    let retryFocusFrame: number | undefined;
     if (isOpen) {
       // Store currently focused element for later restoration.
       previousFocusRef.current = document.activeElement as HTMLElement;
@@ -66,10 +67,18 @@ export const useFocusTrap = <T extends HTMLElement>(
           'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
         );
 
-        if (focusableElements.length > 0) {
-          (focusableElements[0] as HTMLElement).focus();
-        } else {
-          containerRef.current.focus();
+        const container = containerRef.current;
+        const initialFocus = (focusableElements[0] as HTMLElement | undefined) ?? container;
+        initialFocus.focus();
+        if (container.getAttribute('aria-modal') === 'true') {
+          // A pointer-opened portal can lose the immediate focus to the opener
+          // when the browser finishes the click. Retry once without stealing
+          // focus from another dialog a caller may have opened in the meantime.
+          retryFocusFrame = requestAnimationFrame(() => {
+            const active = document.activeElement;
+            if (container.isConnected && containerRef.current === container
+              && (active === previousFocusRef.current || active === document.body)) initialFocus.focus();
+          });
         }
       }
     } else {
@@ -79,6 +88,7 @@ export const useFocusTrap = <T extends HTMLElement>(
 
     // Cleanup: restore focus on unmount while trap was still active.
     return () => {
+      if (retryFocusFrame !== undefined) cancelAnimationFrame(retryFocusFrame);
       if (isOpen) {
         restoreFocus();
       }
@@ -87,7 +97,7 @@ export const useFocusTrap = <T extends HTMLElement>(
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!isOpen || !containerRef.current) return;
+      if (e.defaultPrevented || !isOpen || !containerRef.current) return;
 
       if (e.key === 'Escape') {
         if (onClose) {
@@ -109,6 +119,16 @@ export const useFocusTrap = <T extends HTMLElement>(
 
         const firstElement = focusableElements[0] as HTMLElement;
         const lastElement = focusableElements[focusableElements.length - 1] as HTMLElement;
+
+        const container = containerRef.current;
+        if (container.getAttribute('aria-modal') === 'true' && !container.contains(document.activeElement)) {
+          const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+          if (dialogs[dialogs.length - 1] === container) {
+            (e.shiftKey ? lastElement : firstElement).focus();
+            e.preventDefault();
+          }
+          return;
+        }
 
         if (e.shiftKey) {
           if (document.activeElement === firstElement) {

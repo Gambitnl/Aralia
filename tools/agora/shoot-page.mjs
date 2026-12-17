@@ -6,6 +6,7 @@
 //   node tools/agora/shoot-page.mjs <url> <out.png> [--full] [--eval "<js>"] [--wait ms]
 //
 //   --eval runs a JS snippet after load (e.g. click a toggle) before capture.
+//   --width/--height set the viewport (default 1600x1000); use them for narrow-pane checks.
 //   --full captures the full page height instead of the viewport.
 import { chromium } from 'playwright';
 
@@ -19,6 +20,10 @@ const evalIdx = process.argv.indexOf('--eval');
 const snippet = evalIdx >= 0 ? process.argv[evalIdx + 1] : null;
 const waitIdx = process.argv.indexOf('--wait');
 const waitMs = waitIdx >= 0 ? Number(process.argv[waitIdx + 1]) : 800;
+const widthIdx = process.argv.indexOf('--width');
+const heightIdx = process.argv.indexOf('--height');
+const viewportWidth = widthIdx >= 0 ? Number(process.argv[widthIdx + 1]) : 1600;
+const viewportHeight = heightIdx >= 0 ? Number(process.argv[heightIdx + 1]) : 1000;
 
 // WF-G45: guaranteed teardown. A throw (goto/eval/screenshot) or a graceful
 // SIGINT/SIGTERM must still close the browser, or it orphans and wedges the box
@@ -37,7 +42,7 @@ try {
     chromiumSandbox: true,
     headless: true,
   });
-  const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+  const page = await browser.newPage({ viewport: { width: viewportWidth, height: viewportHeight } });
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
   await page.waitForTimeout(waitMs);
   if (snippet) {

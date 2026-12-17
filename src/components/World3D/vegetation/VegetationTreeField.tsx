@@ -1,11 +1,25 @@
+/**
+ * @file VegetationTreeField.tsx
+ * @description Batch trees across chunks by species, variant and shadow tier.
+ *
+ * Replaces the per-chunk `VegetationTrees` layer. That layer rendered one
+ * instanced mesh per (species, variant) per chunk, so a live frame at burg
+ * Hajdured drew 2,340 trees through 379 instanced meshes — 379 of the scene's
+ * 571 draw calls, averaging 6 trees each. Keep those cross-chunk batches,
+ * subdividing only large non-casters for independent camera culling.
+ *
+ * Positions arrive in world/scene space from `buildTreeBatches`, so this
+ * component sits at the scene root rather than inside a per-chunk group.
+ */
+
 // @dependencies-start
 /**
  * ARCHITECTURAL ADVISORY:
  * LOCAL HELPER: This file has a small, manageable dependency footprint.
  *
- * Last Sync: 04/08/2026, 01:54:03
+ * Last Sync: 13/12/2026, 13:59:25
  * Dependents: components/World3D/World3DScene.tsx
- * Imports: 3 files
+ * Imports: 8 files
  *
  * MULTI-AGENT SAFETY:
  * If you modify exports/imports, re-run the sync tool to update this header:
@@ -14,21 +28,8 @@
  */
 // @dependencies-end
 
-/**
- * @file VegetationTreeField.tsx
- * @description Every loaded chunk's trees, drawn as ONE instanced mesh per
- * (species, variant, shadow tier) for the whole field.
- *
- * Replaces the per-chunk `VegetationTrees` layer. That layer rendered one
- * instanced mesh per (species, variant) per chunk, so a live frame at burg
- * Hajdured drew 2,340 trees through 379 instanced meshes — 379 of the scene's
- * 571 draw calls, averaging 6 trees each. Batching across chunks caps the count
- * at 24 no matter how many chunks are streamed in.
- *
- * Positions arrive in world/scene space from `buildTreeBatches`, so this
- * component sits at the scene root rather than inside a per-chunk group.
- */
-import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import type {
   TreeGeometryData,
@@ -36,8 +37,12 @@ import type {
 } from '@/systems/worldforge/vegetation/treeMeshGenerator';
 import { generateEzTreeVariantSet } from '@/systems/worldforge/vegetation/ezTreeMeshSource';
 import { grownTreeGeometry } from '@/systems/worldforge/vegetation/grownTreeVariants';
+import { getProcTreeAsset, procTreeHeightM } from '@/systems/worldforge/vegetation/procThreeTreeAssetSource';
+import { resolveProcTreeSpec } from '@/systems/worldforge/vegetation/procThreeTreeCatalog';
+import { getProcAssetMaterials } from '../gpu/procVegetationMaterials';
 import { isWebGpuWorldEnabled } from '../webgpuWorldFlag';
 import { makeTreeTintNodeMaterial } from '../gpu/treeTintNode';
+import { createTreeGrove, treeDrawGroups, updateTreeDrawMesh } from './treeDrawGroups';
 import {
   buildGrownTreeBatches,
   buildTreeBatches,
@@ -47,10 +52,46 @@ import {
   type TreeBatch,
   type TreeBatchInput,
 } from '@/systems/worldforge/vegetation/treeBatching';
+import {
+  treeScreenLodMask,
+  treeScreenLodPlan,
+  type TreeScreenLodPlan,
+} from '@/systems/worldforge/vegetation/treeScreenLod';
 
 /** Fixed generation seed: tree SHAPES are a global art asset set; per-world
  * variety comes from which variants land where (position-hashed) + palette. */
 const TREE_SET_SEED = 1337;
+
+/**
+ * How far the camera must travel before the screen-height mask is rebuilt, in
+ * scene metres. A 64 m step moves a tree's projected height by about 16% at the
+ * 400 m floor, which is under a pixel at the size the floor drops; rebuilding
+ * per frame would cost more than it saves, and this field has no per-frame
+ * buffer path at all.
+ */
+const TREE_LOD_RECOMPUTE_M = 64;
+
+/** Screen-height LOD plans by triangle count. A world has a handful of shapes. */
+const TREE_LOD_PLANS = new Map<number, TreeScreenLodPlan>();
+
+/** Trees a set of masks cut, for the dev readout below. */
+function hiddenInMasks(masks: readonly Uint8Array[]): number {
+  let hidden = 0;
+  for (const mask of masks) {
+    for (let i = 0; i < mask.length; i++) if (mask[i] === 0) hidden++;
+  }
+  return hidden;
+}
+
+function treeLodPlanFor(triangles: number): TreeScreenLodPlan {
+  const key = Math.round(triangles);
+  let plan = TREE_LOD_PLANS.get(key);
+  if (!plan) {
+    plan = treeScreenLodPlan(key);
+    TREE_LOD_PLANS.set(key, plan);
+  }
+  return plan;
+}
 
 /**
  * Which tree source draws the world.
@@ -63,9 +104,16 @@ const TREE_SET_SEED = 1337;
  * Read ONCE at module load. Switching source mid-session would rebuild every
  * geometry and every batch, and the flag exists to compare sessions.
  */
-const PRESET_TREES =
+const TREE_SOURCE_PARAM =
   typeof window !== 'undefined'
-  && new URLSearchParams(window.location.search).get('trees') === 'preset';
+    ? new URLSearchParams(window.location.search).get('trees')
+    : null;
+const TREE_SOURCE: 'proc' | 'grown' | 'preset' =
+  TREE_SOURCE_PARAM === 'preset'
+    ? 'preset'
+    : TREE_SOURCE_PARAM === 'grown'
+      ? 'grown'
+      : 'proc';
 
 let sharedGeometries: Map<string, THREE.BufferGeometry> | null = null;
 const grownGeometries = new Map<string, THREE.BufferGeometry>();
@@ -194,59 +242,72 @@ const TREE_DRAW_MATERIAL: THREE.Material = isWebGpuWorldEnabled()
  * that picks the geometry (species on the preset path, biome on the grown one). */
 type InstancedBatch = Omit<TreeBatch, 'species'>;
 
-const TreeBatchMesh: React.FC<{
+interface TreeBatchProps {
   batch: InstancedBatch;
   geometry: THREE.BufferGeometry;
+  material?: THREE.Material;
   name: string;
-}> = ({ batch, geometry, name }) => {
+  /** 1 draws a tree, 0 skips it. Null or absent draws the whole batch. */
+  mask?: Uint8Array | null;
+}
+
+const TreeBatchMesh: React.FC<TreeBatchProps> = ({ batch, geometry, material, name, mask }) => {
+  // Partition once from the source trees. Moving the camera changes
+  // membership within each grove, never the identity of its GPU buffers.
+  const groups = useMemo(() => treeDrawGroups(batch), [batch]);
+  const drawMaterial = material ?? TREE_DRAW_MATERIAL;
+  // Shadow passes need Three's built-in instance transform. Distant
+  // groups on WebGPU can share a single attribute-based shader instead.
+  const Draw = TREE_DRAW_MATERIAL !== TREE_MATERIAL && !batch.castShadow
+    ? TreeGroveMesh : TreeDrawMesh;
+  return groups.map((indices, group) => (
+    <Draw
+      key={`${group}:${batch.color ? 'tinted' : 'plain'}`}
+      mask={mask}
+      batch={batch}
+      geometry={geometry}
+      material={drawMaterial}
+      name={indices ? `${name}:group${group}` : name}
+      indices={indices}
+    />
+  ));
+};
+
+type TreeGroupProps = TreeBatchProps & { indices: number[] | null };
+
+const TreeGroveMesh: React.FC<TreeGroupProps> = ({ batch, geometry, material, name, indices, mask }) => {
+  const capacity = indices?.length ?? batch.count;
+  const drawMaterial = material ?? TREE_DRAW_MATERIAL;
+  const grove = useMemo(() => createTreeGrove(geometry, drawMaterial, capacity), [geometry, drawMaterial, capacity]);
+  useLayoutEffect(() => {
+    grove.update(batch, indices, mask);
+  }, [grove, batch, indices, mask]);
+  useEffect(() => () => grove.dispose(), [grove]);
+  return <primitive object={grove.mesh} name={name} />;
+};
+
+const TreeDrawMesh: React.FC<TreeGroupProps> = ({
+  batch, geometry, material, name, indices, mask,
+}) => {
   const ref = useRef<THREE.InstancedMesh>(null);
+  const capacity = indices?.length ?? batch.count;
+  const drawMaterial = material ?? TREE_DRAW_MATERIAL;
 
   // A LAYOUT effect (ADR 0009 step 4, 2026-10-26): the WebGPU node graph is
   // fixed at the mesh's first build, so `instanceColor` must exist before the
   // first frame can draw the batch; a passive effect can run after that frame.
   // Same values as before, only earlier. See GrassLayer for the measurement.
   useLayoutEffect(() => {
-    const mesh = ref.current;
-    if (!mesh) return;
-    const matrix = new THREE.Matrix4();
-    const rotation = new THREE.Quaternion();
-    const axis = new THREE.Vector3(0, 1, 0);
-    const position = new THREE.Vector3();
-    const scaleV = new THREE.Vector3();
-    const color = new THREE.Color();
-    for (let n = 0; n < batch.count; n++) {
-      position.set(batch.position[n * 3], batch.position[n * 3 + 1], batch.position[n * 3 + 2]);
-      rotation.setFromAxisAngle(axis, batch.rotation[n]);
-      const s = batch.scale[n];
-      scaleV.set(s, s, s);
-      matrix.compose(position, rotation, scaleV);
-      mesh.setMatrixAt(n, matrix);
-      if (batch.color) {
-        // Palette floats are authored sRGB (see vegetationInstanceMatrices).
-        color.setRGB(
-          batch.color[n * 3],
-          batch.color[n * 3 + 1],
-          batch.color[n * 3 + 2],
-          THREE.SRGBColorSpace,
-        );
-        mesh.setColorAt(n, color);
-      }
-    }
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    // The batch spans many chunks, so its bounds must come from the instances
-    // rather than the single-tree geometry — otherwise culling uses a sphere
-    // around the origin and pops the whole field in and out.
-    mesh.computeBoundingSphere();
-    // Recompile so the shader picks up USE_INSTANCING_COLOR.
-    TREE_DRAW_MATERIAL.needsUpdate = true;
-  }, [batch]);
+    // Only the buffers change. Invalidating the shared material here
+    // rebuilt shaders for untouched tree groups on each camera turn.
+    if (ref.current) updateTreeDrawMesh(ref.current, batch, indices, mask);
+  }, [batch, geometry, indices, mask]);
 
   return (
     <instancedMesh
       name={name}
       ref={ref}
-      args={[geometry, TREE_DRAW_MATERIAL, batch.count]}
+      args={[geometry, drawMaterial, capacity]}
       castShadow={batch.castShadow}
     />
   );
@@ -260,7 +321,7 @@ const TreeBatchMesh: React.FC<{
  * set. Neither re-invents placement — positions, scales and rotations come from
  * the loaders in both cases.
  */
-export const VegetationTreeField: React.FC<{ inputs: readonly TreeBatchInput[] }> = ({ inputs }) => {
+export const VegetationTreeField: React.FC<{ inputs: readonly TreeBatchInput[] }> = React.memo(({ inputs }) => {
   // Rebuild when the set of contributing chunks changes. The cache keys carry
   // the chunk payload fingerprints, so an identical worker re-clone does not
   // rewrite every matrix again (W3D-G25).
@@ -268,15 +329,71 @@ export const VegetationTreeField: React.FC<{ inputs: readonly TreeBatchInput[] }
     .map((i) => `${i.scatter.cacheKey}@${i.offset.join(',')}${i.castShadow ? '+s' : ''}`)
     .join('|');
   const presetBatches = useMemo(
-    () => (PRESET_TREES ? buildTreeBatches(inputs) : []),
+    () => (TREE_SOURCE === 'preset' ? buildTreeBatches(inputs) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [signature],
   );
   const grownBatches: GrownTreeBatch[] = useMemo(
-    () => (PRESET_TREES ? [] : buildGrownTreeBatches(inputs)),
+    () => (TREE_SOURCE === 'grown' ? buildGrownTreeBatches(inputs) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [signature],
   );
+  const procBatches: GrownTreeBatch[] = useMemo(
+    () => (TREE_SOURCE === 'proc' ? buildGrownTreeBatches(inputs, procTreeHeightM) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [signature],
+  );
+
+  /*
+   * Per-tree screen-height LOD (systems/worldforge/vegetation/treeScreenLod.ts).
+   *
+   * The mask is rebuilt when the batches are and when the camera crosses a
+   * 64 m square, which is one React render per chunk step, not per frame. The
+   * river mirror draws these same meshes, so it inherits the saving.
+   */
+  const camera = useThree((state) => state.camera);
+  const [lodEpoch, setLodEpoch] = useState(0);
+  const lodCell = useRef('');
+  useFrame((state) => {
+    const cam = state.camera as THREE.PerspectiveCamera;
+    // An orthographic camera has no distance falloff here; keep it unchanged.
+    if (!cam.isPerspectiveCamera) return;
+    const cell = `${Math.floor(cam.position.x / TREE_LOD_RECOMPUTE_M)},${Math.floor(cam.position.z / TREE_LOD_RECOMPUTE_M)}`;
+    if (cell === lodCell.current) return;
+    lodCell.current = cell;
+    setLodEpoch((n) => n + 1);
+  });
+
+  /** One mask per batch, aligned with the batch arrays below. */
+  const lodMasks = useMemo(() => {
+    const cam = camera as THREE.PerspectiveCamera;
+    if (!cam.isPerspectiveCamera) return null;
+    const point = {
+      x: cam.position.x,
+      y: cam.position.y,
+      z: cam.position.z,
+      projectionScale: cam.projectionMatrix.elements[5],
+    };
+    return {
+      preset: presetBatches.map((b) => treeScreenLodMask(
+        b,
+        treeLodPlanFor(getTreeGeometry(b.species, b.variant).index!.count / 3),
+        point,
+      )),
+      grown: grownBatches.map((b) => treeScreenLodMask(
+        b,
+        treeLodPlanFor(getGrownGeometry(b.biome, b.variant).index!.count / 3),
+        point,
+      )),
+      proc: procBatches.map((b) => treeScreenLodMask(
+        b,
+        treeLodPlanFor(getProcTreeAsset(b.biome, b.variant).triangles),
+        point,
+      )),
+    };
+    // lodEpoch is the camera-crossing trigger; the camera object never changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presetBatches, grownBatches, procBatches, lodEpoch]);
 
   /* Dev hook, sibling to `__wf3dSetPose`: what the tree field is actually
    * drawing right now — source, biome/species, per-batch instance and triangle
@@ -286,7 +403,7 @@ export const VegetationTreeField: React.FC<{ inputs: readonly TreeBatchInput[] }
     // Densest 12 m cell of tree positions, so a capture rig can point the
     // camera at a stand of trees instead of at wherever the player spawned.
     const cells = new Map<string, { n: number; x: number; y: number; z: number }>();
-    for (const b of [...presetBatches, ...grownBatches]) {
+    for (const b of [...presetBatches, ...grownBatches, ...procBatches]) {
       for (let n = 0; n < b.count; n++) {
         const x = b.position[n * 3];
         const y = b.position[n * 3 + 1];
@@ -299,7 +416,16 @@ export const VegetationTreeField: React.FC<{ inputs: readonly TreeBatchInput[] }
     let best: { n: number; x: number; y: number; z: number } | null = null;
     for (const e of cells.values()) if (!best || e.n > best.n) best = e;
     (window as unknown as { __wf3dTrees?: unknown }).__wf3dTrees = {
-      source: PRESET_TREES ? 'preset' : 'grown',
+      source: TREE_SOURCE,
+      // What the screen-height LOD cut. A capture can quote this instead of
+      // guessing a saving off a screenshot.
+      lod: lodMasks
+        ? {
+            hiddenPreset: hiddenInMasks(lodMasks.preset),
+            hiddenGrown: hiddenInMasks(lodMasks.grown),
+            hiddenProc: hiddenInMasks(lodMasks.proc),
+          }
+        : null,
       densest: best
         ? { n: best.n, x: best.x / best.n, y: best.y / best.n, z: best.z / best.n }
         : null,
@@ -312,28 +438,65 @@ export const VegetationTreeField: React.FC<{ inputs: readonly TreeBatchInput[] }
           key: `${b.biome}|v${b.variant}`, count: b.count,
           tris: getGrownGeometry(b.biome, b.variant).index!.count / 3,
         })),
+        ...procBatches.map((b) => ({
+          key: `${b.biome}|v${b.variant}`,
+          species: resolveProcTreeSpec(b.biome, b.variant).species,
+          count: b.count,
+          tris: getProcTreeAsset(b.biome, b.variant).triangles,
+        })),
       ],
     };
-  }, [presetBatches, grownBatches]);
+  }, [presetBatches, grownBatches, procBatches, lodMasks]);
 
   return (
     <>
-      {presetBatches.map((b) => (
+      {presetBatches.map((b, i) => (
         <TreeBatchMesh
           key={treeBatchKey(b)}
           batch={b}
           geometry={getTreeGeometry(b.species, b.variant)}
+          mask={lodMasks ? lodMasks.preset[i] : null}
           name={`world3d:trees:${b.species}:v${b.variant}${b.castShadow ? ':shadow' : ''}`}
         />
       ))}
-      {grownBatches.map((b) => (
+      {grownBatches.map((b, i) => (
         <TreeBatchMesh
           key={grownTreeBatchKey(b)}
           batch={b}
           geometry={getGrownGeometry(b.biome, b.variant)}
+          mask={lodMasks ? lodMasks.grown[i] : null}
           name={`world3d:trees:${b.biome}:v${b.variant}${b.castShadow ? ':shadow' : ''}`}
         />
       ))}
+      {procBatches.map((b, i) => {
+        const asset = getProcTreeAsset(b.biome, b.variant);
+        const mats = getProcAssetMaterials(asset);
+        const mask = lodMasks ? lodMasks.proc[i] : null;
+        const baseKey = grownTreeBatchKey(b);
+        const suffix = b.castShadow ? ':shadow' : '';
+        return (
+          <React.Fragment key={baseKey}>
+            {asset.wood && mats.wood && (
+              <TreeBatchMesh
+                batch={b}
+                geometry={asset.wood}
+                material={mats.wood}
+                mask={mask}
+                name={`world3d:trees:${b.biome}:${asset.species}:v${b.variant}:wood${suffix}`}
+              />
+            )}
+            {asset.foliage && mats.foliage && (
+              <TreeBatchMesh
+                batch={b}
+                geometry={asset.foliage}
+                material={mats.foliage}
+                mask={mask}
+                name={`world3d:trees:${b.biome}:${asset.species}:v${b.variant}:foliage${suffix}`}
+              />
+            )}
+          </React.Fragment>
+        );
+      })}
     </>
   );
-};
+});

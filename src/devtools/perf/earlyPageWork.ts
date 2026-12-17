@@ -22,8 +22,12 @@
 // @dependencies-end
 
 import {startPageMessageWork,startPageMicrotaskWork} from './pageMessageBridge';
+import {startLoadFreezeWatchdog,markLoadPhase} from './loadFreezeTracker';
 
 if (import.meta.env.DEV) {
   startPageMessageWork();
   startPageMicrotaskWork();
+  // Start tracking main-thread startup hangs before the main React graph boots.
+  startLoadFreezeWatchdog();
+  markLoadPhase('App bootstrap');
 }

@@ -108,4 +108,28 @@ describe('animated resident clearance envelope',()=>{
   expect(measureStandingBodyEnvelope(root,first)!.heightM).toBeCloseTo(2);
   expect(measureStandingBodyEnvelope(null,first)).toBeUndefined();expect(JSON.stringify(first)).toBe(before);
  });
+
+ it('tracks bone motion and height accurately on dense skinned meshes (> 1,024 verts)',()=>{
+  const root=new THREE.Group(),bone=new THREE.Bone(),geometry=new THREE.BoxGeometry(1,2,.4,16,16,8);root.add(bone);
+  const count=geometry.attributes.position.count;
+  expect(count).toBeGreaterThan(1024);
+  const weights=new Float32Array(count*4);for(let i=0;i<count;i++)weights[i*4]=1;
+  geometry.setAttribute('skinIndex',new THREE.Uint16BufferAttribute(new Uint16Array(count*4),4));geometry.setAttribute('skinWeight',new THREE.Float32BufferAttribute(weights,4));
+  const skin=new THREE.SkinnedMesh(geometry,new THREE.MeshBasicMaterial());root.add(skin);skin.bind(new THREE.Skeleton([bone]));
+  const initial=measureStandingBodyEnvelope(root)!;
+  expect(initial.heightM).toBeGreaterThan(0.95);
+  bone.position.z=.5;
+  bone.position.y=.4;
+  const moved=measureStandingBodyEnvelope(root,initial)!;
+  expect(moved.footprint.maxZM).toBeGreaterThan(0.69);
+  expect(moved.heightM).toBeGreaterThan(1.38);
+ });
+ it('ignores world-space simulated cloth meshes marked with userData.clothGarment',()=>{
+  const root=new THREE.Group();root.add(box(1.8,.9));
+  const farCloth=box(.6,3);farCloth.position.set(40,5,40);farCloth.userData.clothGarment={};
+  root.add(farCloth);
+  const fp=standingBodyFootprint(root)!;
+  expect(fp.radiusM).toBeCloseTo(Math.hypot(.15,.15));
+  expect(standingBodyHeight(root)).toBeCloseTo(1.8);
+ });
 });

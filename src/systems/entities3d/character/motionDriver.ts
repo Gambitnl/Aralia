@@ -68,6 +68,14 @@ export type CharacterMotionId =
   | 'bow_shoot'
   | 'shield_block'
   | 'dodge_evade'
+  | 'stealth_sneak'
+  | 'swim_tread'
+  | 'climb_ladder'
+  | 'drink_potion'
+  | 'play_lute'
+  | 'read_spellbook'
+  | 'emote_wave'
+  | 'emote_bow'
   | 'motionbricks';
 
 export const ALL_CHARACTER_MOTIONS: ReadonlyArray<{
@@ -97,6 +105,14 @@ export const ALL_CHARACTER_MOTIONS: ReadonlyArray<{
   { id: 'bow_shoot', label: '21. Bow Draw, Aim & Loose', description: 'Side-angled archer stance: nocks an arrow, draws cleanly to the cheek, holds aim, and looses with follow-through.' },
   { id: 'shield_block', label: '22. Shield Guard, Block & Riposte', description: 'Braces behind an angled shield, absorbs a heavy impact recoil, and counters with a crisp weapon riposte.' },
   { id: 'dodge_evade', label: '23. Combat Sidestep & Evade', description: 'Drops into a low tactical weave, sidesteps sharply out of the strike lane, and recovers into combat guard.' },
+  { id: 'stealth_sneak', label: '24. Stealth Sneak & Crouch-Walk', description: 'Low crouched sneaking gait with careful foot placement and alert head scan.' },
+  { id: 'swim_tread', label: '25. Swimming Breaststroke / Tread', description: 'Buoyant forward pitch with sweeping breaststroke arms and alternating kicks.' },
+  { id: 'climb_ladder', label: '26. Ladder Climb (Hand-over-Hand)', description: 'Upright contralateral hand-over-hand reach paired with alternating high-step rungs.' },
+  { id: 'drink_potion', label: '27. Uncork & Drink Potion', description: 'Lifts an alchemist flask smoothly to the lips, tilts back for a sip, and lowers it to rest.' },
+  { id: 'play_lute', label: '28. Bard Lute Strumming', description: 'Cradles a wooden lute on the left arm while rhythmically strumming chords with the right hand.' },
+  { id: 'read_spellbook', label: '29. Study Open Spellbook', description: 'Holds an open tome in the left palm while tracing arcane runes and turning pages with the right.' },
+  { id: 'emote_wave', label: '30. Friendly Wave Emote', description: 'Raises the right arm beside the head with an open palm for a cheerful greeting wave.' },
+  { id: 'emote_bow', label: '31. Courtly Formal Bow', description: 'Performs a graceful forward bow at the waist with sweeping courtly arm gestures.' },
   { id: 'motionbricks', label: '14. MotionBricks Generated', description: 'Live generative motion from the local MotionBricks sidecar (requires the Python runtime).' },
   { id: 'bind_tpose', label: '0. Bind / Rest Pose', description: 'Unposed anatomical bind state for structural and symmetry inspection.' },
 ];
@@ -315,6 +331,22 @@ export function computeMotionHandWeights(
               : blendHandWeights('open', 'relaxed', smoothstep01((u - 0.80) / 0.20));
     leftWeights = w;
     rightWeights = cloneWeights(w);
+  } else if (motionId === 'stealth_sneak') {
+    // Partially curled alert hands (60% relaxed, 40% grasp) while prowling.
+    leftWeights = blendHandWeights('relaxed', 'grasp', 0.4);
+    rightWeights = blendHandWeights('relaxed', 'grasp', 0.4);
+  } else if (motionId === 'play_lute') {
+    // Left hand grips the lute neck while right hand stays loose/open for strumming.
+    leftWeights = weightsForMode('grasp');
+    rightWeights = blendHandWeights('relaxed', 'open', 0.4);
+  } else if (motionId === 'read_spellbook') {
+    // Left palm stays flat open to cradle the tome; right hand traces runes lightly.
+    leftWeights = weightsForMode('open');
+    rightWeights = blendHandWeights('open', 'relaxed', 0.5);
+  } else if (motionId === 'emote_bow') {
+    // Graceful soft open-relaxed fingers during the bow sweep.
+    leftWeights = blendHandWeights('relaxed', 'open', 0.4);
+    rightWeights = blendHandWeights('relaxed', 'open', 0.4);
   } else {
     let defL: HandPoseMode = 'relaxed';
     let defR: HandPoseMode = 'relaxed';
@@ -323,7 +355,12 @@ export function computeMotionHandWeights(
       case 'arms_overhead':
       case 'warm_at_campfire':
       case 'spell_cast':
+      case 'swim_tread':
         defL = 'open';
+        defR = 'open';
+        break;
+      case 'emote_wave':
+        defL = 'relaxed';
         defR = 'open';
         break;
       case 'run':
@@ -336,13 +373,15 @@ export function computeMotionHandWeights(
       case 'forge_hammer':
       case 'bow_shoot':
       case 'shield_block':
+      case 'climb_ladder':
         defL = 'grasp';
         defR = 'grasp';
         break;
       case 'combat_attack':
       case 'equip_weapon_rack':
       case 'crank_well':
-        // Right hand grips primary tool/weapon; empty left stays naturally relaxed unless buckler-overridden.
+      case 'drink_potion':
+        // Right hand grips primary tool/weapon/flask; empty left stays naturally relaxed unless buckler-overridden.
         defL = 'relaxed';
         defR = 'grasp';
         break;
@@ -1234,6 +1273,299 @@ export function sampleCharacterMotionPose(
       setRot('upperArm.R', -0.72 - 0.28 * dip, -0.26, -0.28 - 0.16 * dip);
       setRot('foreArm.L', -1.16 - 0.22 * dip, -0.20, 0);
       setRot('foreArm.R', -1.16 - 0.22 * dip, 0.20, 0);
+      break;
+    }
+
+    // ------------------------------------------------------------------------
+    // RPG MOTION PACK 2 — EXPLORATION, CAMP & SOCIAL (24..31)
+    // All 8 motions use pure harmonics or symmetric smoothstep bells so
+    // pose(0) === pose(T) with zero velocity seam pops on loop restart.
+    // ------------------------------------------------------------------------
+
+    case 'stealth_sneak': {
+      // 1.9s Crouched Stealth Sneak: lowered center of mass, cautious forward hunch,
+      // slow high-knee foot placements with toe-first ankle pitch, and watchful head scan.
+      const u = ((timeSec / 1.9) % 1 + 1) % 1;
+      const g = u * Math.PI * 2;
+      const sl = Math.sin(g);
+      const sr = Math.sin(g + Math.PI);
+      const liftL = Math.max(0, Math.cos(g));
+      const liftR = Math.max(0, Math.cos(g + Math.PI));
+
+      hipDx = Math.sin(g) * H * 0.022;
+      hipDy = -H * (0.145 + 0.014 * Math.cos(g * 2)) * mob;
+      setRot('hips', 0.18, Math.sin(g) * 0.10, Math.sin(g) * 0.04);
+      setRot('spine', 0.20, -Math.sin(g) * 0.08, 0);
+      setRot('chest', 0.16, -Math.sin(g) * 0.12, 0);
+      setRot('neck', -0.14, Math.sin(g) * 0.12, 0);
+      setRot('head', -0.18, Math.sin(g) * 0.20, Math.sin(g * 2) * 0.03);
+
+      if (!isCentaur) {
+        setRot('thigh.L', -0.68 - 0.34 * sl * mob, 0.06, 0.08);
+        setRot('thigh.R', -0.68 - 0.34 * sr * mob, -0.06, -0.08);
+        setRot('shin.L', 0.96 + 0.42 * liftL * mob, 0, 0);
+        setRot('shin.R', 0.96 + 0.42 * liftR * mob, 0, 0);
+        setRot('foot.L', -0.26 + 0.18 * sl, 0, 0);
+        setRot('foot.R', -0.26 + 0.18 * sr, 0, 0);
+      }
+
+      // Arms poised low & slightly wide for silent balance.
+      setRot('upperArm.L', -0.42 + 0.20 * sr, 0.12, 0.32);
+      setRot('upperArm.R', -0.42 + 0.20 * sl, -0.12, -0.32);
+      setRot('foreArm.L', -0.88 - 0.16 * liftR, -0.15, 0);
+      setRot('foreArm.R', -0.88 - 0.16 * liftL, 0.15, 0);
+      break;
+    }
+
+    case 'swim_tread': {
+      // 1.9s Breaststroke / Swim Tread: buoyant forward tilt, chin-up head posture,
+      // sweeping symmetrical breaststroke arms, and alternating flutter/frog leg kicks.
+      const u = ((timeSec / 1.9) % 1 + 1) % 1;
+      const g = u * Math.PI * 2;
+      const strokeSin = Math.sin(g);
+      const strokeCos = Math.cos(g);
+
+      hipDy = -H * 0.03 + H * 0.038 * strokeCos;
+      hipDz = Math.sin(g) * H * 0.035;
+      setRot('hips', 0.46 + 0.06 * strokeCos, 0, Math.sin(g) * 0.04);
+      setRot('spine', 0.18 + 0.05 * strokeSin, 0, 0);
+      setRot('chest', 0.16 - 0.05 * strokeCos, 0, 0);
+      setRot('neck', -0.22, 0, 0);
+      setRot('head', -0.36 + 0.06 * strokeCos, Math.sin(g) * 0.05, 0);
+
+      if (!isCentaur) {
+        const kickL = Math.sin(g * 2);
+        const kickR = Math.sin(g * 2 + Math.PI);
+        setRot('thigh.L', -0.24 + 0.30 * kickL * mob, 0, 0.10 + 0.08 * Math.max(0, -strokeCos));
+        setRot('thigh.R', -0.24 + 0.30 * kickR * mob, 0, -0.10 - 0.08 * Math.max(0, -strokeCos));
+        setRot('shin.L', 0.42 + 0.40 * Math.max(0, kickL), 0, 0);
+        setRot('shin.R', 0.42 + 0.40 * Math.max(0, kickR), 0, 0);
+        setRot('foot.L', 0.35 + 0.15 * kickL, 0, 0);
+        setRot('foot.R', 0.35 + 0.15 * kickR, 0, 0);
+      }
+
+      // Breaststroke sweep: reach forward -> sweep outward -> tuck back toward chest.
+      const pitchArm = -1.25 + 0.48 * strokeCos;
+      const abductArm = 0.62 + 0.56 * Math.max(0, -strokeSin);
+      const elbowBend = -0.35 - 0.95 * Math.max(0, strokeSin);
+      setRot('upperArm.L', pitchArm, 0.18 * strokeCos, abductArm);
+      setRot('upperArm.R', pitchArm, -0.18 * strokeCos, -abductArm);
+      setRot('foreArm.L', elbowBend, 0, 0);
+      setRot('foreArm.R', elbowBend, 0, 0);
+      break;
+    }
+
+    case 'climb_ladder': {
+      // 1.9s Hand-over-Hand Ladder Climb: upright posture looking slightly up at next rung,
+      // contralateral high arm reaches paired with opposite knee drives.
+      const u = ((timeSec / 1.9) % 1 + 1) % 1;
+      const g = u * Math.PI * 2;
+      const armLWave = Math.sin(g);
+      const armRWave = Math.sin(g + Math.PI);
+      const legLWave = armRWave; // Opposite leg climbs with each hand
+      const legRWave = armLWave;
+
+      hipDx = Math.sin(g) * H * 0.024;
+      hipDy = -H * 0.035 + Math.cos(g * 2) * H * 0.018;
+      setRot('hips', 0.10, -Math.sin(g) * 0.09, Math.sin(g) * 0.04);
+      setRot('spine', 0.08, Math.sin(g) * 0.06, 0);
+      setRot('chest', 0.06, Math.sin(g) * 0.12, -Math.sin(g) * 0.04);
+      setRot('neck', -0.08, 0, 0);
+      setRot('head', -0.18, Math.sin(g) * 0.06, 0);
+
+      if (!isCentaur) {
+        const kneeL = 0.5 + 0.5 * legLWave;
+        const kneeR = 0.5 + 0.5 * legRWave;
+        setRot('thigh.L', -0.18 - 0.78 * kneeL * mob, 0, 0.08);
+        setRot('thigh.R', -0.18 - 0.78 * kneeR * mob, 0, -0.08);
+        setRot('shin.L', 0.24 + 0.86 * kneeL * mob, 0, 0);
+        setRot('shin.R', 0.24 + 0.86 * kneeR * mob, 0, 0);
+        setRot('foot.L', -0.12 - 0.14 * kneeL, 0, 0);
+        setRot('foot.R', -0.12 - 0.14 * kneeR, 0, 0);
+      }
+
+      const reachL = 0.5 + 0.5 * armLWave;
+      const reachR = 0.5 + 0.5 * armRWave;
+      setRot('clavicle.L', 0, 0, 0.08 * reachL);
+      setRot('clavicle.R', 0, 0, -0.08 * reachR);
+      setRot('upperArm.L', -0.68 - 1.15 * reachL * mob, 0.12, 0.14);
+      setRot('upperArm.R', -0.68 - 1.15 * reachR * mob, -0.12, -0.14);
+      setRot('foreArm.L', -1.20 + 0.55 * reachL, 0, 0);
+      setRot('foreArm.R', -1.20 + 0.55 * reachR, 0, 0);
+      break;
+    }
+
+    case 'drink_potion': {
+      // 2.8s Uncork & Drink Potion: smoothstep bell envelope brings right-hand flask
+      // cleanly from hip up to lips, tilts head back for a sip, and returns seamlessly.
+      const u = ((timeSec / 2.8) % 1 + 1) % 1;
+      const ss = (a: number, b: number) => {
+        const t = clamp((u - a) / Math.max(1e-5, b - a), 0, 1);
+        return t * t * (3 - 2 * t);
+      };
+      const lift = ss(0.06, 0.30) * (1 - ss(0.70, 0.94));
+      const sip = ss(0.32, 0.46) * (1 - ss(0.56, 0.70));
+      const breath = Math.sin(u * Math.PI * 2);
+
+      hipDy = -H * 0.008 * (1 + 0.4 * lift);
+      setRot('hips', 0.02 * breath, -0.08 * lift, 0);
+      setRot('spine', -0.04 * sip + 0.02 * breath, -0.06 * lift, 0);
+      setRot('chest', -0.08 * sip + 0.02 * breath, -0.08 * lift, 0);
+      setRot('neck', -0.12 * sip, 0.05 * lift, 0);
+      setRot('head', -0.26 * sip + 0.02 * breath, 0.06 * lift, 0);
+
+      if (!isCentaur) {
+        setRot('thigh.L', -0.06, 0.04, 0.05);
+        setRot('thigh.R', 0.04, -0.04, -0.05);
+        setRot('shin.L', 0.10, 0, 0);
+        setRot('shin.R', 0.08, 0, 0);
+      }
+
+      // Left arm rests calmly near belt/pouch.
+      setRot('upperArm.L', -0.10 + 0.08 * lift, 0.10, 0.12);
+      setRot('foreArm.L', -0.35 - 0.12 * lift, 0, 0);
+
+      // Right arm lifts flask to chin height and tips slightly to pour.
+      setRot('upperArm.R', -0.22 - 0.78 * lift * mob, -0.28 * lift, -0.14 - 0.12 * lift);
+      setRot('foreArm.R', -0.38 - 1.32 * lift * mob - 0.18 * sip, 0.18 * lift, 0);
+      setRot('hand.R', -0.22 * sip, 0, 0);
+      break;
+    }
+
+    case 'play_lute': {
+      // 2.2s Bard Lute Strumming: relaxed hip sway, rhythmic knee bounce & head nod,
+      // left arm cradling the neck forward-left while right hand strums over the chest.
+      const u = ((timeSec / 2.2) % 1 + 1) % 1;
+      const g = u * Math.PI * 2;
+      const sway = Math.sin(g);
+      const bounce = Math.sin(g * 2);
+      const strum = Math.sin(g * 4) + 0.35 * Math.sin(g * 8);
+
+      hipDx = sway * H * 0.018;
+      hipDy = -H * 0.014 + bounce * H * 0.008;
+      setRot('hips', 0.04, 0.12 + sway * 0.06, sway * 0.04);
+      setRot('spine', 0.04, 0.06, -sway * 0.04);
+      setRot('chest', 0.04, 0.08 + sway * 0.05, -sway * 0.03);
+      setRot('head', 0.10 + 0.06 * bounce, -0.16 + sway * 0.08, sway * 0.06);
+
+      if (!isCentaur) {
+        setRot('thigh.L', -0.10 + 0.04 * bounce, 0.08, 0.06);
+        setRot('thigh.R', -0.06 + 0.04 * bounce, -0.08, -0.06);
+        setRot('shin.L', 0.16 + 0.06 * bounce, 0, 0);
+        setRot('shin.R', 0.12 + 0.06 * bounce, 0, 0);
+      }
+
+      // Left arm cradles lute neck at 45° across torso; right hand strums over rosette.
+      setRot('upperArm.L', -0.58, 0.34, 0.24);
+      setRot('foreArm.L', -1.24, -0.22, 0);
+      setRot('upperArm.R', -0.44, -0.42, -0.16);
+      setRot('foreArm.R', -1.16 + 0.22 * strum * mob, 0.28, 0);
+      setRot('hand.R', 0.14 * strum, 0, 0);
+      break;
+    }
+
+    case 'read_spellbook': {
+      // 3.2s Study Open Spellbook: steady scholarly stance, gaze angled down at book
+      // held in left palm, right hand tracing runes with a periodic page turn gesture.
+      const u = ((timeSec / 3.2) % 1 + 1) % 1;
+      const g = u * Math.PI * 2;
+      const ss = (a: number, b: number) => {
+        const t = clamp((u - a) / Math.max(1e-5, b - a), 0, 1);
+        return t * t * (3 - 2 * t);
+      };
+      const pageTurn = ss(0.54, 0.70) * (1 - ss(0.70, 0.88));
+      const scan = Math.sin(g);
+
+      hipDy = -H * 0.008 + Math.sin(g) * H * 0.003;
+      setRot('hips', 0.02, 0.06, 0);
+      setRot('spine', 0.06, 0.04, 0);
+      setRot('chest', 0.06, 0.04, 0);
+      setRot('neck', 0.12, -0.05, 0);
+      setRot('head', 0.24 + 0.03 * Math.cos(g), 0.10 * scan, 0);
+
+      if (!isCentaur) {
+        setRot('thigh.L', -0.05, 0.04, 0.04);
+        setRot('thigh.R', 0.04, -0.04, -0.04);
+        setRot('shin.L', 0.09, 0, 0);
+        setRot('shin.R', 0.06, 0, 0);
+      }
+
+      // Left arm cradles open tome steadily in front of chest.
+      setRot('upperArm.L', -0.52, 0.36, 0.14);
+      setRot('foreArm.L', -1.28, -0.25, 0);
+      // Right hand hovers over pages, tracing lines then lifting cleanly to turn a page.
+      setRot('upperArm.R', -0.46 - 0.16 * pageTurn, -0.38 + 0.12 * scan, -0.14 - 0.08 * pageTurn);
+      setRot('foreArm.R', -1.22 + 0.16 * pageTurn, 0.24 + 0.14 * scan, 0);
+      setRot('hand.R', 0.12 * Math.sin(g * 2) - 0.24 * pageTurn, 0, 0);
+      break;
+    }
+
+    case 'emote_wave': {
+      // 2.4s Friendly Wave Emote: smoothstep arm raise beside head with open palm,
+      // cheerful 3-beat forearm wave, and symmetric return to relaxed stance.
+      const u = ((timeSec / 2.4) % 1 + 1) % 1;
+      const ss = (a: number, b: number) => {
+        const t = clamp((u - a) / Math.max(1e-5, b - a), 0, 1);
+        return t * t * (3 - 2 * t);
+      };
+      const raise = ss(0.05, 0.25) * (1 - ss(0.75, 0.95));
+      const waveOsc = Math.sin(u * Math.PI * 6) * raise;
+      const breath = Math.sin(u * Math.PI * 2);
+
+      hipDy = -H * 0.008 + breath * H * 0.004;
+      setRot('hips', 0.02, -0.06 * raise, 0.04 * raise);
+      setRot('spine', -0.02 * raise, -0.04 * raise, -0.06 * raise);
+      setRot('chest', -0.04 * raise, -0.06 * raise, -0.06 * raise);
+      setRot('head', -0.04 * raise, 0.08 * raise, 0.10 * raise);
+
+      if (!isCentaur) {
+        setRot('thigh.L', -0.05, 0.04, 0.05);
+        setRot('thigh.R', 0.04, -0.04, -0.05);
+        setRot('shin.L', 0.08, 0, 0);
+        setRot('shin.R', 0.06, 0, 0);
+      }
+
+      setRot('upperArm.L', -0.08 + 0.04 * breath, 0.08, 0.12);
+      setRot('foreArm.L', -0.26, 0, 0);
+
+      // Right arm lifts high beside shoulder & waves side-to-side.
+      setRot('clavicle.R', 0, 0, -0.14 * raise);
+      setRot('upperArm.R', -0.45 * raise, -0.20 * raise, -0.12 - 2.02 * raise * mob);
+      setRot('foreArm.R', -0.26 - 0.88 * raise + 0.36 * waveOsc, 0, 0);
+      setRot('hand.R', 0, 0, 0.22 * waveOsc);
+      break;
+    }
+
+    case 'emote_bow': {
+      // 2.8s Courtly Formal Bow: deep respectful waist bow, right arm sweeping gracefully
+      // across the abdomen, left arm trailing back with poise, and seamless upright recovery.
+      const u = ((timeSec / 2.8) % 1 + 1) % 1;
+      const ss = (a: number, b: number) => {
+        const t = clamp((u - a) / Math.max(1e-5, b - a), 0, 1);
+        return t * t * (3 - 2 * t);
+      };
+      const bow = ss(0.08, 0.34) * (1 - ss(0.66, 0.92));
+
+      hipDy = -H * 0.028 * bow;
+      hipDz = -H * 0.03 * bow;
+      setRot('hips', 0.18 * bow, 0, 0);
+      setRot('spine', 0.42 * bow * mob, 0, 0);
+      setRot('chest', 0.44 * bow * mob, 0, 0);
+      setRot('neck', 0.14 * bow, 0, 0);
+      setRot('head', 0.22 * bow, 0, 0);
+
+      if (!isCentaur) {
+        setRot('thigh.L', -0.20 * bow, 0.06, 0.05);
+        setRot('thigh.R', -0.10 * bow, -0.06, -0.05);
+        setRot('shin.L', 0.24 * bow, 0, 0);
+        setRot('shin.R', 0.14 * bow, 0, 0);
+      }
+
+      // Left arm sweeps softly outward-back; right arm draws gracefully across the waist.
+      setRot('upperArm.L', 0.32 * bow, 0.16 * bow, 0.10 + 0.32 * bow);
+      setRot('foreArm.L', -0.22 - 0.28 * bow, 0, 0);
+      setRot('upperArm.R', -0.48 * bow, -0.45 * bow, -0.12 - 0.18 * bow);
+      setRot('foreArm.R', -0.24 - 1.10 * bow, 0.35 * bow, 0);
       break;
     }
   }

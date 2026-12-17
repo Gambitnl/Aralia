@@ -67,7 +67,13 @@ export function writeEmergencySnapshot(gameState: GameState, target: {
     } };
   } catch (error) {
     logger.error('Emergency save failed', { error });
-    publishSaveNotice(error instanceof Error ? 'Emergency save failed: ' + error.message + '. Previous recovery records are preserved.' : 'Emergency save failed. Previous recovery records are preserved.');
+    // Do not surface browser-specific exception text in persistent player notices.
+    // The full exception remains in diagnostics, and write/cleanup semantics stay unchanged.
+    const quotaExceeded = typeof DOMException !== 'undefined' && error instanceof DOMException
+      && (error.name === 'QuotaExceededError' || error.code === 22);
+    publishSaveNotice(quotaExceeded
+      ? 'Browser storage is full. The emergency backup could not be updated. Previous recovery records are preserved.'
+      : 'Emergency save failed. Previous recovery records are preserved.');
     return { succeeded: false, clearIfCurrent: () => {} };
   }
 }

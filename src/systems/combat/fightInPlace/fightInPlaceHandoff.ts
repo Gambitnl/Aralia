@@ -39,6 +39,8 @@ export interface FightInPlaceHandoff {
   anchor: PatchAnchor;
   /** Spawn surface Y (m) at the anchor, for camera framing + fallbacks. */
   surfaceY: number;
+  /** Town name from the live footprint containing the encounter anchor, when unambiguous. */
+  settlementName?: string;
   /** The seed the ground session runs on (kept for any re-derivation). */
   worldSeed: number;
 }

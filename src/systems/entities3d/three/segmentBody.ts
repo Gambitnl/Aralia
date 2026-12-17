@@ -40,6 +40,7 @@ import type { SegmentSink } from '../types';
 import { createSweptTube, type SweptTube } from './sweptTube';
 import { crystalGeometry } from './crystalGeometry';
 import { outlineMaterial, toonMaterial, type EntityRenderMode } from './toon';
+import { markSkinMaterial } from './skinVeins';
 import { Color } from 'three';
 
 /** Stable hash of a segment id — the deterministic seed every per-plate
@@ -201,6 +202,7 @@ export function createSegmentBody(options: SegmentBodyOptions): SegmentBody {
   // ooze's pseudopods. A gel is one soft translucent mass, unlined.
   const inkMaterial = wire || gel ? null : outlineMaterial(options.colorHex, options.outlineThickness, bodyOpacity);
   const fillMaterial = wire ? null : applyOpacity(toonMaterial(options.colorHex));
+  if (fillMaterial) markSkinMaterial(fillMaterial);
   // round 10 (creature-anatomy): one-surface gel — an invisible depth-only
   // twin per gel mesh runs in the opaque pass (renderOrder 1, AFTER the
   // opaque nucleus eyes at 0, so they keep their color under the front

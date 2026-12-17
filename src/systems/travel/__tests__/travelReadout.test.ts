@@ -31,8 +31,9 @@ describe('formatTravelTime', () => {
   it('warns about the real forced-march saves before departure', () => {
     expect(formatForcedMarchWarning(480)).toBeNull();
     expect(formatForcedMarchWarning(510)).toBeNull();
-    expect(formatForcedMarchWarning(540)).toContain('DC 11 Constitution');
-    expect(formatForcedMarchWarning(15*60)).toContain('DC 17 Constitution');
+    expect(formatForcedMarchWarning(540)).toContain('up to DC 11 on this route if starting rested');
+    expect(formatForcedMarchWarning(37*60)).toBe('Exhaustion risk: After 8 hours, make a Constitution save for each additional completed hour of travel, up to DC 39 on this route if starting rested. A failed save slows later travel.');
+    expect(formatForcedMarchWarning(15*60)).toContain('up to DC 17 on this route if starting rested');
   });
   it('formats minutes / hours / days', () => {
     expect(formatTravelTime(15)).toBe('15 min');

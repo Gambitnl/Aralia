@@ -85,7 +85,7 @@ export function prepareLinedCellarVolume(input: LinedCellarVolumeInput): LinedCe
   const floors = building.parts.filter(p => p.walkSurface === 'floor'), levels = plan.floors.map(f => f.level).sort((a, b) => a - b);
   const tops = [...new Set(floors.map(p => (p.baseY ?? 0) + p.h))].sort((a, b) => a - b);
   if (tops.length !== levels.length || !tops.every(Number.isFinite)) return { ok: false, reason: 'unsupported-cellar' };
-  const datum = groundSurfaceYM(world, building.xM, building.zM), relativeTop = tops[levels.indexOf(-1)];
+  const datum = (building.waterfront?.baseY ?? groundSurfaceYM(world, building.xM, building.zM)), relativeTop = tops[levels.indexOf(-1)];
   const orientation = siteOrientationFromQuad(building.cornersM), frame = { ...orientation, groupX: building.xM, groupZ: building.zM, surfaceY: datum };
   if (![datum, frame.rotationY, frame.doorZSign, building.xM, building.zM].every(Number.isFinite)) return { ok: false, reason: 'invalid-input' };
   const origin = blueprintSiteOrigin(plan), polygons: FootprintPoint[][] = [];
@@ -114,7 +114,7 @@ export function prepareLinedCellarVolume(input: LinedCellarVolumeInput): LinedCe
   // Actual cellar plates and wall footprints also reserve lining thickness.
   // Furnishings must not enlarge the earth cut merely by standing outside it.
   for (const p of building.parts) if ((p.baseY ?? 0) < 0 && !p.furnishing && !p.door &&
-      (p.walkSurface === 'floor' && Math.abs((p.baseY ?? 0) + p.h - relativeTop) < 1e-7 || p.tag === 'exterior')) {
+      (p.walkSurface === 'floor' && Math.abs((p.baseY ?? 0) + p.h - relativeTop) < 1e-7 || p.tag === 'exterior' || p.tag === 'cellar-seal')) {
     if (![p.x, p.z, p.w, p.d, p.h].every(Number.isFinite) || p.w <= 0 || p.d <= 0 || p.h <= 0)
       return { ok: false, reason: 'invalid-input' };
     addRect(p.x - p.w / 2, p.z - p.d / 2, p.x + p.w / 2, p.z + p.d / 2);

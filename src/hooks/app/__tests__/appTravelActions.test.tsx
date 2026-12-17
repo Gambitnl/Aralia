@@ -163,7 +163,7 @@ describe('App travel commit boundary', () => {
   // The actual 11h46 Olaspi journey must not claim the party passed 12 hours.
   // Both save outcomes retain their one roll, exact clock cost and condition gate.
   it.each([
-    { roll: 1, failed: true, text: 'After 11h 46m of travel, the forced march takes its toll — Perrin fail a DC 13 Constitution save and grow exhausted.' },
+    { roll: 1, failed: true, text: 'After 11h 46m of travel, the forced march takes its toll — Perrin fails a DC 13 Constitution save and grows exhausted.' },
     { roll: 20, failed: false, text: 'After 11h 46m of travel, the party endures the forced march (DC 13 Constitution saves).' },
   ])('reports the committed fractional duration when failed=$failed', ({ roll, failed, text }) => {
     const dice = vi.spyOn(rollers, 'rollD20').mockReturnValue(roll);
@@ -218,7 +218,7 @@ describe('App travel commit boundary', () => {
     } finally { dice.mockRestore(); }
   });
 
-  it('dispatches SET_CHARACTER_CONDITION only for members who failed the forced march save (GG-473)', () => {
+  it.each([false, true])('conditions only failed members with correct log grammar (GG-473; multiple failures: %s)', (multipleFailures) => {
     vi.spyOn(rollers, 'rollD20').mockReturnValue(8);
     const dispatch = vi.fn();
     const message = vi.fn();
@@ -234,7 +234,7 @@ describe('App travel commit boundary', () => {
     });
     const state = createMockGameState({
       currentLocationId: makeCellLocationId(1),
-      party: [c1, c2],
+      party: multipleFailures ? [c1, c2, {...c2, id: 'hero-3', name: 'Hero3'}] : [c1, c2],
       discoveryLog: [],
     });
     const { result } = renderHook(() => useAppTravelActions(state, dispatch, message));
@@ -255,9 +255,12 @@ describe('App travel commit boundary', () => {
         type: 'SET_CHARACTER_CONDITION',
         payload: { characterId: 'hero-2', condition: 'exhaustion' },
       },
+      ...(multipleFailures ? [{type: 'SET_CHARACTER_CONDITION', payload: {characterId: 'hero-3', condition: 'exhaustion'}}] : []),
     ]);
     expect(message).toHaveBeenCalledWith(
-      expect.stringContaining('Hero2 fail a DC 12 Constitution save and grow exhausted'),
+      expect.stringContaining(multipleFailures
+        ? 'Hero2, Hero3 fail a DC 12 Constitution save and grow exhausted'
+        : 'Hero2 fails a DC 12 Constitution save and grows exhausted'),
       'system',
     );
   });

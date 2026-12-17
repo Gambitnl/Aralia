@@ -31,9 +31,10 @@
  */
 // @dependencies-end
 
-import { adoptLoadedChronicle, anotherSessionUsesChronicle, beginNewPlayCampaign, confirmedPlaySession, createSaveIdentity, currentPlaySession, ensurePlaySession, getContinueSlot, isChronicleExpired, isSessionSave, matchesPlayContext, ownsSessionSave, playedAt, PLAYED_PREFIX, publishSaveNotice, releaseSupportingChronicle, rememberSavedChronicle, sessionSaveKey, withChronicleRead, withInactiveChronicle, withSaveMutation } from './playSession';
+import { adoptLoadedChronicle, anotherSessionUsesChronicle, beginNewPlayCampaign, confirmedPlaySession, createSaveIdentity, currentPlaySession, ensurePlaySession, getContinueSlot, isAnotherSessionActiveForSave, isChronicleExpired, isSessionSave, matchesPlayContext, ownsSessionSave, playedAt, PLAYED_PREFIX, publishSaveNotice, releaseSupportingChronicle, rememberSavedChronicle, sessionSaveKey, withChronicleRead, withInactiveChronicle, withSaveMutation } from './playSession';
 import { GameState, GamePhase } from '../../types';
 import {captureResidentPhysicalGameState,ResidentPhysicalCaptureError} from './residentPhysicalCapture';
+import {beginBrowserSaveTrace,type SaveTraceAttempt} from './saveTrace';
 import { needsHistoricalTownLoad } from '../../systems/worldforge/town/historicalTownLoadContract';
 import { requireTerrainSourceRevision } from '../../systems/worldforge/region/terrainSource';
 import { buildHitPointDicePools, normalizeClassLevels } from '../../utils/character';
@@ -101,10 +102,16 @@ export async function saveGame(
   gameState: GameState, slotName: string = DEFAULT_SAVE_SLOT,
   notify?: NotifyFn, options?: SaveGameOptions,
 ): Promise<SaveLoadResult> {
+  const trace = beginBrowserSaveTrace(gameState.isDevModeEnabled ?? false,
+    slotName.startsWith(CHECKPOINT_PREFIX) ? 'checkpoint' : (slotName === AUTO_SAVE_SLOT || options?.isAutoSave) ? 'rolling' : 'manual');
   try {
     const requestedSession = confirmedPlaySession();
-    if (options?.captureLiveResidents) gameState = captureResidentPhysicalGameState(gameState, true);
+    if (options?.captureLiveResidents) {
+      try { gameState = captureResidentPhysicalGameState(gameState, true, trace?.captureReady); }
+      catch (error) { trace?.stage('capture-refused'); throw error; }
+    } else trace?.stage('capture-skipped');
     await waitForStorageInitialization();
+    trace?.stage('storage-ready');
     const established = await ensurePlaySession();
     const expected = requestedSession ?? established;
     const recovery = slotName === AUTO_SAVE_SLOT || options?.isAutoSave;
@@ -112,7 +119,9 @@ export async function saveGame(
       : slotName.startsWith(CHECKPOINT_PREFIX) ? sessionSaveKey(slotName.slice('aralia_rpg_'.length))
       : slotName === DEFAULT_SAVE_SLOT ? 'aralia_rpg_slot_' + crypto.randomUUID() : resolveSlotKey(slotName);
     if (isSessionSave(key) && !ownsSessionSave(key)) throw new Error('This recovery record belongs to another session.');
+    trace?.stage('mutation-wait');
     return await withSaveMutation(async () => {
+      trace?.stage('mutation-entered');
       if (!matchesPlayContext(expected))
         throw new Error('The previous session changed before its save could commit. Its records are preserved.');
       const current = getSaveSlots().find(slot => slot.slotId === key);
@@ -126,12 +135,14 @@ export async function saveGame(
       }
       if (!matchesPlayContext(expected)) throw new Error('The selected play context changed before this save could commit.');
       const result = await saveGameUnlocked(gameState, key, undefined,
-        { ...options, displayName: options?.displayName ?? (slotName === DEFAULT_SAVE_SLOT ? 'Chronicle — ' + (gameState.party?.[0]?.name ?? 'Journey') : slotName), captureLiveResidents: false });
+        { ...options, displayName: options?.displayName ?? (slotName === DEFAULT_SAVE_SLOT ? 'Chronicle — ' + (gameState.party?.[0]?.name ?? 'Journey') : slotName), captureLiveResidents: false },trace);
       if (result.success) await rememberSavedChronicle(key, !isSessionSave(key) && !recovery && !key.includes('_checkpoint_'), expected);
+      trace?.stage(result.success ? 'persisted' : 'failed');
       notify?.({ message: result.message ?? 'Save failed.', type: result.success ? 'success' : 'error' });
       return result;
     });
   } catch (error) {
+    trace?.stage('failed');
     const message = error instanceof DOMException && error.name === 'QuotaExceededError'
       ? 'Failed to save: browser storage is full. Existing saves are preserved.'
       : error instanceof Error ? error.message : 'The journey could not be saved. Existing saves are preserved.';
@@ -145,6 +156,7 @@ async function saveGameUnlocked(
   slotName: string = DEFAULT_SAVE_SLOT,
   notify?: NotifyFn,
   options?: SaveGameOptions,
+  trace?:SaveTraceAttempt,
 ): Promise<SaveLoadResult> {
   try {
     // Freeze the current committed journey and accepted resident receipts
@@ -212,6 +224,7 @@ async function saveGameUnlocked(
     };
 
     const serializedPayload = JSON.stringify(payload);
+    trace?.stage('payload-prepared');
 
     // Write the payload to IndexedDB if available, otherwise fall back to localStorage.
     if (isUsingIndexedDB()) {
@@ -220,6 +233,7 @@ async function saveGameUnlocked(
       SafeStorage.setItem(storageKey, serializedPayload);
     }
 
+    trace?.stage('payload-stored');
     // Slot metadata always goes to localStorage for fast synchronous reads.
     // The Load/Save UI reads metadata on render and can't await IndexedDB.
     const indexPersisted = upsertSlotMetadata({
@@ -601,7 +615,8 @@ export async function deleteSaveGame(slotName: string = DEFAULT_SAVE_SLOT): Prom
   await waitForStorageInitialization();
   await ensurePlaySession();
   const storageKey = resolveSlotKey(slotName);
-  if (isSessionSave(storageKey) && !ownsSessionSave(storageKey)) throw new Error('Another session owns this recovery record.');
+  // Closed-tab recovery saves can be removed; only block when another open tab actively holds that session lock.
+  if (await isAnotherSessionActiveForSave(storageKey)) throw new Error('Another session still has an open tab for this recovery record.');
   await withSaveMutation(async () => {
     const removed = await withInactiveChronicle(storageKey, async () => {
       if (isUsingIndexedDB()) await IDBStorage.deleteSave(storageKey);

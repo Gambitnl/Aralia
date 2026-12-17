@@ -157,6 +157,63 @@ describe('AtlasSvgView', () => {
     expect(svg.innerHTML).toBe(before);
     expect(pick).not.toHaveBeenCalled();
   });
+  it('pauses the hidden flat layer glyph reveal while globe is shown and resumes on Map', async () => {
+    const pendingFrames = new Map<number, FrameRequestCallback>();
+    let nextFrameId = 1;
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+      const id = nextFrameId++;
+      pendingFrames.set(id, callback);
+      return id;
+    });
+    const cancelRaf = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => {
+      pendingFrames.delete(id);
+    });
+    const flushFrame = () => {
+      const callbacks = [...pendingFrames.values()];
+      pendingFrames.clear();
+      act(() => { callbacks.forEach(callback => callback(16)); });
+    };
+    try {
+      const preparedModel: AtlasSvgModel = {
+        width: 100, height: 100,
+        layers: [{ id: 'ocean', polygons: [] }, { id: 'land', polygons: [], regions: [] }],
+        labels: [], burgs: [],
+        reliefGlyphs: Array.from({ length: 450 }, (_, index) => ({
+          d: `M${index} 0L${index} 1`, band: 'hill' as const, snowD: '',
+        })),
+      };
+      const view = render(<AtlasSvgView atlas={stub} preparedModel={preparedModel} width={600} height={400} />);
+      const reliefPaths = () => view.getByTestId('atlas-relief-glyphs').querySelectorAll('path');
+      expect(reliefPaths()).toHaveLength(0);
+      expect(pendingFrames.size).toBeGreaterThan(0);
+
+      flushFrame();
+      expect(reliefPaths()).toHaveLength(150);
+      expect(pendingFrames.size).toBe(1);
+
+      fireEvent.click(view.getByRole('button', { name: /^Globe$/ }));
+      await view.findByTestId('globe-fixture');
+      expect(view.getByTestId('atlas-svg-view')).not.toBeVisible();
+      expect(pendingFrames.size).toBe(0);
+      expect(reliefPaths()).toHaveLength(150);
+      const framesScheduledBeforeMap = raf.mock.calls.length;
+
+      fireEvent.click(view.getByRole('button', { name: /^Map$/ }));
+      expect(view.getByTestId('atlas-svg-view')).toBeVisible();
+      expect(reliefPaths()).toHaveLength(150);
+      expect(raf.mock.calls.length).toBe(framesScheduledBeforeMap + 1);
+
+      flushFrame();
+      expect(reliefPaths()).toHaveLength(300);
+      flushFrame();
+      expect(reliefPaths()).toHaveLength(450);
+      expect(view.getByTestId('atlas-relief-glyphs')).toHaveAttribute('data-progressive-complete', 'true');
+      expect(pendingFrames.size).toBe(0);
+    } finally {
+      raf.mockRestore();
+      cancelRaf.mockRestore();
+    }
+  });
   it('moves terrain, labels and player pins together before the drag is released', () => {
     const model: AtlasSvgModel = {
       width: 100, height: 100,

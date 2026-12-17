@@ -185,6 +185,7 @@ import { GENERATED_GLOSSARY_ITEMS } from './generatedGlossaryItems.js';
 import { ADVENTURING_GEAR } from './adventuringGear.js';
 import { HOUSEHOLD_GOODS } from './householdGoods.js';
 import { CRAFTING_MATERIALS } from '../craftingMaterials.js';
+import { CRAFTED_ITEMS } from '../craftedItems.js';
 
 // Combined ITEMS export including all gatherable ingredients.
 //
@@ -197,8 +198,28 @@ import { CRAFTING_MATERIALS } from '../craftingMaterials.js';
 // (lowest priority): it only fills in ids the authored data doesn't define, and
 // every hand-authored source below overrides it. This is the single source of
 // truth for the merge order — no per-category re-asserts needed.
+// CRAFTED_ITEMS holds canonical recipe-output definitions, but 20 of its ids
+// already exist in GENERATED_GLOSSARY_ITEMS with different types, costs and
+// effects. Leave those existing entries untouched and register only ids that no
+// existing item source defines, so crafting can grant the 17 missing outputs
+// without changing any existing item or its behavior.
+const EXISTING_ITEM_IDS = new Set([
+  ...Object.keys(GENERATED_GLOSSARY_ITEMS),
+  ...Object.keys(ITEMS),
+  ...Object.keys(WEAPONS_DATA),
+  ...Object.keys(ADVENTURING_GEAR),
+  ...Object.keys(GATHERABLE_ITEMS),
+  ...Object.keys(HOUSEHOLD_GOODS),
+  ...Object.keys(CRAFTING_MATERIALS),
+]);
+
+const CRAFTED_ITEMS_WITHOUT_COLLISIONS: Record<string, Item> = Object.fromEntries(
+  Object.entries(CRAFTED_ITEMS).filter(([id]) => !EXISTING_ITEM_IDS.has(id))
+);
+
 export const ALL_ITEMS: Record<string, Item> = {
   ...GENERATED_GLOSSARY_ITEMS,
+  ...CRAFTED_ITEMS_WITHOUT_COLLISIONS,
   ...ITEMS,
   ...WEAPONS_DATA,
   ...ADVENTURING_GEAR,

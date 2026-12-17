@@ -1379,7 +1379,13 @@ export function createStore({
       }
     }
 
-    const reservationConflict = reservationConflictFor(agentId, requestTokens);
+    // An earlier owned reservation for one file must not bypass the FIFO
+    // head for another file in the same atomic batch.
+    let reservationConflict;
+    for (const token of requestTokens) {
+      reservationConflict = reservationConflictFor(agentId, [token]);
+      if (reservationConflict) break;
+    }
     if (reservationConflict) {
       syncReservationNotices();
       return {
@@ -1584,7 +1590,7 @@ export function createStore({
       // covers the request and the head reservation is older than the grace
       // window, that reservation is released (journaled, with why) and the
       // next in line is evaluated. A reservation on a HELD file keeps its place.
-      const covered = activeLocks(t).some((held) => lockOverlap(requestTokens, held, workspaceRoot));
+      const covered = activeLocks(t).some((held) => lockOverlap(reservationTokens(head), held, workspaceRoot));
       if (covered) {
         // The file is held again: any earlier free window no longer counts.
         if (head.freeSince) emit('reservation.freeSince', { reservationId: head.id, at: null });
@@ -1630,9 +1636,18 @@ export function createStore({
   function fulfillHeadReservations(agentId, requestTokens) {
     for (const reservation of activeReservationsFor(requestTokens)) {
       if (reservation.agentId !== agentId) continue;
-      const head = activeReservationsFor(reservationTokens(reservation))[0];
-      if (!head || head.id !== reservation.id) continue;
-      emit('reservation.fulfill', { reservationId: reservation.id, agentId, lockTokens: requestTokens });
+      // A file grant never fulfills a broader reserved glob. Our overlap
+      // contract treats two glob tokens as covering only when canonical-equal.
+      const covered = reserved => requestTokens.some(granted =>
+        (!isGlob(reserved) || isGlob(granted)) && tokensOverlap(granted, reserved, workspaceRoot));
+      const paths = (reservation.paths || []).filter(path => !covered(path));
+      const globs = (reservation.globs || []).filter(glob => !covered(glob));
+      if (paths.length + globs.length === reservationTokens(reservation).length) continue;
+      if (paths.length || globs.length) {
+        emit('reservation.shrink', { reservationId: reservation.id, agentId, paths, globs });
+      } else {
+        emit('reservation.fulfill', { reservationId: reservation.id, agentId, lockTokens: requestTokens });
+      }
     }
   }
 

@@ -24,8 +24,8 @@
 
 import type {GameState} from '@/types/state';
 import type {TownSimState} from './types';
-import type {TownLayoutRevision} from '../town/townLayoutRevision';
-import type {TerrainSourceRevision} from '../region/terrainSource';
+import {requireTownLayoutRevision,type TownLayoutRevision} from '../town/townLayoutRevision';
+import {TERRAIN_SOURCE_REVISIONS,type TerrainSourceRevision} from '../region/terrainRevisions';
 import type {ResidentStreetCursor} from '../bridge/groundAgentMotion';
 
 export interface ResidentPhysicalSource {
@@ -103,11 +103,15 @@ const finite=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n);
 const integer=(n:unknown):n is number=>typeof n==='number'&&Number.isSafeInteger(n);
 // Receipt version 1 deliberately names the four known recipes. A future
 // generator needs an explicit contract update, not optimistic old-save reuse.
-const knownRevision=(n:unknown)=>n===1||n===2||n===3||n===4;
+// Terrain and layout are independent clocks; their accepted versions come
+// from the same readers that actually generate and restore each source.
+function knownLayoutRevision(value:unknown):boolean {
+  try { requireTownLayoutRevision(value); return true; } catch { return false; }
+}
 function validSource(s:ResidentPhysicalSource):boolean {
   return !!s&&s.version===1&&integer(s.worldSeed)&&integer(s.burgId)&&s.burgId>0
     &&integer(s.cellId)&&s.cellId>=0&&integer(s.tileX)&&integer(s.tileY)
-    &&knownRevision(s.terrainRevision)&&knownRevision(s.layoutRevision)
+    &&TERRAIN_SOURCE_REVISIONS.includes(s.terrainRevision)&&knownLayoutRevision(s.layoutRevision)
     &&typeof s.artifactSeedPath==='string'&&s.artifactSeedPath.length>0
     &&finite(s.originFeet?.x)&&finite(s.originFeet?.y)
     &&finite(s.extentMetersX)&&s.extentMetersX>0&&finite(s.extentMetersZ)&&s.extentMetersZ>0

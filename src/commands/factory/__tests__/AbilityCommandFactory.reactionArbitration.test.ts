@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { INGESTED_MONSTERS } from '@/data/monsters.generated';
 import { describe, expect, it, vi } from 'vitest';
 import { createMockCombatCharacter, createMockCombatState, AbilityCommandFactory } from './AbilityCommandFactory.testHelpers';
 import type { Ability, GameState, Spell } from './AbilityCommandFactory.testHelpers';
@@ -98,6 +100,40 @@ describe('AbilityCommandFactory reaction arbitration fallbacks', () => {
     attackBonus: 0,
     effects: [{ type: 'damage', value: 4, damageType: 'slashing' }]
   };
+
+  it.each([false,true])('offers no damage-triggered defense against the authored Thug shot (Shield known: %s)', async knowsShield=>{
+    const absorb=JSON.parse(readFileSync('public/data/spells/level-1/absorb-elements.json','utf8')) as Spell;
+    const crossbow=INGESTED_MONSTERS.thug.abilities.find(ability=>ability.id==='heavy_crossbow')!;
+    expect(crossbow.effects).toEqual([expect.objectContaining({type:'damage',damageType:'piercing'})]);
+    const attacker={...createBorderlineAttacker(),id:'thug',name:'Thug 1',position:{x:4,y:0}};
+    const shield=createShieldSpell();
+    const defender={...createShieldDefender([
+      {id:absorb.id,type:'spell',spell:absorb},
+      ...(knowsShield?[{id:shield.id,type:'spell',spell:shield}]:[]),
+    ]),armorClass:15,baseAC:15,position:{x:0,y:0}};
+    const requestReaction=vi.fn().mockResolvedValue(knowsShield?'shield':'absorb-elements');
+    const randomSpy=vi.spyOn(Math,'random').mockReturnValue(.72);
+    try {
+      const command=AbilityCommandFactory.createCommands(crossbow,attacker,[defender],{} as GameState,undefined,requestReaction)[0];
+      const result=await command.execute(createMockCombatState({characters:[attacker,defender],combatLog:[]}));
+      const updated=result.characters.find(character=>character.id===defender.id)!;
+      if(knowsShield){
+        expect(requestReaction).toHaveBeenCalledExactlyOnceWith(attacker.id,defender.id,'on_hit',[
+          expect.objectContaining({id:shield.id,hitPreview:expect.objectContaining({
+            attackTotal:17,currentAC:15,defendedAC:20,stopsAttack:true,
+          })}),
+        ]);
+        expect(updated.currentHP).toBe(20);
+        expect(updated.actionEconomy.reaction.used).toBe(true);
+        expect(updated.spellSlots?.level_1.current).toBe(0);
+      }else{
+        expect(requestReaction).not.toHaveBeenCalled();
+        expect(updated.currentHP).toBeLessThan(20);
+        expect(updated.actionEconomy.reaction.used).toBe(false);
+        expect(updated.spellSlots?.level_1.current).toBe(1);
+      }
+    } finally {randomSpy.mockRestore();}
+  });
 
   it('keeps the hit when the arbiter declines the reaction (null choice)', async () => {
     const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.55);
